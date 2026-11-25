@@ -31,15 +31,15 @@ func TestUsefulnessAxes_HandleNodesSurface(t *testing.T) {
 	seedNode(t, db, clientPK, "client-eeee", "companion", fptr(37.5), fptr(-122.0), now)
 
 	store := loadedStore(t, db)
-	g := NewNeighborGraph()
-	obs := "obs-test"
+	g := &fixtureLinks{}
+
 	snr := 5.0
 	for i := 0; i < 10; i++ {
-		g.upsertEdge(pks[0], pks[1], "aa", obs, &snr, now)
-		g.upsertEdge(pks[1], pks[2], "bb", obs, &snr, now)
-		g.upsertEdge(pks[2], pks[3], "cc", obs, &snr, now)
+		g.upsertEdge(pks[0], pks[1], now, &snr)
+		g.upsertEdge(pks[1], pks[2], now, &snr)
+		g.upsertEdge(pks[2], pks[3], now, &snr)
 	}
-	store.graph.Store(g)
+	store.graph.Store(g.build())
 	store.recomputeUsefulnessAxes()
 
 	cov := store.GetCoverageScoreMap()

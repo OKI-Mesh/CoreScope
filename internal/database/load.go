@@ -79,7 +79,7 @@ func (db *DB) ListTransmissionsChunk(ctx context.Context, q ChunkQuery) ([]Loade
 			RouteType:   routeTypeOrNil(r.RouteType),
 			PayloadType: payloadTypeOrNil(r.PayloadType),
 			DecodedJSON: textValue(r.DecodedJson),
-			ScopeName:   fromPgText(r.ScopeName),
+			ScopeName:   scopeNameOf(r.ScopeName, r.ScopeMatch),
 		})
 	}
 	return out, nil

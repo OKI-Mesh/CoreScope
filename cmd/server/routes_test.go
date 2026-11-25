@@ -176,7 +176,7 @@ func setupTestServer(t *testing.T) (*Server, *mux.Router) {
 
 	db := setupTestDB(t)
 	seedTestData(t, db)
-	cfg := &Config{Port: 3000, SnapshotDir: t.TempDir()}
+	cfg := &Config{Port: 3000}
 	hub := NewHub()
 	srv := NewServer(db, cfg, hub)
 	store := newPacketStoreForTest(t, db)
@@ -202,7 +202,7 @@ func setupTestServerWithAPIKey(t *testing.T, apiKey string) (*Server, *mux.Route
 
 	db := setupTestDB(t)
 	seedTestData(t, db)
-	cfg := &Config{Port: 3000, APIKey: apiKey, SnapshotDir: t.TempDir()}
+	cfg := &Config{Port: 3000, APIKey: apiKey}
 	hub := NewHub()
 	srv := NewServer(db, cfg, hub)
 	store := newPacketStoreForTest(t, db)
@@ -3902,7 +3902,8 @@ func TestPruneGeoFilterEndpoint(t *testing.T) {
 	})
 
 	t.Run("status endpoint returns 404 for unknown id", func(t *testing.T) {
-		_, router := setupPruneGeoFilterServer(t, apiKey, gf)
+		srv, router := setupPruneGeoFilterServer(t, apiKey, gf)
+		startAnalytics(t, srv, nil, 0)
 		req := httptest.NewRequest("GET", "/api/admin/prune-geo-filter/status?id=deadbeefdeadbeef", nil)
 		req.Header.Set("X-API-Key", apiKey)
 		w := httptest.NewRecorder()

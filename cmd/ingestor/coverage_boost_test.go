@@ -18,31 +18,6 @@ func newTestContext(t *testing.T) (*Store, MQTTSource) {
 	return newTestStore(t), MQTTSource{Name: "test"}
 }
 
-// --- config.go: NodeDaysOrDefault (0% coverage) ---
-
-func TestNodeDaysOrDefault(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  Config
-		want int
-	}{
-		{"nil retention", Config{}, 7},
-		{"zero nodeDays", Config{Retention: &RetentionConfig{NodeDays: 0}}, 7},
-		{"negative nodeDays", Config{Retention: &RetentionConfig{NodeDays: -1}}, 7},
-		{"custom nodeDays", Config{Retention: &RetentionConfig{NodeDays: 14}}, 14},
-		{"one day", Config{Retention: &RetentionConfig{NodeDays: 1}}, 1},
-	}
-	for i := range tests {
-		tt := &tests[i]
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.cfg.NodeDaysOrDefault()
-			if got != tt.want {
-				t.Errorf("NodeDaysOrDefault() = %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
 // --- config.go: ResolvedSources broker scheme normalization (71.4% → 100%) ---
 
 func TestResolvedSourcesBrokerScheme(t *testing.T) {
@@ -62,54 +37,6 @@ func TestResolvedSourcesBrokerScheme(t *testing.T) {
 	}
 	if sources[2].Broker != "tcp://broker:1883" {
 		t.Errorf("tcp:// should stay, got %s", sources[2].Broker)
-	}
-}
-
-// --- db.go: MoveStaleNodes (0% coverage) ---
-
-func TestMoveStaleNodes(t *testing.T) {
-	store := newTestStore(t)
-	ctx := t.Context()
-
-	// Insert a node with last_seen 30 days ago
-	err := upsertNode(ctx, store, "deadbeef1234567890abcdef12345678", "OldNode", "companion", nil, nil, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Insert a recent node
-	err = upsertNode(ctx, store, "aabbccdd1234567890abcdef12345678", "NewNode", "repeater", nil, nil, time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	moved, err := store.MoveStaleNodes(ctx, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if moved != 1 {
-		t.Errorf("moved=%d, want 1", moved)
-	}
-
-	count := dbtest.CountWhere(t, store.db, "nodes", "inactive=TRUE")
-	if count != 1 {
-		t.Errorf("inactive_nodes count=%d, want 1", count)
-	}
-
-	count = dbtest.CountWhere(t, store.db, "nodes", "inactive=FALSE")
-	if count != 1 {
-		t.Errorf("nodes count=%d, want 1", count)
-	}
-}
-
-func TestMoveStaleNodesNoneToMove(t *testing.T) {
-	store := newTestStore(t)
-	moved, err := store.MoveStaleNodes(t.Context(), 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if moved != 0 {
-		t.Errorf("moved=%d, want 0", moved)
 	}
 }
 
@@ -721,47 +648,6 @@ func TestGooseMigrationsAppliedOnFreshDB(t *testing.T) {
 	}
 	if n := dbtest.CountWhere(t, store.db, "pg_views", "schemaname = 'public' AND viewname = $1", "packets_v"); n != 0 {
 		t.Error("packets_v should not exist; packets are read from transmissions and observations")
-	}
-}
-
-// Test MoveStaleNodes with existing inactive nodes (REPLACE behavior)
-func TestMoveStaleNodesMarksInactive(t *testing.T) {
-	store := newTestStore(t)
-	ctx := t.Context()
-	now := time.Now().UTC()
-	const stale = "stale_node_0000000000000000000000000000000000000001"
-	const fresh = "fresh_node_0000000000000000000000000000000000000001"
-
-	if err := upsertNode(ctx, store, stale, "StaleNode", "repeater", nil, nil, now.AddDate(0, 0, -40)); err != nil {
-		t.Fatal(err)
-	}
-	if err := upsertNode(ctx, store, fresh, "FreshNode", "repeater", nil, nil, now.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-
-	moved, err := store.MoveStaleNodes(ctx, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if moved != 1 {
-		t.Errorf("moved=%d, want 1", moved)
-	}
-
-	if n := dbtest.CountWhere(t, store.db, "nodes", "public_key = $1 AND inactive", stale); n != 1 {
-		t.Error("stale node should be marked inactive")
-	}
-	if n := dbtest.CountWhere(t, store.db, "nodes", "public_key = $1 AND NOT inactive", fresh); n != 1 {
-		t.Error("fresh node should stay active")
-	}
-	// Nothing is deleted or copied: both rows are still in nodes. This is what
-	// keeps neighbor_edges and observation_path_hops references valid.
-	if n := dbtest.CountRows(t, store.db, "nodes"); n != 2 {
-		t.Errorf("nodes rows = %d, want 2", n)
-	}
-
-	// Idempotent: the stale node is already inactive, so a second run changes nothing.
-	if moved, err := store.MoveStaleNodes(ctx, 7); err != nil || moved != 0 {
-		t.Errorf("second run: moved=%d err=%v, want 0 and nil", moved, err)
 	}
 }
 

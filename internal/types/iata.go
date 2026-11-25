@@ -15,6 +15,23 @@ func NewIATA(raw string) IATA {
 	return IATA(strings.ToUpper(strings.TrimSpace(raw)))
 }
 
+// IsValid reports whether the code is exactly three upper-case ASCII letters,
+// the shape of a real IATA airport code. Observers announce a free-text region
+// on their MQTT topic, so values such as "REPEATER" reach the database; the
+// column CHECK only requires the normalized form, so the shape is checked by
+// whoever loads old data.
+func (i IATA) IsValid() bool {
+	if len(i) != 3 {
+		return false
+	}
+	for _, c := range []byte(i) {
+		if c < 'A' || c > 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
 // IsZero reports whether there is no code.
 func (i IATA) IsZero() bool {
 	return i == ""

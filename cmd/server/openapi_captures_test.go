@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,8 +15,8 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/analyticsapi"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
-	"github.com/OKI-Mesh/CoreScope/internal/prunequeue"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
@@ -209,7 +210,7 @@ func newEmptyServer(t *testing.T) (*Server, *mux.Router) {
 	t.Helper()
 	ctx := t.Context()
 	db := setupTestDB(t)
-	cfg := &Config{Port: 3000, SnapshotDir: t.TempDir()}
+	cfg := &Config{Port: 3000}
 	srv := NewServer(db, cfg, NewHub())
 	store := newPacketStoreForTest(t, db)
 	store.config = cfg
@@ -289,7 +290,7 @@ func TestObserverWithNoDataReturnsEmptyArrays(t *testing.T) {
 	old := time.Now().UTC().Add(-60 * 24 * time.Hour)
 	dbtest.Observer(t, db, "neonhub", "Observer-016", "IND", old, old)
 
-	cfg := &Config{Port: 3000, SnapshotDir: t.TempDir()}
+	cfg := &Config{Port: 3000}
 	srv := NewServer(db, cfg, NewHub())
 	store := newPacketStoreForTest(t, db)
 	store.config = cfg
@@ -396,22 +397,19 @@ func keysOf(m map[string]any) []string {
 }
 
 // Production reports prune times with nanosecond precision
-// (2026-11-13T14:28:20.015215111Z). The result is read back from the queue
-// file, so the handler must not truncate it.
+// (2026-11-13T14:28:20.015215111Z). The result is read back from analytics
+// by analytics, so the handler must not truncate it.
 func TestPruneStatusKeepsNanosecondTimestamps(t *testing.T) {
 	checker := newSpecChecker(t)
 	gf := &GeoFilterConfig{Polygon: [][2]float64{{37.0, -123.0}, {38.0, -123.0}, {38.0, -121.0}, {37.0, -121.0}}}
 	srv, router := setupPruneGeoFilterServer(t, adminTestKey, gf)
-	srv.cfg.PruneQueuePath = filepath.Join(t.TempDir(), "corescope.db")
 
 	const id = "7b5ca089045d7b09"
 	requested := time.Date(2026, 11, 13, 14, 28, 16, 756228663, time.UTC)
 	completed := time.Date(2026, 11, 13, 14, 28, 20, 15215111, time.UTC)
-	if err := prunequeue.WriteResult(srv.cfg.PruneQueuePath, prunequeue.Result{
-		ID: id, RequestedAt: requested, CompletedAt: completed, Deleted: 1,
-	}); err != nil {
-		t.Fatalf("WriteResult: %v", err)
-	}
+	stubAnalyticsStatus(t, srv, analyticsapi.Status{
+		ID: id, State: analyticsapi.Done, Deleted: 1, RequestedAt: requested, CompletedAt: &completed,
+	})
 
 	rec := checker.checkAsAdmin(t, router, http.MethodGet, "/api/admin/prune-geo-filter/status?id="+id, "", http.StatusOK)
 	body := rec.Body.String()
@@ -439,13 +437,10 @@ func TestPruneStatusPendingUnknownAndInvalid(t *testing.T) {
 	checker := newSpecChecker(t)
 	gf := &GeoFilterConfig{Polygon: [][2]float64{{37.0, -123.0}, {38.0, -123.0}, {38.0, -121.0}, {37.0, -121.0}}}
 	srv, router := setupPruneGeoFilterServer(t, adminTestKey, gf)
-	srv.cfg.PruneQueuePath = filepath.Join(t.TempDir(), "corescope.db")
-
-	const pendingID = "00112233aabbccdd"
-	if err := prunequeue.WriteRequest(srv.cfg.PruneQueuePath, prunequeue.Request{
-		ID: pendingID, RequestedAt: time.Now().UTC(), Pubkeys: []string{padKey("aaaa111122223333")},
-	}); err != nil {
-		t.Fatalf("WriteRequest: %v", err)
+	startAnalytics(t, srv, make(chan struct{}), 0)
+	pendingID, err := srv.prune.Submit(context.Background(), []string{padKey("aaaa111122223333")})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
 	}
 
 	t.Run("pending", func(t *testing.T) {

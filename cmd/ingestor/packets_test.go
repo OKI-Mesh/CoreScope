@@ -30,6 +30,10 @@ func TestIngestorPruneOldPackets(t *testing.T) {
 		}
 	}
 
+	if err := store.db.RaiseRollupWatermark(ctx, time.Now().UTC().AddDate(0, 0, -1).Truncate(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
 	n, err := store.PruneOldPackets(ctx, 5)
 	if err != nil {
 		t.Fatalf("PruneOldPackets: %v", err)

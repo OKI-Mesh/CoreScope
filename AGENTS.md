@@ -19,6 +19,7 @@ cmd/server/        — Go API server (REST + WebSocket broadcast + static file s
   config.go        — Configuration loading
   decoder.go       — MeshCore packet decoder
 cmd/ingestor/      — Go MQTT ingestor (separate binary, writes to the shared Postgres database)
+cmd/analytics/     — Go periodic jobs (separate binary): hourly rollups, neighbor edges, node regions
 public/            — Frontend (vanilla JS, one file per page) — ACTIVE, NOT DEPRECATED
   app.js           — SPA router, shared globals, theme loading
   roles.js         — ROLE_COLORS, TYPE_COLORS, health thresholds, shared helpers
@@ -46,8 +47,9 @@ scripts/           — Tooling (coverage collector, fixture capture, frontend in
 3. Frontend fetches via REST API (`/api/*`), filters/sorts client-side
 
 ### Read/Write Separation Invariant (#1283)
-- **All DB writes live in `cmd/ingestor/`.** INSERT / UPDATE / DELETE / VACUUM /
-  schema migrations / retention all run in the ingestor process.
+- **All DB writes live in `cmd/ingestor/` and `cmd/analytics/`.** INSERT / UPDATE /
+  DELETE / VACUUM / schema migrations / retention run in the ingestor process; the
+  rollup tables are written only by `cmd/analytics/`, which never migrates.
 - **`cmd/server/` is read-only.** Its pool comes from `database.OpenReadOnly`,
   which sets `default_transaction_read_only = on`, and it never calls
   `OpenReadWrite`. Adding a write-side helper to the server regresses this

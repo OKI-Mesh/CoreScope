@@ -8,35 +8,28 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
 
 // ─── Graph accessor on Server ──────────────────────────────────────────────────
 
-// getNeighborGraph returns the current neighbor graph, rebuilding if stale.
-func (s *Server) getNeighborGraph() *NeighborGraph {
-	s.neighborMu.Lock()
-	defer s.neighborMu.Unlock()
-
-	if s.neighborGraph == nil || s.neighborGraph.IsStale() {
-		if s.store != nil {
-			opts := BuildOptions{MaxEdgeKm: DefaultMaxEdgeKm}
-			if s.cfg != nil {
-				opts.EnableLog = s.cfg.DebugAffinity
-				opts.MaxEdgeKm = s.cfg.NeighborMaxEdgeKm()
-				opts.PathTrust = s.cfg.PathTrust
-			}
-			s.neighborGraph = BuildFromStoreWithOptions(s.store, opts)
-		} else {
-			s.neighborGraph = NewNeighborGraph()
+// getNeighborGraph returns the neighbor graph the store keeps fresh, loading it
+// first when the store has none yet. With no store, or when the stored links
+// cannot be read, it returns an empty graph.
+func (s *Server) getNeighborGraph() *neighbors.Graph {
+	if s.store != nil {
+		s.store.ensureNeighborGraph()
+		if g := s.store.graph.Load(); g != nil {
+			return g
 		}
 	}
-	return s.neighborGraph
+	return neighbors.NewGraph(nil, directoryOf(nil, nil), time.Now(), neighbors.Options{})
 }
 
 // Routes
@@ -95,33 +88,31 @@ func (s *Server) handleNodeNeighbors(w http.ResponseWriter, r *http.Request) {
 
 	for _, e := range edges {
 		score := e.Score(now)
-		if e.Count < minCount || score < minScore {
+		count := int(e.Transmissions)
+		if count < minCount || score < minScore {
 			continue
 		}
 		if e.Ambiguous && !includeAmbiguous {
 			continue
 		}
 
-		totalObs += e.Count
+		totalObs += count
 
 		// Determine the "other" node (neighbor of the queried pubkey).
-		neighborPK := e.NodeA
-		if strings.EqualFold(neighborPK, pubkey) {
-			neighborPK = e.NodeB
-		}
+		neighborPK := e.Other(pubkey)
 
 		entry := api.NeighborEntry{
 			Prefix:       e.Prefix,
-			Count:        e.Count,
+			Count:        count,
 			CountsByMode: copyCountsByMode(e.CountsByMode),
 			Score:        score,
 			FirstSeen:    types.WireTimeSeconds{Time: e.FirstSeen},
 			LastSeen:     types.WireTimeSeconds{Time: e.LastSeen},
 			Ambiguous:    e.Ambiguous,
-			Observers:    observerList(e.Observers),
+			Observers:    []string{},
 		}
 
-		if e.SNRCount > 0 {
+		if e.SNR.Count > 0 {
 			avg := e.AvgSNR()
 			entry.AvgSnr = &avg
 		}
@@ -246,13 +237,21 @@ func (s *Server) buildDefaultNeighborGraphResponse(ctx context.Context) api.Neig
 // pipeline previously inlined in handleNeighborGraph.
 func (s *Server) computeNeighborGraphResponse(ctx context.Context, minCount int, minScore float64, region string, roleFilter types.NodeRole) api.NeighborGraphResponse {
 	graph := s.getNeighborGraph()
-	allEdges := graph.AllEdges()
+	allEdges := graph.Edges()
 	now := time.Now()
 
-	// Resolve region observers if filtering.
-	var regionObs map[string]bool
-	if region != "" && s.store != nil {
-		regionObs = s.store.resolveRegionObservers(ctx, region)
+	// Resolve the nodes of the region if filtering.
+	var regionNodes map[string]bool
+	if len(database.NormalizeRegionCodes(region)) > 0 && s.db != nil {
+		keys, err := s.db.ListNodePubkeysByRegion(ctx, region)
+		if err != nil {
+			log.Printf("[neighbors] region %q: %v", region, err)
+		} else {
+			regionNodes = make(map[string]bool, len(keys))
+			for _, k := range keys {
+				regionNodes[strings.ToLower(k)] = true
+			}
+		}
 	}
 
 	nodeMap := s.buildNodeInfoMap(ctx)
@@ -262,14 +261,15 @@ func (s *Server) computeNeighborGraphResponse(ctx context.Context, minCount int,
 
 	for _, e := range allEdges {
 		score := e.Score(now)
-		if e.Count < minCount || score < minScore {
+		count := int(e.Transmissions)
+		if count < minCount || score < minScore {
 			continue
 		}
 
 		// Role filter: at least one endpoint must match the role.
 		if roleFilter != "" && nodeMap != nil {
-			aInfo, aOK := nodeMap[strings.ToLower(e.NodeA)]
-			bInfo, bOK := nodeMap[strings.ToLower(e.NodeB)]
+			aInfo, aOK := nodeMap[strings.ToLower(e.A)]
+			bInfo, bOK := nodeMap[strings.ToLower(e.B)]
 			aMatch := aOK && aInfo.Role == roleFilter
 			bMatch := bOK && bInfo.Role == roleFilter
 			if !aMatch && !bMatch {
@@ -277,38 +277,29 @@ func (s *Server) computeNeighborGraphResponse(ctx context.Context, minCount int,
 			}
 		}
 
-		// Region filter: at least one observer must be in the region.
-		if regionObs != nil {
-			match := false
-			for obs := range e.Observers {
-				if regionObs[obs] {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		// Region filter: at least one end must be a node of the region.
+		if regionNodes != nil && !regionNodes[e.A] && !regionNodes[e.B] {
+			continue
 		}
 
 		// Filter blacklisted nodes from graph.
-		if s.cfg != nil && (s.cfg.IsBlacklisted(e.NodeA) || s.cfg.IsBlacklisted(e.NodeB)) {
+		if s.cfg != nil && (s.cfg.IsBlacklisted(e.A) || s.cfg.IsBlacklisted(e.B)) {
 			continue
 		}
 		// #1181: also drop edges touching a hidden-prefix node.
-		if s.isPubkeyHidden(ctx, e.NodeA) || s.isPubkeyHidden(ctx, e.NodeB) {
+		if s.isPubkeyHidden(ctx, e.A) || s.isPubkeyHidden(ctx, e.B) {
 			continue
 		}
 
 		ge := api.GraphEdge{
-			Source:        e.NodeA,
-			Target:        e.NodeB,
-			Weight:        e.Count,
+			Source:        e.A,
+			Target:        e.B,
+			Weight:        count,
 			Score:         score,
 			Bidirectional: true,
 			Ambiguous:     e.Ambiguous,
 		}
-		if e.SNRCount > 0 {
+		if e.SNR.Count > 0 {
 			avg := e.AvgSNR()
 			ge.AvgSnr = &avg
 		}
@@ -316,7 +307,7 @@ func (s *Server) computeNeighborGraphResponse(ctx context.Context, minCount int,
 		if e.Ambiguous {
 			ambiguousCount++
 			// For ambiguous edges, use prefix as target.
-			if e.NodeB == "" {
+			if e.B == "" {
 				ge.Target = "prefix:" + e.Prefix
 			}
 		}
@@ -324,11 +315,11 @@ func (s *Server) computeNeighborGraphResponse(ctx context.Context, minCount int,
 		filteredEdges = append(filteredEdges, ge)
 
 		// Track nodes.
-		if e.NodeA != "" && !strings.HasPrefix(e.NodeA, "prefix:") {
-			nodeSet[e.NodeA] = true
+		if e.A != "" {
+			nodeSet[e.A] = true
 		}
-		if e.NodeB != "" && !strings.HasPrefix(e.NodeB, "prefix:") {
-			nodeSet[e.NodeB] = true
+		if e.B != "" {
+			nodeSet[e.B] = true
 		}
 	}
 
@@ -370,7 +361,7 @@ func (s *Server) computeNeighborGraphResponse(ctx context.Context, minCount int,
 			TotalEdges:          len(filteredEdges),
 			AmbiguousEdges:      ambiguousCount,
 			AvgClusterSize:      avgCluster,
-			RejectedEdgesGeoFar: int64(atomic.LoadUint64(&graph.RejectedEdgesGeoFar)),
+			RejectedEdgesGeoFar: int64(graph.RejectedGeoFar()),
 		},
 	}
 }
@@ -380,13 +371,13 @@ func (s *Server) computeNeighborGraphResponse(ctx context.Context, minCount int,
 // copyCountsByMode returns a shallow copy of the per-mode count map so the
 // API response doesn't share state with the live in-memory edge. Returns
 // nil for empty/nil input so omitempty drops the field from legacy payloads.
-func copyCountsByMode(m map[int]int) map[string]int {
+func copyCountsByMode(m map[int]int64) map[string]int {
 	if len(m) == 0 {
 		return nil
 	}
 	out := make(map[string]int, len(m))
 	for mode, count := range m {
-		out[strconv.Itoa(mode)] = count
+		out[strconv.Itoa(mode)] = int(count)
 	}
 	return out
 }

@@ -60,7 +60,7 @@ func TestLoadChunked_ResolvesRelayHopsFromPathJSON_WhenResolvedPathEmpty(t *test
 	seedPathJSONNoResolvedPath(t, db, relayPK, hop, time.Now().UTC())
 
 	store := newPacketStoreForTest(t, db)
-	store.graph.Store(NewNeighborGraph())
+	store.graph.Store(graphBuiltAt(time.Now()))
 
 	if err := store.RefreshNodeCache(ctx); err != nil {
 		t.Fatalf("RefreshNodeCache: %v", err)
@@ -97,7 +97,7 @@ func TestLoadChunk_ResolvesRelayHopsFromPathJSON_WhenResolvedPathEmpty(t *testin
 
 	store := newPacketStoreForTest(t, db)
 	store.hotStartupHours = 1
-	store.graph.Store(NewNeighborGraph())
+	store.graph.Store(graphBuiltAt(time.Now()))
 
 	if err := store.RefreshNodeCache(ctx); err != nil {
 		t.Fatalf("RefreshNodeCache: %v", err)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,7 +37,7 @@ func seedScopeConfigNode(t *testing.T, ctx context.Context, db *database.DB, pub
 		IngestNow: now,
 	})
 	if scope != nil {
-		if err := db.UpdateNodeConfiguredScope(ctx, strings.ToLower(pubkey), *scope, &now); err != nil {
+		if err := db.UpsertNeighborsReportRegions(ctx, strings.ToLower(pubkey), "test-observer", splitScopeCSV(*scope), now, now); err != nil {
 			t.Fatalf("UpdateNodeConfiguredScope(%q): %v", pubkey, err)
 		}
 	}
@@ -49,7 +50,7 @@ func insertDeclaredRegionsForTest(t *testing.T, ctx context.Context, db *databas
 		RxPubkey:   "test-client",
 		ObservedAt: observedAt,
 		IngestedAt: observedAt,
-		RegionsCSV: csv,
+		Regions:    splitScopeCSV(csv),
 	})
 	if err != nil {
 		t.Fatalf("InsertClientDeclaredRegions(%q): %v", target, err)
@@ -90,12 +91,12 @@ func TestHandleNodesExposesScopeConfigState(t *testing.T) {
 	nodes := nodesByPubkey(t, router, "?limit=200")
 
 	declared := nodes["pk_declared"]
-	if declared.ScopeConfigState == nil || string(*declared.ScopeConfigState) != string(ScopeConfigFull) {
-		t.Errorf("declared repeater scope_config_state = %v, want %q", declared.ScopeConfigState, ScopeConfigFull)
+	if declared.ScopeConfigState == nil || string(*declared.ScopeConfigState) != string(scopes.StateFull) {
+		t.Errorf("declared repeater scope_config_state = %v, want %q", declared.ScopeConfigState, scopes.StateFull)
 	}
 	silent := nodes["pk_silent"]
-	if silent.ScopeConfigState == nil || string(*silent.ScopeConfigState) != string(ScopeConfigNone) {
-		t.Errorf("never-asked repeater scope_config_state = %v, want %q", silent.ScopeConfigState, ScopeConfigNone)
+	if silent.ScopeConfigState == nil || string(*silent.ScopeConfigState) != string(scopes.StateNone) {
+		t.Errorf("never-asked repeater scope_config_state = %v, want %q", silent.ScopeConfigState, scopes.StateNone)
 	}
 }
 
@@ -142,8 +143,8 @@ func TestHandleNodeDetailExposesScopeConfigState(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	got := resp.Node.ScopeConfigState
-	if got == nil || string(*got) != string(ScopeConfigNoUnscoped) {
-		t.Errorf("scope_config_state = %v, want %q", got, ScopeConfigNoUnscoped)
+	if got == nil || string(*got) != string(scopes.StateNoUnscoped) {
+		t.Errorf("scope_config_state = %v, want %q", got, scopes.StateNoUnscoped)
 	}
 }
 
@@ -163,8 +164,8 @@ func TestHandleNodesMatchesDeclaredTargetCaseInsensitively(t *testing.T) {
 	nodes := nodesByPubkey(t, router, "?limit=200")
 
 	mixedcase := nodes["pk_mixedcase"]
-	if mixedcase.ScopeConfigState == nil || string(*mixedcase.ScopeConfigState) != string(ScopeConfigFull) {
-		t.Errorf("scope_config_state = %v for a declared answer in the other case, want %q", mixedcase.ScopeConfigState, ScopeConfigFull)
+	if mixedcase.ScopeConfigState == nil || string(*mixedcase.ScopeConfigState) != string(scopes.StateFull) {
+		t.Errorf("scope_config_state = %v for a declared answer in the other case, want %q", mixedcase.ScopeConfigState, scopes.StateFull)
 	}
 }
 
@@ -209,8 +210,8 @@ func TestDeclaredRegionsLookupRunsOncePerWindow(t *testing.T) {
 	// And the field is still correct, so the cache is not just cheap.
 	nodes := nodesByPubkey(t, router, "?limit=200")
 	perf := nodes["pk_perf"]
-	if perf.ScopeConfigState == nil || string(*perf.ScopeConfigState) != string(ScopeConfigFull) {
-		t.Errorf("scope_config_state = %v, want %q", perf.ScopeConfigState, ScopeConfigFull)
+	if perf.ScopeConfigState == nil || string(*perf.ScopeConfigState) != string(scopes.StateFull) {
+		t.Errorf("scope_config_state = %v, want %q", perf.ScopeConfigState, scopes.StateFull)
 	}
 }
 
@@ -270,8 +271,8 @@ func TestHandleNodesReportsObservedForUndeclaredForwarder(t *testing.T) {
 	if node.TransportedScopes == nil {
 		t.Fatalf("fixture did not produce transported_scopes; the test would prove nothing (got %v)", node)
 	}
-	if got := node.ScopeConfigState; got == nil || string(*got) != string(ScopeConfigObserved) {
-		t.Errorf("scope_config_state = %v for a never-asked repeater carrying scoped traffic, want %q", got, ScopeConfigObserved)
+	if got := node.ScopeConfigState; got == nil || string(*got) != string(scopes.StateObserved) {
+		t.Errorf("scope_config_state = %v for a never-asked repeater carrying scoped traffic, want %q", got, scopes.StateObserved)
 	}
 }
 
@@ -297,7 +298,7 @@ func TestScopeAuditAndNodesAgreeEndToEnd(t *testing.T) {
 		seedScopeConfigNode(t, ctx, srv.db, pk, "rp-"+pk, "repeater", 51.0, 4.0, &scope)
 	}
 
-	audit := getScopeAudit(t, router, "?window=24h")
+	audit := getScopeAudit(t, srv, router, "?window=24h")
 	// The audit lowercases the declared target before joining (scope_audit.go),
 	// so its PublicKey comes back lowercased whatever the collector stored.
 	auditState := map[string]string{}
@@ -325,4 +326,11 @@ func TestScopeAuditAndNodesAgreeEndToEnd(t *testing.T) {
 			t.Errorf("regions_csv %q: the scope audit page shows %q, the map shows %q", csv, got, want)
 		}
 	}
+}
+
+func splitScopeCSV(csv string) []string {
+	if csv == "" {
+		return []string{}
+	}
+	return strings.Split(csv, ",")
 }

@@ -34,7 +34,7 @@ func newTestStore(t testing.TB) *Store {
 	t.Helper()
 	connStr := pgtest.NewDatabase(t)
 
-	s, err := OpenStore(context.Background(), connStr, t.TempDir())
+	s, err := OpenStore(context.Background(), connStr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestOpenStore(t *testing.T) {
 	// this test is about OpenStore itself.
 	connStr := newTestDatabase(t)
 
-	s, err := OpenStore(t.Context(), connStr, t.TempDir())
+	s, err := OpenStore(t.Context(), connStr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,44 +70,6 @@ func TestOpenStore(t *testing.T) {
 		t.Fatalf("store opened but the pool can't reach the database: %v", err)
 	}
 }
-func TestUpsertNode(t *testing.T) {
-	s := newTestStore(t)
-	defer s.Close()
-	ctx := t.Context()
-
-	lat := 37.0
-	lon := -122.0
-	if err := upsertNode(ctx, s, "aabbccdd", "TestNode", "repeater", &lat, &lon, time.Date(2026, 3, 25, 0, 0, 0, 0, time.UTC)); err != nil {
-		t.Fatal(err)
-	}
-
-	var name, role string
-	dbtest.MustScan(t, dbtest.QueryRow(t, s.db, "SELECT name, role FROM nodes WHERE public_key = 'aabbccdd'"), &name, &role)
-	if name != "TestNode" {
-		t.Errorf("name=%s, want TestNode", name)
-	}
-	if role != "repeater" {
-		t.Errorf("role=%s, want repeater", role)
-	}
-
-	// Upsert again — should update
-	if err := upsertNode(ctx, s, "aabbccdd", "UpdatedNode", "repeater", &lat, &lon, time.Date(2026, 3, 25, 1, 0, 0, 0, time.UTC)); err != nil {
-		t.Fatal(err)
-	}
-
-	dbtest.MustScan(t, dbtest.QueryRow(t, s.db, "SELECT name FROM nodes WHERE public_key = 'aabbccdd'"), &name)
-	if name != "UpdatedNode" {
-		t.Errorf("after upsert name=%s, want UpdatedNode", name)
-	}
-
-	// UpsertNode does not modify advert_count (IncrementAdvertCount is separate)
-	var count int
-	dbtest.MustScan(t, dbtest.QueryRow(t, s.db, "SELECT advert_count FROM nodes WHERE public_key = 'aabbccdd'"), &count)
-	if count != 0 {
-		t.Errorf("advert_count=%d, want 0 (UpsertNode does not increment)", count)
-	}
-}
-
 func TestUpsertObserver(t *testing.T) {
 	s := newTestStore(t)
 	defer s.Close()
@@ -769,31 +731,13 @@ func TestBuildPacketDataNilSNRRSSI(t *testing.T) {
 	}
 }
 
-func TestUpsertNodeEmptyLastSeen(t *testing.T) {
-	s := newTestStore(t)
-	ctx := t.Context()
-	nodePK := strings.Repeat("aa", 32)
-
-	lat := 37.0
-	lon := -122.0
-	if err := upsertNode(ctx, s, nodePK, "TestNode", "repeater", &lat, &lon, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-
-	var lastSeen time.Time
-	dbtest.MustScan(t, dbtest.QueryRow(t, s.db, "SELECT last_seen FROM nodes WHERE public_key = $1", nodePK), &lastSeen)
-	if lastSeen.IsZero() {
-		t.Error("last_seen should be set even with empty input")
-	}
-}
-
 func TestRestartAgainstMigratedDatabase(t *testing.T) {
 	// A restart runs Migrate and opens the store again on a database that
 	// already has its schema. Migrate must be a no-op the second time.
 	connStr := newTestDatabase(t) // cloned from the migrated template
 	ctx := dbtest.TestCtx(t)
 
-	s1, err := OpenStore(ctx, connStr, t.TempDir())
+	s1, err := OpenStore(ctx, connStr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +748,7 @@ func TestRestartAgainstMigratedDatabase(t *testing.T) {
 	if err := database.Migrate(ctx, connStr); err != nil {
 		t.Fatalf("second Migrate on an already-migrated database: %v", err)
 	}
-	s2, err := OpenStore(ctx, connStr, t.TempDir())
+	s2, err := OpenStore(ctx, connStr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1141,43 +1085,64 @@ func TestLoadTestThroughput(t *testing.T) {
 	}
 }
 
-func TestUpdateNodeTelemetry(t *testing.T) {
+func TestAdvertTelemetryIsRecordedAsNodeHistory(t *testing.T) {
 	s := newTestStore(t)
 	defer s.Close()
 	ctx := t.Context()
 
-	lat := 37.0
-	lon := -122.0
-	if err := upsertNode(ctx, s, "telem1", "TelemetryNode", "sensor", &lat, &lon, time.Date(2026, 3, 25, 0, 0, 0, 0, time.UTC)); err != nil {
-		t.Fatal(err)
+	battery, temp := 3700, 28.5
+	lat, lon := 37.0, -122.0
+	rxTime := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
+	payload := &decoder.Payload{
+		PubKey:       strings.Repeat("ab", 32),
+		Name:         "TelemetryNode",
+		Flags:        &decoder.AdvertFlags{Type: 4, Sensor: true, HasName: true, HasLocation: true},
+		Lat:          &lat,
+		Lon:          &lon,
+		BatteryMv:    &battery,
+		TemperatureC: &temp,
+	}
+	advert := advertNode(payload, rxTime)
+	if advert == nil || advert.BatteryMv == nil || *advert.BatteryMv != 3700 || advert.TemperatureC == nil || *advert.TemperatureC != 28.5 {
+		t.Fatalf("advertNode = %+v, want the payload's telemetry carried over", advert)
 	}
 
-	battery := 3700
-	temp := 28.5
-	if err := s.UpdateNodeTelemetry(ctx, "telem1", &battery, &temp); err != nil {
-		t.Fatal(err)
+	isNew, err := s.InsertTransmission(ctx, &PacketData{
+		RawHex:      "1100D69F",
+		Timestamp:   rxTime,
+		ObserverID:  "obs1",
+		Hash:        "telemetry_advert_1",
+		RouteType:   types.RouteFlood,
+		PayloadType: types.PayloadADVERT,
+		PathJSON:    "[]",
+		DecodedJSON: `{"type":"ADVERT"}`,
+		Advert:      advert,
+	})
+	if err != nil || !isNew {
+		t.Fatalf("InsertTransmission: isNew=%v err=%v", isNew, err)
 	}
 
-	var bv int
-	var tc float64
-	dbtest.MustScan(t, dbtest.QueryRow(t, s.db, "SELECT battery_mv, temperature_c FROM nodes WHERE public_key = 'telem1'"), &bv, &tc)
-	if bv != 3700 {
-		t.Errorf("battery_mv=%d, want 3700", bv)
-	}
-	if tc != 28.5 {
-		t.Errorf("temperature_c=%f, want 28.5", tc)
-	}
-
-	newTemp := -5.0
-	if err := s.UpdateNodeTelemetry(ctx, "telem1", nil, &newTemp); err != nil {
+	history, err := s.db.ListNodeHistory(ctx, payload.PubKey, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	dbtest.MustScan(t, dbtest.QueryRow(t, s.db, "SELECT battery_mv, temperature_c FROM nodes WHERE public_key = 'telem1'"), &bv, &tc)
-	if bv != 3700 {
-		t.Errorf("battery_mv after nil update=%d, want 3700 (preserved)", bv)
+	if len(history) != 1 {
+		t.Fatalf("history = %+v, want one entry", history)
 	}
-	if tc != -5.0 {
-		t.Errorf("temperature_c after update=%f, want -5.0", tc)
+	got := history[0]
+	if !got.ReportedAt.Equal(rxTime) || got.Name == nil || *got.Name != "TelemetryNode" ||
+		got.Position == nil || got.Position.Lat != 37.0 || got.Position.Lon != -122.0 ||
+		got.Telemetry.BatteryMv == nil || *got.Telemetry.BatteryMv != 3700 ||
+		got.Telemetry.TemperatureC == nil || *got.Telemetry.TemperatureC != 28.5 {
+		t.Errorf("history entry = %+v, want the full advert state at %v", got, rxTime)
+	}
+
+	node, err := s.db.GetNodeByPubkey(ctx, payload.PubKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node.BatteryMv == nil || *node.BatteryMv != 3700 || node.TemperatureC == nil || *node.TemperatureC != 28.5 {
+		t.Errorf("node telemetry = %v mV, %v C, want 3700 and 28.5", node.BatteryMv, node.TemperatureC)
 	}
 }
 
@@ -1849,7 +1814,7 @@ func TestScopeNameThreeStates(t *testing.T) {
 			}
 
 			var got *string
-			dbtest.MustScan(t, dbtest.QueryRow(t, s.db, `SELECT scope_name FROM transmissions WHERE hash = $1`, c.hash), &got)
+			dbtest.MustScan(t, dbtest.QueryRow(t, s.db, `SELECT scope_key(scope_name, scope_match) FROM transmissions WHERE hash = $1`, c.hash), &got)
 			switch {
 			case c.want == nil && got != nil:
 				t.Errorf("scope_name = %q, want NULL", *got)
@@ -1948,14 +1913,6 @@ func TestUpdateNodeDefaultScope(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed inactive node: %v", err)
 	}
-	moved, err := store.db.MarkStaleNodesInactive(ctx, now.AddDate(0, 0, -30))
-	if err != nil {
-		t.Fatalf("MarkStaleNodesInactive: %v", err)
-	}
-	if moved != 1 {
-		t.Fatalf("expected exactly the old node to be marked inactive, got %d", moved)
-	}
-
 	if err := store.UpdateNodeDefaultScope(ctx, activePK, "#belgium"); err != nil {
 		t.Fatalf("UpdateNodeDefaultScope: %v", err)
 	}
@@ -2014,8 +1971,7 @@ func TestUpdateNodeDefaultScope_EmptyScopeIsNoop(t *testing.T) {
 		return v
 	}
 
-	// One active node and one inactive node (the old inactive_nodes mirror is the
-	// same table now). The guard must hold for both.
+	// One recently seen node and one last seen long ago. The guard must hold for both.
 	for _, pk := range []string{"pk1", "pk2"} {
 		if err := upsertNode(ctx, s, pk, "Node-"+pk, "repeater", nil, nil, time.Now().UTC()); err != nil {
 			t.Fatal(err)
@@ -2024,7 +1980,7 @@ func TestUpdateNodeDefaultScope_EmptyScopeIsNoop(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dbtest.Exec(t, s.db, `UPDATE nodes SET inactive = true WHERE public_key = 'pk2'`)
+	dbtest.Exec(t, s.db, `UPDATE nodes SET last_seen = now() - interval '60 days' WHERE public_key = 'pk2'`)
 
 	// Positive control: a non-empty scope was written, so the checks below can
 	// only pass because the empty call did nothing.
@@ -2198,7 +2154,7 @@ func TestPruneDeletesCanUseTheirIndex(t *testing.T) {
 		{"client_receptions", "rx_at", "idx_client_recept_rxat"},
 		{"client_rx_observations", "rx_at", "idx_cro_prune"},
 		{"client_rf_samples", "sampled_at", "idx_crf_sampled_at"}, // your existing name
-		{"node_declared_regions", "observed_at", "idx_ndr_prune"},
+		{"node_declared_regions", "source = 'client' AND observed_at", "idx_ndr_prune"},
 	}
 	s := newTestStore(t)
 	for _, c := range cases {

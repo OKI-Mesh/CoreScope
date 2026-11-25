@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -92,10 +91,10 @@ func TestDebugAffinityMatchesSpec(t *testing.T) {
 	resolvedA, resolvedB := padKey("aaaa1111"), padKey("bbbb2222")
 	known := padKey("cccc3333")
 	ambiguous := newAmbiguousEdge(known, "dd", []string{padKey("dddd0001"), padKey("dddd0002")}, 12, now)
-	srv.neighborGraph = makeTestGraph(
+	srv.store.graph.Store(makeTestGraph(
 		newEdge(resolvedA, resolvedB, "bb", 50, now),
 		ambiguous,
-	)
+	))
 
 	var resp api.DebugAffinityResponse
 	decodeInto(t, checker.checkAsAdmin(t, router, http.MethodGet, "/api/debug/affinity", "", http.StatusOK).Body.Bytes(), &resp)
@@ -117,7 +116,8 @@ func TestPruneGeoFilterMatchesSpec(t *testing.T) {
 	checker := newSpecChecker(t)
 	gf := &GeoFilterConfig{Polygon: [][2]float64{{37.0, -123.0}, {38.0, -123.0}, {38.0, -121.0}, {37.0, -121.0}}}
 	srv, router := setupPruneGeoFilterServer(t, adminTestKey, gf)
-	srv.cfg.PruneQueuePath = filepath.Join(t.TempDir(), "corescope.db")
+	hold := make(chan struct{})
+	asked := startAnalytics(t, srv, hold, 1)
 
 	var preview api.PruneGeoFilterPreview
 	decodeInto(t, checker.checkAsAdmin(t, router, http.MethodPost, "/api/admin/prune-geo-filter", "", http.StatusOK).Body.Bytes(), &preview)
@@ -140,6 +140,10 @@ func TestPruneGeoFilterMatchesSpec(t *testing.T) {
 	if status.Status != "pending" || status.RequestId != accepted.RequestId || status.Deleted != nil {
 		t.Errorf("status = %+v", status)
 	}
+	close(hold)
+	if len(*asked) > 1 {
+		t.Errorf("analytics was asked %d times", len(*asked))
+	}
 
 	// A pubkey that was not in the preview is not queued, and an empty queue
 	// still answers with an empty list rather than null.
@@ -158,7 +162,7 @@ func TestPruneGeoFilterErrorsMatchSpec(t *testing.T) {
 	checker := newSpecChecker(t)
 	gf := &GeoFilterConfig{Polygon: [][2]float64{{37.0, -123.0}, {38.0, -123.0}, {38.0, -121.0}, {37.0, -121.0}}}
 	srv, router := setupPruneGeoFilterServer(t, adminTestKey, gf)
-	srv.cfg.PruneQueuePath = filepath.Join(t.TempDir(), "corescope.db")
+	startAnalytics(t, srv, nil, 0)
 
 	checker.checkAsAdmin(t, router, http.MethodPost, "/api/admin/prune-geo-filter?confirm=true", "", http.StatusBadRequest)
 	checker.checkAsAdmin(t, router, http.MethodGet, "/api/admin/prune-geo-filter/status", "", http.StatusBadRequest)
@@ -166,6 +170,27 @@ func TestPruneGeoFilterErrorsMatchSpec(t *testing.T) {
 
 	_, unconfigured := setupPruneGeoFilterServer(t, adminTestKey, nil)
 	checker.checkAsAdmin(t, unconfigured, http.MethodPost, "/api/admin/prune-geo-filter", "", http.StatusBadRequest)
+}
+
+func TestPruneGeoFilterConfirmAnswers503WhenAnalyticsIsUnavailable(t *testing.T) {
+	checker := newSpecChecker(t)
+	gf := &GeoFilterConfig{Polygon: [][2]float64{{37.0, -123.0}, {38.0, -123.0}, {38.0, -121.0}, {37.0, -121.0}}}
+	srv, router := setupPruneGeoFilterServer(t, adminTestKey, gf)
+
+	var preview api.PruneGeoFilterPreview
+	decodeInto(t, checker.checkAsAdmin(t, router, http.MethodPost, "/api/admin/prune-geo-filter", "", http.StatusOK).Body.Bytes(), &preview)
+	body, err := json.Marshal(api.PruneGeoFilterRequest{Pubkeys: &[]string{preview.Nodes[0].Pubkey}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv.prune = nil
+	checker.checkAsAdmin(t, router, http.MethodPost, "/api/admin/prune-geo-filter?confirm=true", string(body), http.StatusServiceUnavailable)
+	checker.checkAsAdmin(t, router, http.MethodGet, "/api/admin/prune-geo-filter/status?id=deadbeefdeadbeef", "", http.StatusServiceUnavailable)
+
+	analyticsDown(t, srv)
+	checker.checkAsAdmin(t, router, http.MethodPost, "/api/admin/prune-geo-filter?confirm=true", string(body), http.StatusServiceUnavailable)
+	checker.checkAsAdmin(t, router, http.MethodGet, "/api/admin/prune-geo-filter/status?id=deadbeefdeadbeef", "", http.StatusServiceUnavailable)
 }
 
 func TestAdminRoutesRejectMissingKey(t *testing.T) {

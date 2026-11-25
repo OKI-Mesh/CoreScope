@@ -91,11 +91,18 @@ How long (in hours) before a node is marked degraded or silent:
 | `healthThresholds.nodeDegradedHours` | `1` | Companions/others → degraded |
 | `healthThresholds.nodeSilentHours` | `24` | Companions/others → silent |
 
+## Nodes
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `nodes.activeWindowHours` | `141` | A node heard within this many hours counts as active in `/api/stats`, the role counts and the daily network snapshots. Set it to a few advert intervals of your mesh: with adverts every 47 hours, 141 is three missed adverts. `0` or unset means 141; the minimum is 1. |
+
+Changing it affects the snapshots for the last 7 days, which the rollup recomputes. Older days keep the value they were computed with.
+
 ## Retention
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `retention.nodeDays` | `7` | Nodes not seen in N days move to inactive |
 | `retention.packetDays` | `30` | Packets older than N days are deleted daily |
 
 > **Note:** Lowering retention deletes rows but does not immediately shrink the tables on disk.

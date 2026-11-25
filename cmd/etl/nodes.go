@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/jackc/pgx/v5"
 )
@@ -20,6 +22,19 @@ var typeNRole = regexp.MustCompile(`^type-[0-9]+$`)
 const nodeColumns = `public_key, name, role, lat, lon, last_seen, first_seen, advert_count,
 	battery_mv, temperature_c, foreign_advert, default_scope, multibyte_sup,
 	multibyte_evidence, configured_scope, configured_scope_at`
+
+// unknownReportObserver stands in for the observer of a neighbors report. The
+// old nodes row kept the reported scope list and its time but not who reported
+// it; the first real report from an observer adds a row of its own.
+const unknownReportObserver = "unknown"
+
+// carriedTelemetry is the battery and temperature the old nodes row held. They
+// have no time of their own, so the history backfill gives them the node's
+// last_seen when no loaded advert carries them.
+type carriedTelemetry struct {
+	Telemetry nodes.Telemetry
+	At        time.Time
+}
 
 type node struct {
 	PublicKey         string
@@ -43,13 +58,20 @@ type node struct {
 
 // MergedWithInactive is the node a key becomes when it sits in both nodes and
 // inactive_nodes: the active row wins and is active, keeps the earlier
-// first_seen of the two, and keeps the larger advert_count.
+// first_seen of the two, keeps the larger advert_count, and takes the inactive
+// row's battery and temperature for any the active row lacks.
 func (n node) MergedWithInactive(inactive node) node {
 	merged := n
 	merged.Inactive = false
 	merged.FirstSeen = earlier(n.FirstSeen, inactive.FirstSeen)
 	if inactive.AdvertCount > merged.AdvertCount {
 		merged.AdvertCount = inactive.AdvertCount
+	}
+	if merged.BatteryMv == nil {
+		merged.BatteryMv = inactive.BatteryMv
+	}
+	if merged.TemperatureC == nil {
+		merged.TemperatureC = inactive.TemperatureC
 	}
 	return merged
 }
@@ -61,6 +83,9 @@ type LoadedNodes struct {
 	// TypeN holds the keys skipped for a type-N role. Transmissions that
 	// pointed at them get a NULL from_pubkey, like any other orphan.
 	TypeN map[string]bool
+	// Carried maps a lowercase public key to the telemetry its old row held,
+	// for the nodes that had any.
+	Carried map[string]carriedTelemetry
 }
 
 func readNodes(ctx context.Context, src *Source, table string, inactive bool, report *Report) ([]node, error) {
@@ -188,7 +213,9 @@ func loadNodes(ctx context.Context, src *Source, tx pgx.Tx, report *Report) (*Lo
 	sort.Strings(keys)
 
 	ids := make(map[string]int32, len(keys))
+	carried := map[string]carriedTelemetry{}
 	rows := make([][]any, 0, len(keys))
+	declared := make([][]any, 0, len(keys))
 	for i, key := range keys {
 		id := int32(i + 1)
 		ids[key] = id
@@ -205,11 +232,29 @@ func loadNodes(ctx context.Context, src *Source, tx pgx.Tx, report *Report) (*Lo
 			firstSeen = lastSeen
 			report.Add("nodes: no first_seen, set to last_seen", 1)
 		}
+		if n.BatteryMv != nil || n.TemperatureC != nil {
+			t := nodes.Telemetry{TemperatureC: n.TemperatureC}
+			if n.BatteryMv != nil {
+				battery := int(*n.BatteryMv)
+				t.BatteryMv = &battery
+			}
+			carried[key] = carriedTelemetry{Telemetry: t, At: lastSeen.UTC()}
+		}
 		rows = append(rows, []any{
 			id, n.PublicKey, n.Name, n.Role, n.Lat, n.Lon, lastSeen, firstSeen, n.AdvertCount,
-			n.BatteryMv, n.TemperatureC, n.ForeignAdvert, n.DefaultScope, n.MultibyteSup,
-			n.MultibyteEvidence, n.ConfiguredScope, n.ConfiguredScopeAt, n.Inactive,
+			n.ForeignAdvert, n.DefaultScope, n.MultibyteSup,
+			n.MultibyteEvidence,
 		})
+		if n.ConfiguredScope != nil {
+			observed := lastSeen
+			if n.ConfiguredScopeAt != nil {
+				observed = n.ConfiguredScopeAt
+			} else {
+				report.Add("nodes: configured_scope has no time, declared at last_seen", 1)
+			}
+			declared = append(declared, []any{n.PublicKey, "neighbors_report", unknownReportObserver, observed, observed,
+				scopes.ParseRegionList(*n.ConfiguredScope), false})
+		}
 		if n.Inactive {
 			report.Add("nodes: loaded inactive", 1)
 		} else {
@@ -218,15 +263,20 @@ func loadNodes(ctx context.Context, src *Source, tx pgx.Tx, report *Report) (*Lo
 	}
 
 	columns := []string{"id", "public_key", "name", "role", "lat", "lon", "last_seen", "first_seen", "advert_count",
-		"battery_mv", "temperature_c", "foreign_advert", "default_scope", "multibyte_sup",
-		"multibyte_evidence", "configured_scope", "configured_scope_at", "inactive"}
+		"foreign_advert", "default_scope", "multibyte_sup",
+		"multibyte_evidence"}
 	if err := copyRows(ctx, tx, "nodes", columns, rows); err != nil {
 		return nil, err
 	}
+	declaredColumns := []string{"target", "source", "rx_pubkey", "observed_at", "ingested_at", "regions", "truncated"}
+	if err := copyRows(ctx, tx, "node_declared_regions", declaredColumns, declared); err != nil {
+		return nil, err
+	}
+	report.Add("nodes: configured_scope loaded as declared regions", int64(len(declared)))
 	if err := resetSequence(ctx, tx, "nodes"); err != nil {
 		return nil, err
 	}
-	return &LoadedNodes{IDs: ids, TypeN: typeN}, nil
+	return &LoadedNodes{IDs: ids, TypeN: typeN, Carried: carried}, nil
 }
 
 // Reference resolves a transmission's from_pubkey against the loaded nodes. It

@@ -17,63 +17,6 @@ import (
 // in the URL down to a minimum 8-hex-char prefix; the server resolves the
 // prefix back to the full pubkey when (and only when) it is unambiguous.
 
-func TestResolveNodePrefix_Unique(t *testing.T) {
-	ctx := t.Context()
-	db := setupTestDB(t)
-	seedTestData(t, db)
-
-	// "aabbccdd" uniquely identifies the seeded TestRepeater (pubkey aabbccdd11223344).
-	node, ambiguous, err := db.GetNodeByPrefix(ctx, "aabbccdd", 8)
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if ambiguous {
-		t.Fatalf("expected unambiguous match, got ambiguous=true")
-	}
-	if node == nil {
-		t.Fatalf("expected node, got nil")
-	}
-	if got := node.PublicKey; got != "aabbccdd11223344" {
-		t.Errorf("expected public_key aabbccdd11223344, got %q", got)
-	}
-}
-
-func TestResolveNodePrefix_Ambiguous(t *testing.T) {
-	ctx := t.Context()
-	db := setupTestDB(t)
-	seedTestData(t, db)
-
-	// Insert a second node sharing the 8-char prefix "aabbccdd".
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
-		PublicKey: "aabbccdd99887766",
-		Name:      "OtherNode",
-		Role:      "companion",
-	})
-
-	node, ambiguous, err := db.GetNodeByPrefix(ctx, "aabbccdd", 8)
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if !ambiguous {
-		t.Fatalf("expected ambiguous=true for shared prefix, got false (node=%v)", node)
-	}
-	if node != nil {
-		t.Errorf("expected nil node when ambiguous, got %v", node.PublicKey)
-	}
-}
-
-func TestResolveNodePrefix_TooShort(t *testing.T) {
-	ctx := t.Context()
-	db := setupTestDB(t)
-	seedTestData(t, db)
-
-	// <8 hex chars must NOT resolve, even if it would be unique.
-	node, _, err := db.GetNodeByPrefix(ctx, "aabbccd", 8)
-	if err == nil && node != nil {
-		t.Errorf("expected nil/error for 7-char prefix, got node %v", node.PublicKey)
-	}
-}
-
 // Route-level: GET /api/nodes/<8-char-prefix> resolves to the full node.
 func TestNodeDetailRoute_PrefixResolves(t *testing.T) {
 	_, router := setupTestServer(t)

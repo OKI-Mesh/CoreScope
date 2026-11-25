@@ -42,9 +42,9 @@ func TestServerSourceHasNoWriterCallSites(t *testing.T) {
 		// degraded into an advert-age proxy. Enumerating shapes does
 		// not scale — forbid the table instead.
 		//
-		// Writers live in cmd/ingestor: Store.TouchRelayNodes (#1598)
-		// and RunMultibyteCapPersist (#1324, fed by a snapshot the
-		// server publishes via internal/mbcapqueue).
+		// Writers live in cmd/ingestor (Store.TouchRelayNodes, #1598) and
+		// in cmd/analytics (multibyte.Snapshot.Persist, #1324, fed by a
+		// snapshot the server sends over the internal API).
 		// Shapes are normalised before matching (see nodeTableWritePattern):
 		// optional OR-conflict clause, optional quoting, optional alias.
 		nodeTableWritePattern(`UPDATE(\s+OR\s+\w+)?`, `SET`),
@@ -88,8 +88,8 @@ func TestServerSourceHasNoWriterCallSites(t *testing.T) {
 // PR #903 wired persistMultibyteCapability + maybePersistMultibyteCapability
 // onto *PacketStore in cmd/server. Both executed UPDATEs on
 // nodes/inactive_nodes from a mode=ro DB handle — impossible since #1289.
-// After relocation the persistence lives in cmd/ingestor/*Store; the
-// server only publishes a snapshot via internal/mbcapqueue. This test
+// After relocation the persistence lives in internal/multibyte, run by
+// cmd/analytics; the server only sends it a snapshot. This test
 // fails if a future change re-introduces these methods on *PacketStore.
 func TestPacketStoreHasNoMultibytePersistMethods(t *testing.T) {
 	forbidden := []string{

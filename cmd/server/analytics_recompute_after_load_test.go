@@ -414,7 +414,7 @@ func TestAnalyticsRecomputers_FullDataRightAfterStartupLoad(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	ctx := t.Context()
 	store := NewPacketStore(db, &PacketStoreConfig{RetentionHours: 14 * 24, HotStartupHours: 24})
-	store.config = &Config{Port: 3000, SnapshotDir: t.TempDir()}
+	store.config = &Config{Port: 3000}
 
 	bgEntered := make(chan struct{})
 	releaseBg := make(chan struct{})

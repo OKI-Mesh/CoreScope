@@ -8,6 +8,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/jackc/pgx/v5"
 )
@@ -536,11 +537,7 @@ func TestClientObservationsMillisecondPrecisionAllowsDistinctRows(t *testing.T) 
 func TestClientObservationScopeNameFromTransportCode(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
-	testKey, err := hex.DecodeString("9cd8fcf22a47333b591d96a2b848b73f") // SHA256("#test")[:16]
-	if err != nil {
-		t.Fatal(err)
-	}
-	regionKeys := map[string][]byte{"#test": testKey}
+	regionKeys := scopes.NewKeys([]types.RegionName{"#test"}) // key = SHA256("#test")[:16]
 	helloHex := hex.EncodeToString([]byte("hello"))
 
 	// Derived from time.Now() (not hardcoded) so this test never crosses

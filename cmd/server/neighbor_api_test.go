@@ -9,71 +9,40 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
-// makeTestServer creates a Server with a pre-built neighbor graph for testing.
-func makeTestServer(graph *NeighborGraph) *Server {
-	srv := &Server{
-		perfStats: NewPerfStats(),
-	}
-	srv.neighborGraph = graph
-	return srv
+// makeTestServer creates a Server whose store holds the given neighbor graph.
+func makeTestServer(graph *neighbors.Graph) *Server {
+	store := &PacketStore{}
+	store.graph.Store(graph)
+	return &Server{perfStats: NewPerfStats(), store: store}
 }
 
-// makeTestGraph creates a graph with given edges for testing.
-func makeTestGraph(edges ...*NeighborEdge) *NeighborGraph {
-	g := NewNeighborGraph()
-	g.mu.Lock()
-	for _, e := range edges {
-		key := makeEdgeKey(e.NodeA, e.NodeB)
-		if e.NodeB == "" {
-			key = makeEdgeKey(e.NodeA, "prefix:"+e.Prefix)
-		}
-		e.NodeA = key.A
-		if e.NodeB != "" {
-			e.NodeB = key.B
-		}
-		g.edges[key] = e
-		g.byNode[key.A] = append(g.byNode[key.A], e)
-		if key.B != "" && key.B != key.A {
-			g.byNode[key.B] = append(g.byNode[key.B], e)
-		}
-	}
-	g.builtAt = time.Now()
-	g.mu.Unlock()
-	return g
+// makeTestGraph is the graph of the given links, built just now.
+func makeTestGraph(links ...neighbors.Link) *neighbors.Graph {
+	return graphFrom(nil, links...)
 }
 
-func newEdge(a, b, prefix string, count int, lastSeen time.Time) *NeighborEdge {
-	return &NeighborEdge{
-		NodeA:     a,
-		NodeB:     b,
-		Prefix:    prefix,
-		Count:     count,
-		FirstSeen: lastSeen.Add(-24 * time.Hour),
-		LastSeen:  lastSeen,
-		Observers: map[string]bool{"obs1": true},
-		SNRSum:    -8.0,
-		SNRCount:  1,
-	}
+// newEdge is a link from a to b, which a heard as the hop prefix, seen count
+// times and last at lastSeen.
+func newEdge(a, b, prefix string, count int64, lastSeen time.Time) neighbors.Link {
+	l := hopLink(a, prefix, count, lastSeen, b)
+	l.FirstSeen = lastSeen.Add(-24 * time.Hour)
+	l.SNR = neighbors.Signal{Count: 1, Sum: -8, Min: -8, Max: -8}
+	return l
 }
 
-func newAmbiguousEdge(knownPK, prefix string, candidates []string, count int, lastSeen time.Time) *NeighborEdge {
-	return &NeighborEdge{
-		NodeA:      knownPK,
-		NodeB:      "",
-		Prefix:     prefix,
-		Count:      count,
-		FirstSeen:  lastSeen.Add(-24 * time.Hour),
-		LastSeen:   lastSeen,
-		Observers:  map[string]bool{"obs1": true},
-		Ambiguous:  true,
-		Candidates: candidates,
-	}
+// newAmbiguousEdge is a link from knownPK to a hop prefix that several nodes
+// start with, or none.
+func newAmbiguousEdge(knownPK, prefix string, candidates []string, count int64, lastSeen time.Time) neighbors.Link {
+	l := hopLink(knownPK, prefix, count, lastSeen, candidates...)
+	l.FirstSeen = lastSeen.Add(-24 * time.Hour)
+	return l
 }
 
 func serveRequest(srv *Server, method, path string) *httptest.ResponseRecorder {
@@ -246,7 +215,7 @@ func TestNeighborAPI_MinScoreFilter(t *testing.T) {
 func TestNeighborAPI_ExcludeAmbiguous(t *testing.T) {
 	now := time.Now()
 	e1 := newEdge("aaaa", "bbbb", "bb", 50, now)
-	e2 := newAmbiguousEdge("aaaa", "c0", []string{"c0de01"}, 10, now)
+	e2 := newAmbiguousEdge("aaaa", "c0", []string{"c0de01", "c0de02"}, 10, now)
 	srv := makeTestServer(makeTestGraph(e1, e2))
 
 	rr := serveRequest(srv, "GET", "/api/nodes/aaaa/neighbors?include_ambiguous=false")
@@ -374,7 +343,7 @@ func TestNeighborAPI_DistanceKm_WithGPS(t *testing.T) {
 	srv.store = store
 
 	now := time.Now()
-	srv.neighborGraph = makeTestGraph(newEdge("aaaa", "bbbb", "bb", 50, now))
+	srv.store.graph.Store(makeTestGraph(newEdge("aaaa", "bbbb", "bb", 50, now)))
 
 	rr := serveRequest(srv, "GET", "/api/nodes/aaaa/neighbors")
 	if rr.Code != http.StatusOK {
@@ -417,7 +386,7 @@ func TestNeighborAPI_DistanceKm_NoGPS(t *testing.T) {
 	srv.store = newPacketStoreForTest(t, db)
 
 	now := time.Now()
-	srv.neighborGraph = makeTestGraph(newEdge("aaaa", "bbbb", "bb", 50, now))
+	srv.store.graph.Store(makeTestGraph(newEdge("aaaa", "bbbb", "bb", 50, now)))
 
 	rr := serveRequest(srv, "GET", "/api/nodes/aaaa/neighbors")
 	var resp api.NodeNeighborsResponse
@@ -431,24 +400,65 @@ func TestNeighborAPI_DistanceKm_NoGPS(t *testing.T) {
 	}
 }
 
+// The region filter keeps the edges with at least one end among the nodes whose
+// adverts were heard in the region.
 func TestNeighborGraphAPI_RegionFilter(t *testing.T) {
-	now := time.Now()
-	// Edge with observer "obs-sjc" — would match region SJC if we had region resolution.
-	// Without a store, region filtering returns nothing (no observers match).
-	e1 := newEdge("aaaa", "bbbb", "bb", 100, now)
-	srv := makeTestServer(makeTestGraph(e1))
-	// No store → region filter has no observers → filters everything out.
-	rr := serveRequest(srv, "GET", "/api/analytics/neighbor-graph?region=SJC&min_count=1&min_score=0")
-	var resp api.NeighborGraphResponse
-	json.Unmarshal(rr.Body.Bytes(), &resp)
+	ctx := t.Context()
+	db := setupTestDB(t)
+	at := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second) // inside the 15-minute lookback of RefreshNodeRegions
 
-	// With no store, regionObs is nil so filter is skipped → all edges returned.
-	// Actually: region="" when store is nil → regionObs stays nil → no filtering.
-	// Wait, we set region=SJC and store is nil → resolveRegionObservers won't be called
-	// because s.store is nil. So regionObs is nil → filter not applied.
-	// Let's just check it doesn't crash.
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rr.Code)
+	nodeA, nodeB := paddedKey("aaaa0001"), paddedKey("bbbb0002")
+	nodeC, nodeD := paddedKey("cccc0003"), paddedKey("dddd0004")
+	for _, key := range []string{nodeA, nodeC} {
+		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: key, Name: key[:4], Role: "repeater", RxTime: at, IngestNow: at}); err != nil {
+			t.Fatalf("seed node: %v", err)
+		}
+	}
+	observerBru := mustCreateTestObserver(t, ctx, db, paddedKey("e1000001"), "bru", "BRU", at)
+	observerLax := mustCreateTestObserver(t, ctx, db, paddedKey("e2000002"), "lax", "LAX", at)
+	seedZeroHopAdverts(t, db, nodeA, observerBru, 1, at)
+	seedZeroHopAdverts(t, db, nodeC, observerLax, 1, at)
+	if err := db.RefreshNodeRegions(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("RefreshNodeRegions: %v", err)
+	}
+
+	srv := NewServer(db, &Config{Port: 3000}, NewHub())
+	srv.store = &PacketStore{}
+	srv.store.graph.Store(makeTestGraph(
+		newEdge(nodeA, nodeB, "bb", 50, time.Now()),
+		newEdge(nodeC, nodeD, "dd", 50, time.Now()),
+	))
+
+	edgesFor := func(query string) []api.GraphEdge {
+		t.Helper()
+		rr := serveRequest(srv, "GET", "/api/analytics/neighbor-graph?min_count=1&min_score=0"+query)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s: status %d", query, rr.Code)
+		}
+		var resp api.NeighborGraphResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return resp.Edges
+	}
+
+	if got := edgesFor(""); len(got) != 2 {
+		t.Errorf("no region: %d edges, want 2", len(got))
+	}
+	if got := edgesFor("&region=BRU"); len(got) != 1 || got[0].Source != nodeA {
+		t.Errorf("region BRU: %+v, want only the edge from A", got)
+	}
+	if got := edgesFor("&region=LAX"); len(got) != 1 || got[0].Source != nodeC {
+		t.Errorf("region LAX: %+v, want only the edge from C", got)
+	}
+	if got := edgesFor("&region=BRU,LAX"); len(got) != 2 {
+		t.Errorf("regions BRU,LAX: %d edges, want 2", len(got))
+	}
+	if got := edgesFor("&region=SJC"); len(got) != 0 {
+		t.Errorf("a region with no nodes kept %d edges", len(got))
+	}
+	if got := edgesFor("&region=All"); len(got) != 2 {
+		t.Errorf("region All: %d edges, want 2", len(got))
 	}
 }
 

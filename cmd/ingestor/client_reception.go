@@ -265,7 +265,7 @@ func buildClientRxObservation(
 		obs.Code1 = &tc.Code1
 		obs.Code2 = &tc.Code2
 		if decoded.IsTransportScoped() {
-			sn := regionSet.matchScopeName(decoded.Header.PayloadType, decoded.PayloadRaw, tc.Code1)
+			sn := regionSet.decide(decoded.Header.PayloadType, decoded.PayloadRaw, tc.Code1).Name
 			obs.ScopeName = &sn
 		}
 	}

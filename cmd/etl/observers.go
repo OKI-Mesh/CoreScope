@@ -43,7 +43,54 @@ type LoadedObservers struct {
 	Pubkeys map[int64]string
 }
 
+// skipNonHexObservers finds the observers whose id is not hex. A real observer
+// id is its public key, so an id such as "DEVICE" is a stray row from a client
+// that announced a name where a key belongs. Such a row is left out of the
+// load. It is refused outright when observations still reference it, because
+// leaving it out would null those observations' observer.
+func skipNonHexObservers(ctx context.Context, src *Source, report *Report) (map[int64]bool, error) {
+	rows, err := src.db.QueryContext(ctx, `SELECT o.rowid, o.id, o.packet_count, count(x.id)
+		FROM observers o LEFT JOIN observations x ON x.observer_idx = o.rowid
+		WHERE o.id GLOB '*[^0-9a-fA-F]*'
+		GROUP BY o.rowid ORDER BY o.rowid`)
+	if err != nil {
+		return nil, fmt.Errorf("find non-hex observers: %w", err)
+	}
+	defer rows.Close()
+
+	skip := map[int64]bool{}
+	for rows.Next() {
+		var (
+			rowID, observations int64
+			id                  string
+			packetCount         sql.NullInt64
+		)
+		if err := rows.Scan(&rowID, &id, &packetCount, &observations); err != nil {
+			return nil, fmt.Errorf("scan non-hex observers: %w", err)
+		}
+		if observations > 0 {
+			return nil, fmt.Errorf("observers: id %q (rowid %d) is not hex but %d observations reference it; decide what to do with them before loading", id, rowID, observations)
+		}
+		skip[rowID] = true
+		report.Problem("observers: skipped, id is not hex", fmt.Sprintf("%q (rowid %d, packet_count %d, no observations)", id, rowID, packetCount.Int64))
+	}
+	return skip, rows.Err()
+}
+
 func readObservers(ctx context.Context, src *Source, report *Report) ([]observer, error) {
+	for _, rule := range []string{
+		"observers: id lowercased",
+		"observers: skipped, id is not hex",
+		"observers: iata trimmed and upper-cased",
+		"observers: blank iata set to NULL",
+		"observers: iata is not three letters, set to NULL",
+	} {
+		report.Add(rule, 0) // list every rule in the report, including the ones that changed nothing
+	}
+	skip, err := skipNonHexObservers(ctx, src, report)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := src.db.QueryContext(ctx, `SELECT rowid, id, name, iata, last_seen, first_seen, packet_count,
 		model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, inactive,
 		last_packet_at, clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
@@ -73,6 +120,9 @@ func readObservers(ctx context.Context, src *Source, report *Report) ([]observer
 			&canRelay, &canRelaySeen); err != nil {
 			return nil, fmt.Errorf("scan observers: %w", err)
 		}
+		if skip[rowID] {
+			continue
+		}
 		pubkey := strings.ToLower(id)
 		if pubkey == "" {
 			return nil, fmt.Errorf("observers: rowid %d has an empty id", rowID)
@@ -82,14 +132,18 @@ func readObservers(ctx context.Context, src *Source, report *Report) ([]observer
 		}
 		var normalizedIATA *string
 		if iata.Valid {
-			if code := types.NewIATA(iata.String); !code.IsZero() {
+			code := types.NewIATA(strings.Trim(strings.TrimSpace(iata.String), "<>"))
+			switch {
+			case code.IsZero():
+				report.Add("observers: blank iata set to NULL", 1)
+			case !code.IsValid():
+				report.Problem("observers: iata is not three letters, set to NULL", fmt.Sprintf("observer %s: %q", id, iata.String))
+			default:
 				value := code.String()
 				normalizedIATA = &value
 				if value != iata.String {
 					report.Add("observers: iata trimmed and upper-cased", 1)
 				}
-			} else {
-				report.Add("observers: blank iata set to NULL", 1)
 			}
 		}
 		observers = append(observers, observer{

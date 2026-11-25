@@ -2,22 +2,21 @@ package main
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
@@ -803,28 +802,25 @@ func TestIATAFilterDoesNotDropStatusMessages(t *testing.T) {
 	}
 }
 
-func TestLoadRegionKeys(t *testing.T) {
+func TestConfiguredRegionsBuildOneKeyEach(t *testing.T) {
 	cfg := &Config{HashRegions: []string{"#belgium", "eu", "  #Test  ", "", "#belgium"}}
-	keys := loadRegionKeys(cfg)
+	keys := scopes.NewKeys(configuredRegions(cfg))
 
 	// Deduplication + normalization
-	if len(keys) != 3 {
-		t.Fatalf("len(keys) = %d, want 3", len(keys))
+	if want := []string{"#Test", "#belgium", "#eu"}; !slices.Equal(keys.Names(), want) {
+		t.Fatalf("Names = %v, want %v", keys.Names(), want)
 	}
 	// Pre-computed: SHA256("#belgium")[:16]. Hardcoded so a change to the key
 	// derivation algorithm (hash function, truncation length) breaks this test
 	// even if both sides were updated together.
 	wantBelgium, _ := hex.DecodeString("7085b78ed010599094f8c8e7d1aa0e27")
-	if got := keys["#belgium"]; !bytes.Equal(got, wantBelgium) {
+	if got := scopes.KeyFor("#belgium"); !bytes.Equal(got[:], wantBelgium) {
 		t.Errorf("#belgium key mismatch: got %x, want %x", got, wantBelgium)
 	}
-	// "eu" should be normalized to "#eu"
-	if _, ok := keys["#eu"]; !ok {
-		t.Error("expected #eu key")
-	}
-	// "  #Test  " should be normalized to "#Test"
-	if _, ok := keys["#Test"]; !ok {
-		t.Error("expected #Test key")
+	for _, name := range []string{"#belgium", "#eu", "#Test"} {
+		if !keys.Configured(name) {
+			t.Errorf("%s is not marked configured", name)
+		}
 	}
 }
 
@@ -835,27 +831,25 @@ func TestMatchScope(t *testing.T) {
 
 	// Vector 1: "#test"/payloadType=5/"hello" → Code1=2AB5
 	// Key = SHA256("#test")[:16] = 9cd8fcf22a47333b591d96a2b848b73f
-	testKey, _ := hex.DecodeString("9cd8fcf22a47333b591d96a2b848b73f")
-	testKeys := map[string][]byte{"#test": testKey}
-	if got := regionKeySetFromKeys(testKeys).matchScopeName(5, []byte("hello"), "2AB5"); got != "#test" {
+	testKeys := scopes.NewKeys([]types.RegionName{"#test"})
+	if got := regionKeySetFromKeys(testKeys).decide(5, []byte("hello"), "2AB5").Name; got != "#test" {
 		t.Errorf("#test vector: matchScope = %q, want #test", got)
 	}
 
 	// Vector 2: "#belgium"/payloadType=5/"hello" → Code1=4A75
 	// Key = SHA256("#belgium")[:16] = 7085b78ed010599094f8c8e7d1aa0e27
-	belgiumKey, _ := hex.DecodeString("7085b78ed010599094f8c8e7d1aa0e27")
-	belgiumKeys := map[string][]byte{"#belgium": belgiumKey}
-	if got := regionKeySetFromKeys(belgiumKeys).matchScopeName(5, []byte("hello"), "4A75"); got != "#belgium" {
+	belgiumKeys := scopes.NewKeys([]types.RegionName{"#belgium"})
+	if got := regionKeySetFromKeys(belgiumKeys).decide(5, []byte("hello"), "4A75").Name; got != "#belgium" {
 		t.Errorf("#belgium vector: matchScope = %q, want #belgium", got)
 	}
 
 	// Code1=0000 (unscoped transport) → no region matched
-	if got := regionKeySetFromKeys(belgiumKeys).matchScopeName(5, []byte("hello"), "0000"); got != "" {
+	if got := regionKeySetFromKeys(belgiumKeys).decide(5, []byte("hello"), "0000").Name; got != "" {
 		t.Errorf("unscoped: matchScope = %q, want empty", got)
 	}
 
 	// Code1 present but matches no configured region → empty string
-	if got := regionKeySetFromKeys(belgiumKeys).matchScopeName(5, []byte("hello"), "BEEF"); got != "" {
+	if got := regionKeySetFromKeys(belgiumKeys).decide(5, []byte("hello"), "BEEF").Name; got != "" {
 		t.Errorf("no match: matchScope = %q, want empty", got)
 	}
 }
@@ -866,8 +860,7 @@ func TestBuildPacketDataScopeMatching(t *testing.T) {
 	// header=0x14 (route_type=0 FLOOD, payloadType=5 → 5<<2), Code1=[0x2A,0xB5],
 	// Code2=[0,0], path_len=0, payload="hello" (68 65 6C 6C 6F).
 	const rawHex = "142AB500000068656C6C6F"
-	key, _ := hex.DecodeString("9cd8fcf22a47333b591d96a2b848b73f") // SHA256("#test")[:16]
-	regionKeys := map[string][]byte{"#test": key}
+	regionKeys := scopes.NewKeys([]types.RegionName{"#test"}) // key = SHA256("#test")[:16]
 
 	decoded, err := decoder.DecodePacket(rawHex, nil, false)
 	if err != nil {
@@ -1046,8 +1039,7 @@ func TestBuildPacketDataScopeMatchingNoMatch(t *testing.T) {
 	// payloadType=5). Build a region-key map for a DIFFERENT region so
 	// matchScope() finds no match and returns "".
 	const rawHex = "142AB500000068656C6C6F"
-	otherKey, _ := hex.DecodeString("aabbccddeeff00112233445566778899")
-	regionKeys := map[string][]byte{"#other": otherKey}
+	regionKeys := scopes.NewKeys([]types.RegionName{"#other"})
 
 	decoded, err := decoder.DecodePacket(rawHex, nil, false)
 	if err != nil {
@@ -1114,13 +1106,6 @@ func TestHandleMessageAdvert_EmptyScopeSkipsDefaultScopeUpdate(t *testing.T) {
 	}
 }
 
-// hmacSHA256 computes HMAC-SHA256 for test use.
-func hmacSHA256(key, data []byte) []byte {
-	h := hmac.New(sha256.New, key)
-	h.Write(data)
-	return h.Sum(nil)
-}
-
 // TestHandleMessageAdvert_MatchedScopeUpdatesDefaultScope is the positive
 // counterpart: a transport-scoped ADVERT whose Code1 matches a configured
 // region key MUST cause default_scope to be updated to the matched region
@@ -1138,22 +1123,9 @@ func TestHandleMessageAdvert_MatchedScopeUpdatesDefaultScope(t *testing.T) {
 	const pubkey = "46d62de27d4c5194d7821fc5a34a45565dcc2537b300b9ab6275255cefb65d84"
 
 	advertRaw, _ := hex.DecodeString(advertBytes)
-	// Derive the region key whose HMAC produces Code1 we can plant in the
-	// header. Choose key = first 16 bytes of HMAC-SHA256(zeros, advertBytes)
-	// is non-deterministic to find; instead pick an arbitrary key and
-	// compute Code1 from it, then build the packet around that Code1.
-	regionKey, _ := hex.DecodeString("0123456789abcdef0123456789abcdef")
-	mac := hmacSHA256(regionKey, append([]byte{4}, advertRaw...))
-	// Per firmware (#1534 helper logic): Code1 is the first 2 bytes of the
-	// HMAC, sentinel-shifted so 0x0000 → 0x0001 and 0xFFFF → 0xFFFE.
-	code := uint16(mac[0]) | (uint16(mac[1]) << 8)
-	switch code {
-	case 0x0000:
-		code = 0x0001
-	case 0xFFFF:
-		code = 0xFFFE
-	}
-	code1 := fmt.Sprintf("%02X%02X", byte(code&0xFF), byte(code>>8))
+	// Derive the Code1 a sender in #de puts on this payload, then build the
+	// packet around it.
+	code1 := scopes.KeyFor("#de").Code(types.PayloadADVERT, advertRaw).String()
 	rawHex := "10" + code1 + "000000" + advertBytes
 
 	dbtest.Node(t, store.db, pubkey, "Node1", "", dbtest.Ago(0))
@@ -1165,34 +1137,13 @@ func TestHandleMessageAdvert_MatchedScopeUpdatesDefaultScope(t *testing.T) {
 		topic:   "meshcore/SJC/obs1/packets",
 		payload: []byte(`{"raw":"` + rawHex + `"}`),
 	}
-	handleMessage(ctx, store, "test", source, msg, nil, regionKeySetFromKeys(map[string][]byte{"#de": regionKey}), &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, regionKeySetFromKeys(scopes.NewKeys([]types.RegionName{"#de"})), &Config{})
 
 	var got sql.NullString
 	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, `SELECT default_scope FROM nodes WHERE public_key = $1`, pubkey), &got)
 	if !got.Valid || got.String != "#de" {
 		t.Errorf("default_scope after matched-scope advert = %q (valid=%v), want #de", got.String, got.Valid)
 	}
-}
-
-// codeForRegion derives the on-wire code1 a sender in this region would emit
-// for this payload: the forward direction of what matchScope inverts.
-func codeForRegion(name string, payloadType byte, payload []byte) string {
-	if !strings.HasPrefix(name, "#") {
-		name = "#" + name
-	}
-	sum := sha256.Sum256([]byte(name))
-	mac := hmac.New(sha256.New, sum[:16])
-	mac.Write([]byte{payloadType})
-	mac.Write(payload)
-	h := mac.Sum(nil)
-	code := uint16(h[0]) | uint16(h[1])<<8
-	switch code {
-	case 0:
-		code = 1
-	case 0xFFFF:
-		code = 0xFFFE
-	}
-	return strings.ToUpper(hex.EncodeToString([]byte{byte(code & 0xFF), byte(code >> 8)}))
 }
 
 // findRegionCollision searches for a payload whose code1 is identical under two
@@ -1202,14 +1153,14 @@ func codeForRegion(name string, payloadType byte, payload []byte) string {
 // A hand-built fixture cannot stand in here: the whole point of the case below
 // is what happens when the matcher genuinely finds two names for one packet,
 // and a fabricated code1 would only prove the test agrees with itself.
-func findRegionCollision(t *testing.T, nameA, nameB string, payloadType byte) ([]byte, string) {
+func findRegionCollision(t *testing.T, nameA, nameB types.RegionName, payloadType types.PayloadType) ([]byte, string) {
 	t.Helper()
 	payload := make([]byte, 4)
 	for i := 0; i < 1<<22; i++ {
 		payload[0], payload[1] = byte(i), byte(i>>8)
 		payload[2], payload[3] = byte(i>>16), byte(i>>24)
-		if a, b := codeForRegion(nameA, payloadType, payload), codeForRegion(nameB, payloadType, payload); a == b {
-			return append([]byte(nil), payload...), a
+		if a, b := scopes.KeyFor(nameA).Code(payloadType, payload), scopes.KeyFor(nameB).Code(payloadType, payload); a == b {
+			return append([]byte(nil), payload...), a.String()
 		}
 	}
 	t.Fatalf("no code1 collision between %s and %s in 2^22 payloads", nameA, nameB)
@@ -1219,11 +1170,11 @@ func findRegionCollision(t *testing.T, nameA, nameB string, payloadType byte) ([
 // TestMatchScopeNamesAnUnambiguousPacket is the ordinary case: one configured
 // region derives the packet's code1, so the packet carries that region's name.
 func TestMatchScopeNamesAnUnambiguousPacket(t *testing.T) {
-	keys := loadRegionKeys(&Config{HashRegions: []string{"#be", "#nl"}})
+	keys := scopes.NewKeys(configuredRegions(&Config{HashRegions: []string{"#be", "#nl"}}))
 	payload := []byte{0x01, 0x02, 0x03, 0x04}
-	code1 := codeForRegion("#be", 5, payload)
+	code1 := scopes.KeyFor("#be").Code(5, payload).String()
 
-	if got := regionKeySetFromKeys(keys).matchScopeName(5, payload, code1); got != "#be" {
+	if got := regionKeySetFromKeys(keys).decide(5, payload, code1).Name; got != "#be" {
 		t.Errorf("matchScope = %q, want %q", got, "#be")
 	}
 }
@@ -1235,12 +1186,12 @@ func TestMatchScopeNamesAnUnambiguousPacket(t *testing.T) {
 // runs of the same binary.
 func TestMatchScopeStoresAmbiguousAsUnmatched(t *testing.T) {
 	payload, code1 := findRegionCollision(t, "#be", "#zz", 5)
-	keys := loadRegionKeys(&Config{HashRegions: []string{"#be", "#zz"}})
+	keys := scopes.NewKeys(configuredRegions(&Config{HashRegions: []string{"#be", "#zz"}}))
 
-	if n := len(matchingRegions(keys, 5, payload, code1)); n != 2 {
-		t.Fatalf("matchingRegions returned %d names, want 2 — the collision fixture is wrong", n)
+	if n := len(keys.Matching(5, payload, code1)); n != 2 {
+		t.Fatalf("Matching returned %d names, want 2 — the collision fixture is wrong", n)
 	}
-	if got := regionKeySetFromKeys(keys).matchScopeName(5, payload, code1); got != "" {
+	if got := regionKeySetFromKeys(keys).decide(5, payload, code1).Name; got != "" {
 		t.Errorf("matchScope = %q, want the unmatched state: two equally-sourced candidates have no principled winner", got)
 	}
 }
@@ -1251,10 +1202,10 @@ func TestMatchScopeStoresAmbiguousAsUnmatched(t *testing.T) {
 // move.
 func TestMatchScopeIsOrderIndependent(t *testing.T) {
 	payload, code1 := findRegionCollision(t, "#be", "#zz", 5)
-	keys := loadRegionKeys(&Config{HashRegions: []string{"#be", "#zz"}})
+	keys := scopes.NewKeys(configuredRegions(&Config{HashRegions: []string{"#be", "#zz"}}))
 
 	for i := 0; i < 50; i++ {
-		if got := regionKeySetFromKeys(keys).matchScopeName(5, payload, code1); got != "" {
+		if got := regionKeySetFromKeys(keys).decide(5, payload, code1).Name; got != "" {
 			t.Fatalf("iteration %d: matchScope = %q, want a stable answer across map iteration orders", i, got)
 		}
 	}

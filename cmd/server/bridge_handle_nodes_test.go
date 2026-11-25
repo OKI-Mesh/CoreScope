@@ -40,16 +40,15 @@ func TestBridgeScore_HandleNodesSurface(t *testing.T) {
 	store := newPacketStoreForTest(t, db)
 	// Build neighbor graph with the line A-B-C-D. Add each edge
 	// `count` times so its time-decayed Score saturates.
-	g := NewNeighborGraph()
+	g := &fixtureLinks{}
 	now := time.Now()
-	obs := "obs-test"
 	snr := 5.0
 	for i := 0; i < 10; i++ {
-		g.upsertEdge(pks[0], pks[1], "aa", obs, &snr, now)
-		g.upsertEdge(pks[1], pks[2], "bb", obs, &snr, now)
-		g.upsertEdge(pks[2], pks[3], "cc", obs, &snr, now)
+		g.upsertEdge(pks[0], pks[1], now, &snr)
+		g.upsertEdge(pks[1], pks[2], now, &snr)
+		g.upsertEdge(pks[2], pks[3], now, &snr)
 	}
-	store.graph.Store(g)
+	store.graph.Store(g.build())
 
 	// Direct invocation of the recomputer's compute path — bypassing
 	// StartBridgeScoreRecomputer's package-level once-flag (which is

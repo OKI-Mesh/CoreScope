@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -55,36 +53,14 @@ func TestPerfIOEndpoint_ExposesCancelledWriteBytes(t *testing.T) {
 	}
 }
 
-// TestPerfIOEndpoint_ExposesIngestorBlock writes a stub ingestor stats file
-// containing a procIO block and asserts /api/perf/io surfaces it under
-// `ingestor`. Issue #1120: "Both ingestor and server."
+// TestPerfIOEndpoint_ExposesIngestorBlock serves a sample with a procIO block
+// from a fake ingestor and asserts /api/perf/io surfaces it under `ingestor`.
+// Issue #1120: "Both ingestor and server."
 func TestPerfIOEndpoint_ExposesIngestorBlock(t *testing.T) {
-	dir := t.TempDir()
-	statsPath := filepath.Join(dir, "ingestor-stats.json")
-	// Use a fresh sampledAt — the GREEN commit added a freshness guard
-	// (#1167 must-fix #1) that drops snapshots older than ~5s. A fixed
-	// date string would now incorrectly exercise the stale path.
-	freshAt := time.Now().UTC().Format(time.RFC3339)
-	stub := `{
-		"sampledAt": "` + freshAt + `",
-		"tx_inserted": 42,
-		"obs_inserted": 1,
-		"backfillUpdates": {},
-		"procIO": {
-			"readBytesPerSec": 100,
-			"writeBytesPerSec": 200,
-			"cancelledWriteBytesPerSec": 50,
-			"syscallsRead": 5,
-			"syscallsWrite": 6,
-			"sampledAt": "` + freshAt + `"
-		}
-	}`
-	if err := os.WriteFile(statsPath, []byte(stub), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CORESCOPE_INGESTOR_STATS", statsPath)
-
-	_, router := setupTestServer(t)
+	srv, router := setupTestServer(t)
+	// A fresh sampledAt: the freshness guard (#1167 must-fix #1) drops samples
+	// older than a few seconds.
+	serveIngestorStats(t, srv, ioStats(time.Now(), 200))
 	req := httptest.NewRequest("GET", "/api/perf/io", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)

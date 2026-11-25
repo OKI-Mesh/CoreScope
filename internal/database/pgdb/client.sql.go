@@ -61,10 +61,10 @@ func (q *Queries) GetClientRxObservationsCount(ctx context.Context) (int64, erro
 }
 
 const getCurrentDeclaredRegions = `-- name: GetCurrentDeclaredRegions :one
-SELECT target, rx_pubkey, observed_at, ingested_at, regions_csv, truncated,
+SELECT target, rx_pubkey, observed_at, ingested_at, regions::text[] AS regions, truncated,
        lat, lon, pos_acc_m, repeater_clock
 FROM node_declared_regions
-WHERE target = $1
+WHERE target = $1 AND source = 'client'
 ORDER BY observed_at DESC
 LIMIT 1
 `
@@ -74,7 +74,7 @@ type GetCurrentDeclaredRegionsRow struct {
 	RxPubkey      string
 	ObservedAt    time.Time
 	IngestedAt    time.Time
-	RegionsCsv    string
+	Regions       []string
 	Truncated     bool
 	Lat           pgtype.Float8
 	Lon           pgtype.Float8
@@ -90,7 +90,7 @@ func (q *Queries) GetCurrentDeclaredRegions(ctx context.Context, target string) 
 		&i.RxPubkey,
 		&i.ObservedAt,
 		&i.IngestedAt,
-		&i.RegionsCsv,
+		&i.Regions,
 		&i.Truncated,
 		&i.Lat,
 		&i.Lon,
@@ -102,10 +102,12 @@ func (q *Queries) GetCurrentDeclaredRegions(ctx context.Context, target string) 
 
 const insertClientDeclaredRegions = `-- name: InsertClientDeclaredRegions :execrows
 INSERT INTO node_declared_regions (
-    target, rx_pubkey, observed_at, ingested_at, regions_csv, truncated,
+    target, source, rx_pubkey, observed_at, ingested_at, regions, truncated,
     lat, lon, pos_acc_m, repeater_clock)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (target, rx_pubkey, observed_at) DO NOTHING
+VALUES ($1, 'client', $2, $3, $4,
+        $5::text[], $6, $7, $8,
+        $9, $10)
+ON CONFLICT (target, rx_pubkey, observed_at) WHERE source = 'client' DO NOTHING
 `
 
 type InsertClientDeclaredRegionsParams struct {
@@ -113,7 +115,7 @@ type InsertClientDeclaredRegionsParams struct {
 	RxPubkey      string
 	ObservedAt    time.Time
 	IngestedAt    time.Time
-	RegionsCsv    string
+	Regions       []string
 	Truncated     bool
 	Lat           pgtype.Float8
 	Lon           pgtype.Float8
@@ -127,7 +129,7 @@ func (q *Queries) InsertClientDeclaredRegions(ctx context.Context, arg InsertCli
 		arg.RxPubkey,
 		arg.ObservedAt,
 		arg.IngestedAt,
-		arg.RegionsCsv,
+		arg.Regions,
 		arg.Truncated,
 		arg.Lat,
 		arg.Lon,
@@ -567,7 +569,7 @@ func (q *Queries) PruneClientRxObservations(ctx context.Context, cutoff time.Tim
 }
 
 const pruneDeclaredRegions = `-- name: PruneDeclaredRegions :execrows
-DELETE FROM node_declared_regions WHERE observed_at < $1::timestamptz
+DELETE FROM node_declared_regions WHERE source = 'client' AND observed_at < $1::timestamptz
 `
 
 func (q *Queries) PruneDeclaredRegions(ctx context.Context, cutoff time.Time) (int64, error) {

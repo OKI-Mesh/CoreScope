@@ -5,11 +5,9 @@ import (
 	"net/http"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/ingeststats"
 	"github.com/OKI-Mesh/CoreScope/internal/perfio"
 )
 
@@ -28,35 +26,6 @@ var (
 	perfIOMu         sync.Mutex
 	perfIOLastSample procIOSample
 )
-
-// readIngestorStatsParseCalls counts full json.Unmarshal calls performed by
-// readIngestorIOSample (cache miss path). Exported (lowercase + same-package
-// access) for tests asserting the cache eliminates redundant decodes.
-// Carmack must-fix #2.
-var readIngestorStatsParseCalls atomic.Int64
-
-// resetIngestorIOCache wipes the cached snapshot. Test-only helper.
-func resetIngestorIOCache() {
-	ingestorIOCache.Lock()
-	ingestorIOCache.mtimeUnixNano = 0
-	ingestorIOCache.size = 0
-	ingestorIOCache.sample = nil
-	ingestorIOCache.sampledAt = time.Time{}
-	ingestorIOCache.Unlock()
-}
-
-// ingestorIOCache is the byte-stable snapshot cache for readIngestorIOSample
-// (Carmack must-fix #2). Keyed by (file mtime nanoseconds, size); on hit we
-// return the previously decoded sample without re-opening the file.
-// sampledAt is when the ingestor took the sample, kept so that a cache hit
-// still checks freshness.
-var ingestorIOCache struct {
-	sync.Mutex
-	mtimeUnixNano int64
-	size          int64
-	sample        *ingeststats.IOSample
-	sampledAt     time.Time
-}
 
 // readProcIO parses /proc/self/io. Returns a zero-time sample (at.IsZero())
 // on non-Linux, read failure, or when no recognised keys were parsed
@@ -116,10 +85,9 @@ func (s *Server) handlePerfIO(w http.ResponseWriter, r *http.Request) {
 		resp.SyscallsRead = float64(cur.syscR-prev.syscR) / dt
 		resp.SyscallsWrite = float64(cur.syscW-prev.syscW) / dt
 	}
-	// Ingestor block: GREEN commit replaces stub readIngestorIOSample with
-	// real parsing of the ingestor stats file's procIO section (#1120
-	// follow-up — "Both ingestor and server").
-	if ing := readIngestorIOSample(); ing != nil {
+	// Ingestor block: the ingestor's own procIO rates, read over the stats API
+	// (#1120 follow-up — "Both ingestor and server").
+	if ing := s.ingestorIOSample(r.Context()); ing != nil {
 		resp.Ingestor = &api.PerfIOSample{
 			ReadBytesPerSec:           ing.ReadBytesPerSec,
 			WriteBytesPerSec:          ing.WriteBytesPerSec,
@@ -132,189 +100,13 @@ func (s *Server) handlePerfIO(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-// IngestorStatsStaleThreshold is the maximum age (sampledAt → now) of an
-// ingestor stats snapshot before it is treated as dead and dropped from the
-// /api/perf/io response. Default writer interval is ~1s; 5× that catches a
-// wedged writer goroutine without flapping on a brief tick miss.
-//
-// #1167 must-fix #1: serving stale procIO as live disguises a dead ingestor.
-const IngestorStatsStaleThreshold = 5 * time.Second
-
-// readIngestorIOSample reads the per-process I/O block from the ingestor stats
-// file. Returns nil if the file is missing, malformed, carries no proc-IO
-// block (older ingestor builds), OR the snapshot is older than
-// IngestorStatsStaleThreshold (#1167 must-fix #1 — operators must not see
-// stale numbers under .ingestor when the ingestor is down). Never errors —
-// diagnostics only.
-//
-// Cached by (file mtime nanoseconds, size): the underlying file is byte-stable
-// between 1Hz writer ticks, so polling the endpoint at 1Hz from N tabs MUST
-// NOT cause N file-opens + N json.Unmarshal per second on identical bytes
-// (Carmack must-fix #2). The cache invalidates as soon as either mtime or
-// size differs from the cached entry.
-func readIngestorIOSample() *ingeststats.IOSample {
-	path := ingeststats.Path()
-	info, statErr := os.Stat(path)
-	if statErr != nil {
-		return nil
-	}
-	mtimeNs := info.ModTime().UnixNano()
-	size := info.Size()
-
-	ingestorIOCache.Lock()
-	if ingestorIOCache.mtimeUnixNano == mtimeNs && ingestorIOCache.size == size && ingestorIOCache.sample != nil {
-		s, sampledAt := ingestorIOCache.sample, ingestorIOCache.sampledAt
-		ingestorIOCache.Unlock()
-		// Re-validate freshness on cache hit too: a stale-but-byte-stable
-		// file (writer wedged) MUST still drop after the threshold.
-		if time.Since(sampledAt) > IngestorStatsStaleThreshold {
-			return nil
-		}
-		return s
-	}
-	ingestorIOCache.Unlock()
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	readIngestorStatsParseCalls.Add(1)
-	view, err := ingeststats.DecodeIO(data)
-	if err != nil || view.ProcIO == nil {
-		return nil
-	}
-	sampledAt, ok := view.SampleTime()
-	if !ok || time.Since(sampledAt) > IngestorStatsStaleThreshold {
-		return nil
-	}
-
-	ingestorIOCache.Lock()
-	ingestorIOCache.mtimeUnixNano = mtimeNs
-	ingestorIOCache.size = size
-	ingestorIOCache.sample = view.ProcIO
-	ingestorIOCache.sampledAt = sampledAt
-	ingestorIOCache.Unlock()
-
-	return view.ProcIO
-}
-
-// readIngestorSourceLiveness returns the per-source receipt/write-path
-// liveness map from the ingestor stats file, or nil on any error / older
-// ingestor that doesn't publish the field. PR #1609 M1 — surfaced by
-// /api/healthz under .ingest_liveness so operators can spot "broker
-// alive, write path stuck".
-//
-// /healthz is a hot path (LB / k8s / uptime monitors), so the result
-// is memoized with a short TTL (sourceLivenessCacheTTL) and refreshed
-// whenever the underlying file mtime changes (PR #1623 round-1
-// finding 4). The lock is held briefly; the costly Unmarshal happens
-// at most once per refresh window.
-func readIngestorSourceLiveness() map[string]ingeststats.SourceLiveness {
-	path := ingeststats.Path()
-	now := time.Now()
-
-	sourceLivenessCache.mu.RLock()
-	if sourceLivenessCache.path == path &&
-		now.Sub(sourceLivenessCache.cachedAt) < sourceLivenessCacheTTL {
-		// Cheap mtime probe: if the file moved since we cached, fall
-		// through to the refresh path. Stat is cheap relative to
-		// ReadFile+Unmarshal.
-		info, err := os.Stat(path)
-		fresh := err == nil && info.ModTime().Equal(sourceLivenessCache.mtime)
-		if fresh || (err != nil && sourceLivenessCache.mtime.IsZero()) {
-			out := sourceLivenessCache.value
-			sourceLivenessCache.mu.RUnlock()
-			return out
-		}
-	}
-	sourceLivenessCache.mu.RUnlock()
-
-	sourceLivenessCache.mu.Lock()
-	defer sourceLivenessCache.mu.Unlock()
-	// Re-check under the write lock — another goroutine may have just
-	// refreshed.
-	if sourceLivenessCache.path == path &&
-		time.Since(sourceLivenessCache.cachedAt) < sourceLivenessCacheTTL {
-		info, err := os.Stat(path)
-		fresh := err == nil && info.ModTime().Equal(sourceLivenessCache.mtime)
-		if fresh || (err != nil && sourceLivenessCache.mtime.IsZero()) {
-			return sourceLivenessCache.value
-		}
-	}
-
-	data, err := sourceLivenessReadFile(path)
-	if err != nil {
-		// Cache the negative result too, so a missing file doesn't
-		// hammer the disk under /healthz pressure.
-		sourceLivenessCache.path = path
-		sourceLivenessCache.value = nil
-		sourceLivenessCache.cachedAt = now
-		sourceLivenessCache.mtime = time.Time{}
-		return nil
-	}
-	st, err := ingeststats.Decode(data)
-	if err != nil {
-		sourceLivenessCache.path = path
-		sourceLivenessCache.value = nil
-		sourceLivenessCache.cachedAt = now
-		sourceLivenessCache.mtime = time.Time{}
-		return nil
-	}
-	sourceLivenessCache.path = path
-	sourceLivenessCache.value = st.SourceLiveness
-	sourceLivenessCache.cachedAt = now
-	if info, err := os.Stat(path); err == nil {
-		sourceLivenessCache.mtime = info.ModTime()
-	} else {
-		sourceLivenessCache.mtime = time.Time{}
-	}
-	return st.SourceLiveness
-}
-
-// sourceLivenessReadFile is the file-reader used by
-// readIngestorSourceLiveness. Swappable for tests so call counts can
-// be asserted (PR #1623 round-1 finding 4 TTL cache test).
-var sourceLivenessReadFile = os.ReadFile
-
-// sourceLivenessCacheTTL caps how long a parsed liveness map is reused
-// across /healthz probes. 1s is short enough that operators see stale
-// data only briefly during incidents, but long enough to coalesce
-// hundreds of probes/sec from LBs.
-var sourceLivenessCacheTTL = time.Second
-
-// sourceLivenessCache memoizes the parsed liveness map keyed by file
-// path + mtime. See readIngestorSourceLiveness.
-var sourceLivenessCache struct {
-	mu       sync.RWMutex
-	path     string
-	value    map[string]ingeststats.SourceLiveness
-	cachedAt time.Time
-	mtime    time.Time
-}
-
-// resetSourceLivenessCache clears the memo. Test-only helper; callable
-// from production code is harmless (next call just re-reads).
-func resetSourceLivenessCache() {
-	sourceLivenessCache.mu.Lock()
-	defer sourceLivenessCache.mu.Unlock()
-	sourceLivenessCache.path = ""
-	sourceLivenessCache.value = nil
-	sourceLivenessCache.cachedAt = time.Time{}
-	sourceLivenessCache.mtime = time.Time{}
-}
-
-// handlePerfWriteSources reads the ingestor's stats file and returns a flat
-// map of source-name -> counter, plus the sample timestamp.
+// handlePerfWriteSources reads the ingestor's stats and returns a flat map of
+// source-name -> counter, plus the sample timestamp.
 func (s *Server) handlePerfWriteSources(w http.ResponseWriter, r *http.Request) {
 	out := api.PerfWriteSourcesResponse{Sources: map[string]int64{}}
 
-	data, err := os.ReadFile(ingeststats.Path())
-	if err != nil {
-		writeJSON(w, out)
-		return
-	}
-	st, err := ingeststats.Decode(data)
-	if err != nil {
+	st, ok := s.ingestorStats(r.Context())
+	if !ok {
 		writeJSON(w, out)
 		return
 	}

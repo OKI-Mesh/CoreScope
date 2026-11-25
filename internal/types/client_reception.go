@@ -68,7 +68,7 @@ type ClientRxObservation struct {
 // ClientDeclaredRegions is one repeater's answer to a flood-allowed region
 // list request (ANON_REQ_TYPE_REGIONS), relayed by a mobile companion. Every
 // answer is a row — this table stores observations, never state. An empty
-// RegionsCSV is a valid, deliberate answer ("nothing flood-allowed"); a
+// Regions is a valid, deliberate answer ("nothing flood-allowed"); a
 // repeater that did not answer produces no row at all, never a row with an
 // empty list standing in for silence. Truncated is a hint, not a detection:
 // the firmware's exportNamesTo skips names that do not fit and continues, so
@@ -79,7 +79,7 @@ type ClientDeclaredRegions struct {
 	RxPubkey      string
 	ObservedAt    time.Time
 	IngestedAt    time.Time
-	RegionsCSV    string
+	Regions       []string
 	Truncated     bool
 	Lat, Lon      *float64
 	PosAccM       *float64

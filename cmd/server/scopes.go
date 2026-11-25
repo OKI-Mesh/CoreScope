@@ -5,24 +5,25 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 // scopeStatsWindow maps the ?window= value to its name, start and time-series bucket.
 // Unknown or empty values mean 24h.
-func scopeStatsWindow(window string, now time.Time) (string, time.Time, time.Duration) {
+func scopeStatsWindow(window scopes.Window, now time.Time) (scopes.Window, time.Time, time.Duration) {
 	switch window {
-	case "1h":
-		return "1h", now.Add(-time.Hour), 5 * time.Minute
-	case "7d":
-		return "7d", now.Add(-7 * 24 * time.Hour), 6 * time.Hour
+	case scopes.Window1h:
+		return scopes.Window1h, now.Add(-time.Hour), 5 * time.Minute
+	case scopes.Window7d:
+		return scopes.Window7d, now.Add(-7 * 24 * time.Hour), 6 * time.Hour
 	default:
-		return "24h", now.Add(-24 * time.Hour), time.Hour
+		return scopes.Window24h, now.Add(-24 * time.Hour), time.Hour
 	}
 }
 
-func scopeStatsToResponse(window string, st *database.ScopeStats) *api.ScopeStatsResponse {
-	resp := &api.ScopeStatsResponse{Window: window}
+func scopeStatsToResponse(window scopes.Window, st *database.ScopeStats) *api.ScopeStatsResponse {
+	resp := &api.ScopeStatsResponse{Window: string(window)}
 	resp.Summary.TransportTotal = int(st.Summary.TransportTotal)
 	resp.Summary.Scoped = int(st.Summary.Scoped)
 	resp.Summary.Unscoped = int(st.Summary.Unscoped)

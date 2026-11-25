@@ -3,23 +3,13 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/ingeststats"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
-
-// pointStatsFileAt makes the ingestor-backed endpoints read path, and drops
-// the caches that remember an earlier file.
-func pointStatsFileAt(t *testing.T, path string) {
-	t.Helper()
-	t.Setenv("CORESCOPE_INGESTOR_STATS", path)
-	resetIngestorIOCache()
-	resetSourceLivenessCache()
-}
 
 // TestHealthzNotReadyMatchesSpec checks the 503 /api/healthz answers while the
 // server is still starting. TestSystemResponsesDecodeAsSpecTypes covers every
@@ -36,7 +26,7 @@ func TestHealthzNotReadyMatchesSpec(t *testing.T) {
 func TestSystemResponsesDecodeAsSpecTypes(t *testing.T) {
 	checker := newSpecChecker(t)
 	srv, router := setupTestServer(t)
-	pointStatsFileAt(t, filepath.Join(t.TempDir(), "no-such-file.json"))
+	srv.ingestor = nil
 	readiness.Store(1)
 	t.Cleanup(func() { readiness.Store(0) })
 
@@ -97,72 +87,59 @@ func TestSystemResponsesDecodeAsSpecTypes(t *testing.T) {
 	var sources api.PerfWriteSourcesResponse
 	decodeInto(t, checker.checkStatus(t, router, "/api/perf/write-sources", http.StatusOK).Body.Bytes(), &sources)
 	if len(sources.Sources) != 0 || sources.SampleAt != nil {
-		t.Errorf("write-sources without a stats file = %+v", sources)
+		t.Errorf("write-sources without an ingestor = %+v", sources)
 	}
 
 	var mqtt api.MqttStatusResponse
 	decodeInto(t, checker.checkStatus(t, router, "/api/mqtt/status", http.StatusOK).Body.Bytes(), &mqtt)
 	if len(mqtt.Sources) != 0 || mqtt.SampleAt != nil {
-		t.Errorf("mqtt status without a stats file = %+v", mqtt)
+		t.Errorf("mqtt status without an ingestor = %+v", mqtt)
 	}
 }
 
 // TestIngestorStatusEndpointsMatchSpec serves the endpoints that read the
-// ingestor's stats file from a populated file.
+// ingestor's stats from a populated fake ingestor.
 func TestIngestorStatusEndpointsMatchSpec(t *testing.T) {
 	checker := newSpecChecker(t)
-	_, router := setupTestServer(t)
 	readiness.Store(1)
 	t.Cleanup(func() { readiness.Store(0) })
 
 	sampled := time.Now().UTC().Truncate(time.Second)
-	stamp := sampled.Format(time.RFC3339)
-	stub := map[string]any{
-		"sampledAt":          stamp,
-		"tx_inserted":        10,
-		"tx_dupes":           3,
-		"obs_inserted":       25,
-		"node_upserts":       4,
-		"observer_upserts":   5,
-		"write_errors":       0,
-		"sig_drops":          2,
-		"walCommits":         25,
-		"groupCommitFlushes": 1,
-		"backfillUpdates":    map[string]int{"path_json": 7},
-		"procIO": map[string]any{
-			"readBytesPerSec": 1.5, "writeBytesPerSec": 2.5, "cancelledWriteBytesPerSec": 0,
-			"syscallsRead": 3, "syscallsWrite": 4, "sampledAt": stamp,
+	srv, router := setupTestServer(t)
+	serveIngestorStats(t, srv, ingeststats.Stats{
+		SampledAt:          wireTime(sampled),
+		TxInserted:         10,
+		DuplicateTx:        3,
+		ObsInserted:        25,
+		NodeUpserts:        4,
+		ObserverUpserts:    5,
+		SignatureDrops:     2,
+		WALCommits:         25,
+		GroupCommitFlushes: 1,
+		BackfillUpdates:    map[string]int64{"path_json": 7},
+		ProcIO: &ingeststats.IOSample{
+			ReadBytesPerSec: 1.5, WriteBytesPerSec: 2.5, SyscallsRead: 3, SyscallsWrite: 4, SampledAt: wireTime(sampled),
 		},
-		"source_liveness": map[string]any{
-			"Broker A": map[string]any{"lastReceiptUnix": 1794229439, "lastMessageUnix": 1794229438},
-			"Broker B": map[string]any{"lastReceiptUnix": 0, "lastMessageUnix": 0},
+		SourceLiveness: map[string]ingeststats.SourceLiveness{
+			"Broker A": {LastReceiptUnix: 1794229439, LastMessageUnix: 1794229438},
+			"Broker B": {},
 		},
-		"source_statuses": []map[string]any{
+		SourceStatuses: []ingeststats.SourceStatus{
 			{
-				"name": "Broker A", "broker": "mqtt://user:secret-password@broker.example.org:1883",
-				"connected": true, "lastConnectUnix": 1794213400, "lastDisconnectUnix": 0, "lastPacketUnix": 1794229479,
-				"connectCount": 2, "disconnectCount": 1, "packetsTotal": 1000, "packetsLast5m": 12,
-				"lastError": "dial mqtt://user:secret-password@broker.example.org:1883: refused",
+				Name: "Broker A", Broker: "mqtt://user:secret-password@broker.example.org:1883",
+				Connected: true, LastConnectUnix: 1794213400, LastPacketUnix: 1794229479,
+				ConnectCount: 2, DisconnectCount: 1, PacketsTotal: 1000, PacketsLast5m: 12,
+				LastError: "dial mqtt://user:secret-password@broker.example.org:1883: refused",
 			},
 			{
-				"name": "Broker B", "broker": "wss://broker.example.net:9002",
-				"connected": false, "lastConnectUnix": 0, "lastDisconnectUnix": 1794229000, "lastPacketUnix": 0,
-				"connectCount": 0, "disconnectCount": 3, "packetsTotal": 0, "packetsLast5m": 0,
+				Name: "Broker B", Broker: "wss://broker.example.net:9002",
+				LastDisconnectUnix: 1794229000, DisconnectCount: 3,
 			},
 		},
-		"watchdogLastTickUnix": 1794229420,
-		"watchdogPanicCount":   1,
-		"watchdogLogDropCount": 2,
-	}
-	data, err := json.Marshal(stub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statsPath := filepath.Join(t.TempDir(), "ingestor-stats.json")
-	if err := os.WriteFile(statsPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pointStatsFileAt(t, statsPath)
+		WatchdogLastTickUnix: 1794229420,
+		WatchdogPanicCount:   1,
+		WatchdogLogDropCount: 2,
+	})
 
 	var sources api.PerfWriteSourcesResponse
 	decodeInto(t, checker.checkStatus(t, router, "/api/perf/write-sources", http.StatusOK).Body.Bytes(), &sources)

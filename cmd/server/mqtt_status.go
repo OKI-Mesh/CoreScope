@@ -3,12 +3,10 @@ package main
 import (
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/ingeststats"
 )
 
 // mqttBrokerSchemes is the set of broker URL schemes whose embedded
@@ -86,19 +84,14 @@ func redactBrokerURL(s string) (string, bool) {
 	return s[:schemeEnd] + "://" + u.User.Username() + ":****@" + hostAndAfter, true
 }
 
-// handleMqttStatus serves GET /api/mqtt/status. Reads the ingestor stats
-// file, masks broker-URL passwords, and returns the per-source status
-// list. Returns an empty list (200 OK) when the stats file is missing
-// or unparseable — the UI panel renders a "no data yet" state.
+// handleMqttStatus serves GET /api/mqtt/status. Reads the ingestor's stats over
+// its API, masks broker-URL passwords, and returns the per-source status list.
+// Returns an empty list (200 OK) when the ingestor is not configured or cannot
+// be reached — the UI panel renders a "no data yet" state.
 func (s *Server) handleMqttStatus(w http.ResponseWriter, r *http.Request) {
 	resp := api.MqttStatusResponse{Sources: []api.MqttSourceStatus{}}
-	data, err := os.ReadFile(ingeststats.Path())
-	if err != nil {
-		writeJSON(w, resp)
-		return
-	}
-	st, err := ingeststats.Decode(data)
-	if err != nil {
+	st, ok := s.ingestorStats(r.Context())
+	if !ok {
 		writeJSON(w, resp)
 		return
 	}

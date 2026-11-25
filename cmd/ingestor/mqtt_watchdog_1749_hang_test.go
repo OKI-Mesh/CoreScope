@@ -195,8 +195,8 @@ func TestIngestorStatsSnapshot_WatchdogLogDropCountRoundTrip_1749(t *testing.T) 
 	if !bytes.Contains(b, []byte(`"watchdogLogDropCount":413`)) {
 		t.Fatalf("watchdogLogDropCount missing from JSON: %s", string(b))
 	}
-	back, err := ingeststats.Decode(b)
-	if err != nil {
+	var back ingeststats.Stats
+	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	if back.WatchdogLogDropCount != 413 {

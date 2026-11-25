@@ -267,8 +267,8 @@ func TestIngestorStatsSnapshot_WatchdogFieldsRoundTrip_1810(t *testing.T) {
 	if !bytes.Contains(b, []byte(`"watchdogPanicCount":42`)) {
 		t.Fatalf("watchdogPanicCount missing from JSON: %s", string(b))
 	}
-	back, err := ingeststats.Decode(b)
-	if err != nil {
+	var back ingeststats.Stats
+	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	if back.WatchdogLastTickUnix != 1700000000 || back.WatchdogPanicCount != 42 {

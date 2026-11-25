@@ -21,6 +21,8 @@ package main
 import (
 	"sync"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 // bridgeRecomputerDefaultInterval is how often the bridge score map is
@@ -112,20 +114,20 @@ func recomputeBridgeScoresSafe(s *PacketStore) {
 	s.bridgeScoreMap.Store(&scores)
 }
 
-// bridgeEdgesFromGraph snapshots the NeighborGraph into a flat slice
+// bridgeEdgesFromGraph snapshots the neighbor graph into a flat slice
 // of BridgeEdge tuples with weight = Score(now) * Confidence(), per
 // the convention established by #1235. Edges with unresolved B
 // endpoints (no concrete pubkey yet — only a hop prefix) are skipped:
 // they contribute no betweenness signal because the second endpoint
 // is unknown.
-func bridgeEdgesFromGraph(graph *NeighborGraph, now time.Time) []BridgeEdge {
-	all := graph.AllEdges()
+func bridgeEdgesFromGraph(graph *neighbors.Graph, now time.Time) []BridgeEdge {
+	all := graph.Edges()
 	out := make([]BridgeEdge, 0, len(all))
 	for _, e := range all {
 		if e == nil {
 			continue
 		}
-		if e.NodeA == "" || e.NodeB == "" {
+		if e.A == "" || e.B == "" {
 			// Unresolved (prefix-only) — no defined second endpoint.
 			continue
 		}
@@ -133,7 +135,7 @@ func bridgeEdgesFromGraph(graph *NeighborGraph, now time.Time) []BridgeEdge {
 		if w < bridgeMinWeightEpsilon {
 			continue
 		}
-		out = append(out, BridgeEdge{A: e.NodeA, B: e.NodeB, Weight: w})
+		out = append(out, BridgeEdge{A: e.A, B: e.B, Weight: w})
 	}
 	return out
 }

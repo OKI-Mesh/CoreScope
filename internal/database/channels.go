@@ -64,9 +64,7 @@ func (db *DB) ListChannelMessages(ctx context.Context, channelHash string, encry
 			HopCount:       int(r.HopCount),
 			LatestSeen:     r.LatestSeen.UTC(),
 		}
-		if r.ScopeName.Valid {
-			m.ScopeName = &r.ScopeName.String
-		}
+		m.ScopeName = scopeNameOf(r.ScopeName, r.ScopeMatch)
 		if r.Snr.Valid {
 			m.SNR = &r.Snr.Float64
 		}

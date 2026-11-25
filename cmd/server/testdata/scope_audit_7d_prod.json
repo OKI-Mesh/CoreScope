@@ -1,6 +1,9 @@
 {
   "window": "7d",
   "since": "2026-11-02T15:57:33Z",
+  "computedAt": null,
+  "verificationTruncated": false,
+  "verificationUnavailable": false,
   "repeaters": [
     {
       "publicKey": "da2e1da8a1379c11ed8a15ae8259a65f3a062813854fafa576921f7d01f5f4a4",

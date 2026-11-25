@@ -27,8 +27,12 @@ var reconciliations = []reconciliation{
 		loaded:   []string{"nodes: loaded active", "nodes: loaded inactive"},
 		subtract: []string{"nodes: skipped, type-N role", "nodes: key in both nodes and inactive_nodes, nodes row wins", "inactive_nodes: skipped, type-N role"},
 	},
-	{source: "observers", target: "observers", loaded: []string{"observers: loaded"}},
-	{source: "transmissions", target: "transmissions", loaded: []string{"transmissions: loaded"}},
+	{source: "observers", target: "observers", loaded: []string{"observers: loaded"}, accounted: []string{"observers: skipped, id is not hex"}},
+	{
+		source: "transmissions", target: "transmissions",
+		loaded:    []string{"transmissions: loaded"},
+		accounted: []string{"transmissions: excluded by the cutoff"},
+	},
 	{
 		source: "observations", target: "observations",
 		loaded: []string{"observations: loaded"},
@@ -36,6 +40,7 @@ var reconciliations = []reconciliation{
 			"observations: duplicate of a lower id after normalising, dropped",
 			"observations: skipped, transmission missing",
 			"observations: skipped, no usable timestamp",
+			"observations: excluded by the cutoff",
 		},
 	},
 	{
@@ -53,7 +58,6 @@ var reconciliations = []reconciliation{
 		},
 	},
 	{source: "dropped_packets", target: "dropped_packets", loaded: []string{"dropped_packets: loaded"}},
-	{source: "scope_match_totals", target: "scope_match_totals", loaded: []string{"scope_match_totals: loaded"}},
 }
 
 func sum(report *Report, names []string) int64 {
@@ -65,10 +69,12 @@ func sum(report *Report, names []string) int64 {
 }
 
 // validate checks that the target holds what the report says was loaded, that
-// every source row is accounted for, and that observation_frames matches its
-// counter. It then analyzes every loaded table so the planner has statistics
+// every source row is accounted for, that observation_frames and
+// transmission_nodes match their counters, that the rollups agree with the raw
+// rows, and that a random sample of rows read back as the source says they
+// should. It then analyzes every loaded table so the planner has statistics
 // the moment the application starts.
-func validate(ctx context.Context, src *Source, tx pgx.Tx, report *Report) error {
+func validate(ctx context.Context, src *Source, tx pgx.Tx, cutoff Cutoff, rollups *Rollups, report *Report) error {
 	for _, r := range reconciliations {
 		var sourceRows int64
 		sourceTables := []string{r.source}
@@ -102,6 +108,21 @@ func validate(ctx context.Context, src *Source, tx pgx.Tx, report *Report) error
 	}
 	if reported := report.Count("observations: frame stored (differs from the transmission)"); frames != reported {
 		return fmt.Errorf("validate: observation_frames holds %d rows but the load reported %d", frames, reported)
+	}
+
+	var nodeKeys int64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM transmission_nodes`).Scan(&nodeKeys); err != nil {
+		return fmt.Errorf("validate: count transmission_nodes: %w", err)
+	}
+	if reported := report.Count("transmission_nodes: loaded"); nodeKeys != reported {
+		return fmt.Errorf("validate: transmission_nodes holds %d rows but the load reported %d", nodeKeys, reported)
+	}
+
+	if err := rollups.checkSeeded(ctx, tx, cutoff, report); err != nil {
+		return err
+	}
+	if err := compareSamples(ctx, src, tx, report); err != nil {
+		return err
 	}
 
 	for _, table := range loadedTables {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/config"
 	"log"
 	"os"
 	"strings"
@@ -47,7 +48,8 @@ type MQTTLegacy struct {
 
 // Config holds the ingestor configuration, compatible with the Node.js config.json format.
 type Config struct {
-	PruneQueuePath       string                      `json:"pruneQueuePath"`
+	Telemetry            *config.Telemetry           `json:"telemetry,omitempty"`
+	IngestorAPI          *config.IngestorAPI         `json:"ingestorApi,omitempty"`
 	MQTT                 *MQTTLegacy                 `json:"mqtt,omitempty"`
 	MQTTSources          []MQTTSource                `json:"mqttSources,omitempty"`
 	LogLevel             string                      `json:"logLevel,omitempty"`
@@ -200,9 +202,8 @@ func (c *Config) ClientRegionsEnabled() bool {
 	return c.ClientRegions != nil && c.ClientRegions.Enabled
 }
 
-// RetentionConfig controls how long stale nodes are kept before being moved to inactive_nodes.
+// RetentionConfig controls how long observers, packets and the tables that grow with them are kept.
 type RetentionConfig struct {
-	NodeDays     int `json:"nodeDays"`
 	ObserverDays int `json:"observerDays"`
 	// ObserverPurgeDays hard-deletes observers that observerDays already
 	// soft-deleted, once they are older than this and no observation,
@@ -324,14 +325,6 @@ func (c *Config) MetricsRetentionDays() int {
 		return c.Retention.MetricsDays
 	}
 	return 30
-}
-
-// NodeDaysOrDefault returns the configured retention.nodeDays or 7 if not set.
-func (c *Config) NodeDaysOrDefault() int {
-	if c.Retention != nil && c.Retention.NodeDays > 0 {
-		return c.Retention.NodeDays
-	}
-	return 7
 }
 
 // ObserverDaysOrDefault returns the configured retention.observerDays or 14 if not set.

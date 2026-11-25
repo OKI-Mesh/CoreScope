@@ -6,101 +6,27 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 )
 
-// The /api/nodes scope_config_state field (#2001). The Scope Audit answers
-// "which repeaters declare a region they are not forwarding", and to do that
-// it lists only repeaters that have answered a declared-regions request at
-// all — 232 of 1289 repeaters on one live instance. /api/nodes has to say
-// something about the other 1057, because the map colours every repeater it
-// draws and "absent from a different endpoint" is not a colour.
+// The /api/nodes scope_config_state field (#2001). The Scope Audit lists only
+// repeaters that have answered a declared-regions request, 232 of 1289 on one
+// live instance, and /api/nodes has to say something about the rest because the
+// map colours every repeater it draws. The field carries the audit's four
+// declared states, plus scopes.StateObserved and scopes.StateNone for a node
+// with no answer.
 //
-// So the field carries the audit's four declared states unchanged, plus two
-// that only make sense for a node with no declared answer:
-//
-//   - ScopeConfigObserved: never answered, but we have seen it forward
-//     scoped traffic, so it demonstrably has a region configured. We just do
-//     not know which ones, nor whether it also forwards unscoped floods.
-//     Unlike the four declared states, this one is not a pure function of
-//     stored data: it reads transported_scopes, which the in-memory packet
-//     store accumulates over its retention window, so a repeater can move
-//     between Observed and None after a restart with nothing having changed
-//     in the network.
-//   - ScopeConfigNone: never answered, and nothing scoped has been observed
-//     through it either.
-//
-// ScopeConfigNone is NOT a finding. Firmware drops scoped floods for regions
-// it holds no key for, so a repeater with no region config and a repeater
-// nobody has sent scoped traffic past look identical from here. The value
-// means "we have not been told", and the UI has to say so.
-const (
-	ScopeConfigObserved = "observed" // no declared answer; observed forwarding scoped traffic
-	ScopeConfigNone     = "none"     // no declared answer; no scoped traffic observed either
-)
-
-// isScopeWildcard recognises both spellings of the flood wildcard. The
-// ingestor treats "*" and "#*" as the same thing (cmd/ingestor/region_keys.go),
-// and the two readers of a declared list have to agree: counting the prefixed
-// form as a named region turns a fully configured repeater into
-// ScopeConfigNoUnscoped, which reads as a fault, and does it on one page only.
-//
-// Shared with the scope audit deliberately. The map and that page classify the
-// same declared list, so the rule lives in one place and
-// TestScopeConfigStateAgreesWithTheAudit holds them to it.
-func isScopeWildcard(region string) bool {
-	return region == "*" || region == "#*"
-}
+// StateObserved is not a pure function of stored data: it reads
+// transported_scopes, which the in-memory packet store accumulates over its
+// retention window, so a repeater can move between observed and none after a
+// restart with nothing having changed in the network.
 
 func declaredRegionsPtr(named []string) *[]string {
 	if named == nil {
 		named = []string{}
 	}
 	return &named
-}
-
-// splitDeclaredRegions reads one declared regions_csv into its named regions
-// and whether the flood wildcard was present. It is the single reading of a
-// declared list: the Scope Audit's declaredRegions, /api/nodes'
-// scope_config_state and its declared_regions field (#1862) all come from it,
-// so a repeater cannot be listed under one set of names on the audit page and
-// another on the map. Named regions are normScope'd, because regions_csv
-// arrives with and without the leading '#' depending on the collector, and
-// the wildcard is never a named region (see isScopeWildcard).
-func splitDeclaredRegions(csv string) (named []string, wildcard bool) {
-	all := splitRegionsCSV(csv)
-	named = make([]string, 0, len(all))
-	for _, rgn := range all {
-		if isScopeWildcard(rgn) {
-			wildcard = true
-			continue
-		}
-		named = append(named, normScope(rgn))
-	}
-	return named, wildcard
-}
-
-// nodeScopeConfigState classifies one node for the scope_config_state field.
-//
-// declaredCSV is the node's most recent declared-regions answer (the raw
-// regions_csv) and hasDeclared says whether such an answer exists at all —
-// the two cannot be collapsed into "declaredCSV != \"\"", because answering
-// with an empty list is itself a state (ScopeConfigNoFlood: nothing is
-// flood-allowed, not even unscoped traffic) and is different from never
-// having been asked.
-//
-// A declared answer always wins over transportedScopes. The answer is the
-// repeater's own word about its configuration; traffic is what we happened to
-// see. Where the two disagree, reporting that contradiction is the Scope
-// Audit's job, and re-labelling the node here would hide it.
-func nodeScopeConfigState(declaredCSV string, hasDeclared bool, transportedScopes []string) string {
-	if hasDeclared {
-		named, wildcard := splitDeclaredRegions(declaredCSV)
-		return scopeAuditConfigState(named, wildcard)
-	}
-	if len(transportedScopes) > 0 {
-		return ScopeConfigObserved
-	}
-	return ScopeConfigNone
 }
 
 // declaredRegionsTTL bounds how stale the per-request declared map may be.
@@ -112,17 +38,7 @@ func nodeScopeConfigState(declaredCSV string, hasDeclared bool, transportedScope
 // disagreeing for longer than either is stale on its own.
 const declaredRegionsTTL = 30 * time.Second
 
-// declaredAnswer is one node's newest declared-regions answer as the node
-// endpoints read it: the raw regions_csv, and whether the collector flagged
-// the list as cut off. Truncated is only ever true for a source that records
-// it (see AllCurrentDeclaredRegions); false means "not flagged", not "known
-// complete".
-type declaredAnswer struct {
-	RegionsCSV string
-	Truncated  bool
-}
-
-// declaredRegionsCSV maps target pubkey to its newest declared answer,
+// declaredRegions maps target pubkey to its newest declared answer,
 // merged across every collector this database carries, keyed lowercase.
 //
 // Keys are lowercased because the two sides of the join disagree by design:
@@ -136,9 +52,8 @@ type declaredAnswer struct {
 // query failed, or this database carries neither source, in which case "no
 // repeater has answered" is a statement the schema cannot support. An empty map
 // with ok=true means the sources exist and nobody has answered yet, which IS a
-// finding and is what ScopeConfigNone reports.
-func (s *Server) declaredRegionsCSV(ctx context.Context) (map[string]declaredAnswer, bool) {
-
+// finding and is what scopes.StateNone reports.
+func (s *Server) declaredRegions(ctx context.Context) (map[string]scopes.Declaration, bool) {
 	s.declaredRegionsMu.Lock()
 	cached, at := s.declaredRegionsCache, s.declaredRegionsAt
 	s.declaredRegionsMu.Unlock()
@@ -170,9 +85,9 @@ func (s *Server) declaredRegionsCSV(ctx context.Context) (map[string]declaredAns
 			return nil, qerr
 		}
 		atomic.AddInt64(&s.declaredRegionsQueries, 1)
-		out := make(map[string]declaredAnswer, len(rows))
+		out := make(map[string]scopes.Declaration, len(rows))
 		for _, r := range rows {
-			out[strings.ToLower(r.Target)] = declaredAnswer{RegionsCSV: r.RegionsCSV, Truncated: r.Truncated}
+			out[strings.ToLower(r.Target)] = r
 		}
 		s.declaredRegionsMu.Lock()
 		// Cached maps are handed to concurrent readers and never written again.
@@ -185,5 +100,5 @@ func (s *Server) declaredRegionsCSV(ctx context.Context) (map[string]declaredAns
 		log.Printf("[nodes] declared-regions lookup failed, scope_config_state omitted: %v", err)
 		return nil, false
 	}
-	return v.(map[string]declaredAnswer), true
+	return v.(map[string]scopes.Declaration), true
 }

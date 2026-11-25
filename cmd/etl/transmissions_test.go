@@ -84,7 +84,7 @@ func TestLoadTransmissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadNodes: %v", err)
 	}
-	loaded, err := loadTransmissions(ctx, src, tx, nodes, report)
+	loaded, err := loadTransmissions(ctx, src, tx, nodes, Cutoff{}, newRollups(), report)
 	if err != nil {
 		t.Fatalf("loadTransmissions: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestLoadTransmissions(t *testing.T) {
 		{ID: 4, RawHex: "0100ad", LastSeen: text("2026-03-01T00:00:03Z"), RouteType: 1, PayloadType: 4},
 		{ID: 5, RawHex: "0100ae", LastSeen: text("2026-03-01T00:00:04Z"), RouteType: 1, PayloadType: 5, ChannelHash: text("3A"), ChannelEncrypted: true},
 		{ID: 6, RawHex: "0100af", LastSeen: text("2026-03-01T00:00:05Z"), RouteType: 1, PayloadType: 5, ChannelHash: text("#wardriving")},
-		{ID: 7, RawHex: "0100b0", RouteType: -1, PayloadType: -1, LastSeen: text("2026-02-10T00:00:00Z")},
+		{ID: 7, RawHex: "0100b0", RouteType: -1, PayloadType: -1, LastSeen: text("2026-03-01T00:00:06Z")},
 		{ID: 8, RawHex: "0100b1", RouteType: 1, PayloadType: 2, LastSeen: text("2026-03-15T00:00:00Z")},
 		{ID: 9, RawHex: "08ce6f000000aabbcc", LastSeen: text("2026-03-01T00:00:08Z"), RouteType: 0, PayloadType: 2, Code1: text("CE6F"), Code2: text("0000")},
 		{ID: 11, RawHex: "0100b2", LastSeen: text("2026-03-01T00:00:09Z"), RouteType: 1, PayloadType: 2},
@@ -157,6 +157,8 @@ func TestLoadTransmissions(t *testing.T) {
 		"transmissions: from_pubkey set NULL, no node row":                1,
 		"transmissions: enc_ prefix stripped, channel_encrypted set":      1,
 		"transmissions: last_seen computed from observations":             1,
+		"transmissions: last_seen before first_seen, set to first_seen":   1,
+		"transmissions: excluded by the cutoff":                           0,
 		"transmissions: no last_seen, set to first_seen":                  8,
 		"transmissions: transport codes decoded from raw_hex":             1,
 		"transmissions: transport codes undecodable":                      0,
@@ -174,7 +176,7 @@ func TestLoadTransmissionsStopsOnMalformedRawHex(t *testing.T) {
 		`INSERT INTO transmissions (id, raw_hex, hash, first_seen) VALUES (1, 'zz', 'h1', '2026-03-01T00:00:00Z')`)
 	tx := beginTx(t, newTarget(t))
 
-	_, err := loadTransmissions(context.Background(), src, tx, &LoadedNodes{}, newReport())
+	_, err := loadTransmissions(context.Background(), src, tx, &LoadedNodes{}, Cutoff{}, newRollups(), newReport())
 	if err == nil || !strings.Contains(err.Error(), "transmission 1") {
 		t.Fatalf("err = %v, want one naming transmission 1", err)
 	}
@@ -185,8 +187,88 @@ func TestLoadTransmissionsStopsWithoutFirstSeen(t *testing.T) {
 		`INSERT INTO transmissions (id, raw_hex, hash, first_seen) VALUES (1, '0100AA', 'h1', 'not a time')`)
 	tx := beginTx(t, newTarget(t))
 
-	_, err := loadTransmissions(context.Background(), src, tx, &LoadedNodes{}, newReport())
+	_, err := loadTransmissions(context.Background(), src, tx, &LoadedNodes{}, Cutoff{}, newRollups(), newReport())
 	if err == nil || !strings.Contains(err.Error(), "first_seen") {
 		t.Fatalf("err = %v, want one naming first_seen", err)
+	}
+}
+
+func TestStoredScopeMapsTheThreeSourceStates(t *testing.T) {
+	oh, empty := "#oh", ""
+	cases := []struct {
+		name        string
+		scope       *string
+		wantName    *string
+		wantOutcome *string
+	}{
+		{"no scope", nil, nil, nil},
+		{"transport-scoped, no region named", &empty, nil, text("none")},
+		{"region named", &oh, text("#oh"), text("unique")},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			name, outcome := storedScope(c.scope)
+			if !reflect.DeepEqual(name, c.wantName) || !reflect.DeepEqual(outcome, c.wantOutcome) {
+				t.Errorf("storedScope = (%s, %s), want (%s, %s)", deref(name), deref(outcome), deref(c.wantName), deref(c.wantOutcome))
+			}
+		})
+	}
+}
+
+func TestLoadTransmissionsLoadsScopesAndTheirOutcomes(t *testing.T) {
+	ctx := context.Background()
+	src := newSnapshot(t,
+		`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, scope_name, last_seen, code1, code2) VALUES
+			(1, '08CE6F000000AABBCC', 'h1', '2026-03-01T00:00:00Z', 0, 2, '#oh', 0, 'CE6F', '0000'),
+			(2, '08CE6F000000AABBCD', 'h2', '2026-03-03T00:00:00Z', 0, 2, '#oh', 0, 'CE6F', '0000'),
+			(3, '08CE6F000000AABBCE', 'h3', '2026-03-02T00:00:00Z', 0, 2, '', 0, 'CE6F', '0000'),
+			(4, '08CE6F000000AABBCF', 'h4', '2026-03-02T12:00:00Z', 0, 2, '#ky', 0, 'CE6F', '0000'),
+			(5, '0100AA', 'h5', '2026-03-04T00:00:00Z', 1, 2, NULL, 0, NULL, NULL)`)
+	tx := beginTx(t, newTarget(t))
+	report := newReport()
+
+	nodes, err := loadNodes(ctx, src, tx, report)
+	if err != nil {
+		t.Fatalf("loadNodes: %v", err)
+	}
+	if _, err := loadTransmissions(ctx, src, tx, nodes, Cutoff{}, newRollups(), report); err != nil {
+		t.Fatalf("loadTransmissions: %v", err)
+	}
+
+	rows, err := tx.Query(ctx, `SELECT id::text || '|' || COALESCE(scope_name, '-') || '|' || COALESCE(scope_match, '-') FROM transmissions ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, line)
+	}
+	rows.Close()
+	if want := []string{"1|#oh|unique", "2|#oh|unique", "3|-|none", "4|#ky|unique", "5|-|-"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("stored scope = %v, want %v", got, want)
+	}
+
+	rows, err = tx.Query(ctx, `SELECT scope_name || '|' || to_char(first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI') || '|' || to_char(last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI') FROM scopes ORDER BY scope_name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, line)
+	}
+	rows.Close()
+	if want := []string{"#ky|2026-03-02T12:00|2026-03-02T12:00", "#oh|2026-03-01T00:00|2026-03-03T00:00"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("scopes = %v, want %v", got, want)
+	}
+	if n := report.Count("scopes: loaded"); n != 2 {
+		t.Errorf("report scopes: loaded = %d, want 2", n)
 	}
 }

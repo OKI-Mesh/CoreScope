@@ -62,6 +62,12 @@ func (p PayloadType) Name() string {
 // per-hop SNR values.
 func (p PayloadType) PathBytesAreHops() bool { return p != PayloadTRACE }
 
+// CarriesOriginatorKey reports whether the payload names its sender by a full
+// public key, which makes originator-to-first-hop a trustworthy edge. ADVERT
+// and ANON_REQ do; REQ, RESPONSE, TXT_MSG and PATH carry only a 1-byte hash,
+// which would manufacture false edges at about 1 in 256.
+func (p PayloadType) CarriesOriginatorKey() bool { return p == PayloadADVERT || p == PayloadANON_REQ }
+
 // Valid reports whether p is a payload type defined by the firmware.
 // PayloadUnknown (the DB sentinel for legacy NULL rows) is not valid.
 func (p PayloadType) Valid() bool {

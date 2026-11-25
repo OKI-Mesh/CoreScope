@@ -178,10 +178,10 @@ func (q *Queries) GetTransmissionbyHash(ctx context.Context, hash string) (GetTr
 const insertTransmission = `-- name: InsertTransmission :one
 INSERT INTO transmissions (
     raw_hex, hash, first_seen, route_type, payload_type, payload_version,
-    decoded_json, channel_hash, scope_name, from_pubkey, last_seen, code1, code2, channel_encrypted
+    decoded_json, channel_hash, scope_name, from_pubkey, last_seen, code1, code2, channel_encrypted, scope_match
 )
 VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
 )
 ON CONFLICT (hash) DO UPDATE SET
     first_seen        = LEAST(transmissions.first_seen, EXCLUDED.first_seen),
@@ -209,6 +209,7 @@ type InsertTransmissionParams struct {
 	Code1            pgtype.Text
 	Code2            pgtype.Text
 	ChannelEncrypted bool
+	ScopeMatch       pgtype.Text
 }
 
 type InsertTransmissionRow struct {
@@ -236,6 +237,7 @@ func (q *Queries) InsertTransmission(ctx context.Context, arg InsertTransmission
 		arg.Code1,
 		arg.Code2,
 		arg.ChannelEncrypted,
+		arg.ScopeMatch,
 	)
 	var i InsertTransmissionRow
 	err := row.Scan(&i.ID, &i.Inserted)
@@ -304,6 +306,7 @@ SELECT
     rep.direction,
     rep.timestamp AS obs_timestamp,
     t.scope_name,
+    t.scope_match,
     COALESCE(rep.hop_prefixes, '{}')::text[] AS hop_prefixes
 FROM transmissions t
 LEFT JOIN observations rep ON rep.id = (
@@ -339,6 +342,7 @@ type ListPacketsByIDsRow struct {
 	Direction        pgtype.Text
 	ObsTimestamp     pgtype.Timestamptz
 	ScopeName        pgtype.Text
+	ScopeMatch       pgtype.Text
 	HopPrefixes      []string
 }
 
@@ -371,6 +375,7 @@ func (q *Queries) ListPacketsByIDs(ctx context.Context, ids []int64) ([]ListPack
 			&i.Direction,
 			&i.ObsTimestamp,
 			&i.ScopeName,
+			&i.ScopeMatch,
 			&i.HopPrefixes,
 		); err != nil {
 			return nil, err
@@ -384,7 +389,7 @@ func (q *Queries) ListPacketsByIDs(ctx context.Context, ids []int64) ([]ListPack
 }
 
 const listTransmissionsChunk = `-- name: ListTransmissionsChunk :many
-SELECT id, hash, raw_hex, first_seen, route_type, payload_type, decoded_json, scope_name
+SELECT id, hash, raw_hex, first_seen, route_type, payload_type, decoded_json, scope_name, scope_match
 FROM transmissions
 WHERE id > $1::bigint
   AND ($2::timestamptz IS NULL OR last_seen >= $2::timestamptz)
@@ -409,6 +414,7 @@ type ListTransmissionsChunkRow struct {
 	PayloadType types.PayloadType
 	DecodedJson pgtype.Text
 	ScopeName   pgtype.Text
+	ScopeMatch  pgtype.Text
 }
 
 func (q *Queries) ListTransmissionsChunk(ctx context.Context, arg ListTransmissionsChunkParams) ([]ListTransmissionsChunkRow, error) {
@@ -434,6 +440,7 @@ func (q *Queries) ListTransmissionsChunk(ctx context.Context, arg ListTransmissi
 			&i.PayloadType,
 			&i.DecodedJson,
 			&i.ScopeName,
+			&i.ScopeMatch,
 		); err != nil {
 			return nil, err
 		}
@@ -449,7 +456,7 @@ const listUnmatchedTransmissions = `-- name: ListUnmatchedTransmissions :many
 SELECT t.id, t.raw_hex
 FROM transmissions t
 WHERE t.first_seen >= $1
-  AND t.scope_name = ''
+  AND t.scope_match IN ('none', 'ambiguous')
   AND t.route_type = ANY($2::int[])
 ORDER BY t.first_seen DESC, t.id DESC
 LIMIT $3::int
@@ -598,8 +605,9 @@ func (q *Queries) PageTransmissionIDsByFromPubkeysDesc(ctx context.Context, arg 
 const pruneTransmissionsBatch = `-- name: PruneTransmissionsBatch :execrows
 WITH batch AS (
     SELECT id FROM transmissions
-    WHERE first_seen < $1::timestamptz
-    ORDER BY first_seen, id
+    WHERE last_seen < $1::timestamptz
+      AND first_seen < $1::timestamptz
+    ORDER BY last_seen, id
     LIMIT $2::int
 )
 DELETE FROM transmissions WHERE id IN (SELECT id FROM batch)
@@ -610,6 +618,11 @@ type PruneTransmissionsBatchParams struct {
 	BatchSize int32
 }
 
+// A transmission goes when it has not been heard since the cutoff, so one that
+// is still being re-seen stays. last_seen drives the scan (idx_tx_activity);
+// first_seen is checked too, so a row is never pruned out of an hour that the
+// rollups have not finalized, even if its last_seen were ever below its
+// first_seen. The rollups attribute a transmission to the hour of first_seen.
 func (q *Queries) PruneTransmissionsBatch(ctx context.Context, arg PruneTransmissionsBatchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneTransmissionsBatch, arg.Cutoff, arg.BatchSize)
 	if err != nil {

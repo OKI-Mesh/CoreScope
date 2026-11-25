@@ -1,0 +1,7 @@
+Delete these files (a tarball cannot delete). Run from the repo root:
+
+rm cmd/server/neighbor_graph_geo_test.go
+rm cmd/server/neighbor_persist_legacy_test.go
+rm cmd/server/hop_disambig_confidence_test.go
+rm cmd/server/hop_disambig_tier1_test.go
+rm cmd/server/resolve_with_context_bench_test.go

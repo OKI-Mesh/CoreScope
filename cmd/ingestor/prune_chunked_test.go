@@ -177,6 +177,11 @@ func TestPruneOldPacketsSpansBatchesAndKeepsFreshRows(t *testing.T) {
 	const obsPerTx = 3
 	seedAgedTransmissions(t, s, aged, obsPerTx, 10)
 	seedAgedTransmissions(t, s, fresh, obsPerTx, 0)
+	// The rollups are final through yesterday, past the 5-day cutoff, so
+	// retention alone decides.
+	if err := s.db.RaiseRollupWatermark(ctx, time.Now().UTC().AddDate(0, 0, -1).Truncate(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 
 	n, err := s.pruneOldPackets(ctx, 5, batch)
 	if err != nil {
@@ -224,6 +229,9 @@ func TestPruneOldPacketsDisabledDeletesNothing(t *testing.T) {
 func TestPruneOldPacketsNothingAgedKeepsEverything(t *testing.T) {
 	s := newTestStore(t)
 	seedAgedTransmissions(t, s, 9, 2, 0)
+	if err := s.db.RaiseRollupWatermark(dbtest.TestCtx(t), time.Now().UTC().AddDate(0, 0, -1).Truncate(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 
 	n, err := s.PruneOldPackets(dbtest.TestCtx(t), 5)
 	if err != nil {
@@ -237,24 +245,27 @@ func TestPruneOldPacketsNothingAgedKeepsEverything(t *testing.T) {
 	}
 }
 
-// TestPruneBatchSelectCanUseFirstSeenIndex pins the plan of the batch select.
-// The steady-state, nothing-left batch is cheap only if it walks
-// idx_transmissions_first_seen instead of scanning the table. The ORDER BY
-// includes id as a tiebreaker, so Postgres may add an incremental sort over the
-// index for rows sharing a first_seen. That is expected and cheap with a LIMIT.
-// A composite (first_seen, id) index would remove it, if a real plan ever
-// shows a large sort.
+// TestPruneBatchSelectCanUseTheLastSeenIndex pins the plan of the batch select.
+// The steady-state, nothing-left batch is cheap only if it walks idx_tx_activity
+// (last_seen) instead of scanning the table. The ORDER BY includes id as a
+// tiebreaker, so Postgres may add an incremental sort over the index for rows
+// sharing a last_seen. That is expected and cheap with a LIMIT. (On a 400,000
+// row table with statistics, the first 250 rows came back in well under a
+// millisecond that way.) The first_seen condition is a filter on the same scan:
+// it keeps a row out of the prune unless its rollup hour is final, and costs
+// no second index.
 //
 // The SQL is a copy of the batch CTE's select in the .sql file, so keep the two
 // in step. This proves the index CAN serve the query, not that the planner
 // chooses it on production data (the post-cutover EXPLAIN ANALYZE covers that).
-func TestPruneBatchSelectCanUseFirstSeenIndex(t *testing.T) {
+func TestPruneBatchSelectCanUseTheLastSeenIndex(t *testing.T) {
 	s := newTestStore(t)
 	plan := dbtest.ExplainPlan(t, s.db, `SELECT id FROM transmissions
-		WHERE first_seen < '2026-01-01T00:00:00Z'::timestamptz
-		ORDER BY first_seen, id LIMIT 10000`)
-	if !strings.Contains(plan, "idx_transmissions_first_seen") {
-		t.Errorf("batch select should be able to use idx_transmissions_first_seen, plan was:\n%s", plan)
+		WHERE last_seen < '2026-01-01T00:00:00Z'::timestamptz
+		  AND first_seen < '2026-01-01T00:00:00Z'::timestamptz
+		ORDER BY last_seen, id LIMIT 10000`)
+	if !strings.Contains(plan, "idx_tx_activity") {
+		t.Errorf("batch select should be able to use idx_tx_activity, plan was:\n%s", plan)
 	}
 	if strings.Contains(plan, "Seq Scan on transmissions") {
 		t.Errorf("batch select should not need a full scan, plan was:\n%s", plan)

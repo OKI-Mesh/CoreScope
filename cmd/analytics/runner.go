@@ -1,0 +1,201 @@
+package main
+
+import (
+	"context"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/config"
+	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
+)
+
+// rollupStallAge is how far behind the watermark may be before the runner logs a
+// stall. The watermark normally trails by RollupWindowDays, so this leaves two
+// days of slack for a failed run or two.
+const rollupStallAge = time.Duration(database.RollupWindowDays+2) * 24 * time.Hour
+
+// stopWait is how long stop waits for the jobs to finish.
+const stopWait = 5 * time.Second
+
+// Runner runs the rollups and the other periodic jobs on their schedules.
+type Runner struct {
+	db       *database.DB
+	schedule config.Schedule
+	options  database.RollupOptions
+	metrics  *Metrics
+}
+
+// NewRunner builds the runner for cfg over db, recording its runs in metrics.
+func NewRunner(db *database.DB, cfg *config.Config, metrics *Metrics) *Runner {
+	return &Runner{
+		db:       db,
+		metrics:  metrics,
+		schedule: cfg.Jobs.Schedule(),
+		options: database.RollupOptions{
+			ActiveWindow:        cfg.Nodes.ActiveWindow(),
+			ForeignBufferMeters: cfg.ForeignBufferKm() * 1000,
+		},
+	}
+}
+
+// RunRollup runs the hourly rollup once, logs what happened, and warns when the
+// watermark has fallen behind. The prune never passes the watermark, so a stall
+// keeps raw rows (the disk grows) and loses nothing.
+func (r *Runner) RunRollup(ctx context.Context, now time.Time) error {
+	started := time.Now()
+	run, err := r.db.RunHourlyRollup(ctx, now, r.options)
+	r.metrics.record("rollup", jobResult(ctx, err, run.Skipped), started, time.Now())
+	switch {
+	case err != nil && ctx.Err() != nil:
+		log.Printf("[rollup] stopped before the run finished")
+	case err != nil:
+		log.Printf("[rollup] run failed after %s: %v", run.Duration.Round(time.Millisecond), err)
+	case run.Skipped:
+		log.Printf("[rollup] skipped: another runner holds the lock")
+	default:
+		log.Printf("[rollup] recomputed %d days from %s to %s in %s; rolled_through=%s (%s behind)",
+			run.Days, run.From.Format(time.RFC3339), run.To.Format(time.RFC3339), run.Duration.Round(time.Millisecond),
+			run.RolledThrough.Format(time.RFC3339), now.Sub(run.RolledThrough).Round(time.Hour))
+		if run.CreatedState {
+			log.Printf("[rollup] created rollup_state at %s: no ETL seed was found", run.RolledThrough.Format(time.RFC3339))
+		}
+	}
+
+	through, found, werr := r.db.RollupWatermark(ctx)
+	if werr == nil && found {
+		r.metrics.rollupBehind.Set(now.Sub(through).Seconds())
+	}
+	if werr == nil && found && now.Sub(through) > rollupStallAge {
+		log.Printf("[rollup] WARN: rolled_through=%s is %s behind; raw rows are kept until it moves",
+			through.Format(time.RFC3339), now.Sub(through).Round(time.Hour))
+	}
+	return err
+}
+
+// jobResult classifies a finished run for the metrics.
+func jobResult(ctx context.Context, err error, skipped bool) string {
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return resultStopped
+	case err != nil:
+		return resultError
+	case skipped:
+		return resultSkipped
+	}
+	return resultOK
+}
+
+// RunNeighbors rebuilds today's neighbor edges (and yesterday's just after
+// midnight UTC) and logs what happened.
+func (r *Runner) RunNeighbors(ctx context.Context, now time.Time) error {
+	started := time.Now()
+	run, err := r.db.RunNeighborRollup(ctx, now)
+	r.metrics.record("neighbors", jobResult(ctx, err, run.Skipped), started, time.Now())
+	switch {
+	case err != nil && ctx.Err() != nil:
+		log.Printf("[neighbors] stopped before the run finished")
+	case err != nil:
+		log.Printf("[neighbors] run failed after %s: %v", run.Duration.Round(time.Millisecond), err)
+	case run.Skipped:
+		log.Printf("[neighbors] skipped: another runner holds the lock")
+	default:
+		log.Printf("[neighbors] rebuilt %d day(s) in %s", run.Days, run.Duration.Round(time.Millisecond))
+	}
+	return err
+}
+
+// RefreshNodeRegions refreshes node_regions from the latest adverts.
+func (r *Runner) RefreshNodeRegions(ctx context.Context, now time.Time) error {
+	started := time.Now()
+	err := r.db.RefreshNodeRegions(ctx, now)
+	r.metrics.record("node_regions", jobResult(ctx, err, false), started, time.Now())
+	if err != nil && ctx.Err() == nil {
+		log.Printf("[rollup] node regions refresh failed: %v", err)
+	}
+	return err
+}
+
+// RunScopeAudit recomputes the stored scope audit of each window and logs what
+// happened. A window that fails does not stop the others; the previous audit of
+// a failed window stays in place and is served with its own computed_at.
+func (r *Runner) RunScopeAudit(ctx context.Context, now time.Time, windows ...scopes.Window) error {
+	var first error
+	for _, window := range windows {
+		started := time.Now()
+		audit, err := r.db.RefreshScopeAudit(ctx, window, now)
+		task := "scope_audit_" + string(window)
+		r.metrics.record(task, jobResult(ctx, err, false), started, time.Now())
+		switch {
+		case err != nil && ctx.Err() != nil:
+			log.Printf("[scope-audit] %s stopped before the run finished", window)
+			return err
+		case err != nil:
+			log.Printf("[scope-audit] %s failed after %s: %v", window, time.Since(started).Round(time.Millisecond), err)
+			if first == nil {
+				first = err
+			}
+		default:
+			if !audit.Verified {
+				log.Printf("[scope-audit] %s: declared-region verification was unavailable", window)
+			}
+			if audit.VerificationTruncated {
+				log.Printf("[scope-audit] %s holds more than %d unnameable packets; verification used the most recent %d and may under-report evidence",
+					window, scopes.MaxWindowPackets, scopes.MaxWindowPackets)
+			}
+			log.Printf("[scope-audit] %s: %d repeaters in %s", window, len(audit.Repeaters), time.Since(started).Round(time.Millisecond))
+		}
+	}
+	return first
+}
+
+// Start runs every job once at once, in the background so a large first rollup
+// does not hold anything up, and then on its schedule, until the returned
+// function is called. The node-regions refresh waits one interval first, as it
+// always has: the rollup's own run covers the window at startup.
+func (r *Runner) Start(ctx context.Context) (stop func()) {
+	runCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	every := func(interval time.Duration, atOnce bool, job func(context.Context, time.Time) error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if atOnce {
+				job(runCtx, time.Now().UTC())
+			}
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					job(runCtx, time.Now().UTC())
+				}
+			}
+		}()
+	}
+	every(r.schedule.Rollup, true, r.RunRollup)
+	every(r.schedule.Neighbors, true, r.RunNeighbors)
+	every(r.schedule.NodeRegions, false, r.RefreshNodeRegions)
+	every(r.schedule.ScopeAudit, true, func(ctx context.Context, now time.Time) error {
+		return r.RunScopeAudit(ctx, now, scopes.Window1h, scopes.Window24h)
+	})
+	every(r.schedule.ScopeAuditWeek, true, func(ctx context.Context, now time.Time) error {
+		return r.RunScopeAudit(ctx, now, scopes.Window7d)
+	})
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(stopWait):
+		}
+	}
+}

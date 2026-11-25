@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"net/http"
 	"strings"
 	"testing"
@@ -94,7 +95,7 @@ func TestNodeMatchesSpec(t *testing.T) {
 		UsefulnessScore:   0.55,
 		UsefulnessGrade:   "B",
 	})
-	enrichNodeWithDeclaredScope(&full, declaredAnswer{RegionsCSV: "oki", Truncated: true}, true, []string{"oki"})
+	enrichNodeWithDeclaredScope(&full, scopes.Declaration{Regions: []string{"oki"}, Truncated: true}, true, []string{"oki"})
 
 	got := validateAgainstSchema(t, doc, "Node", full)
 	for _, key := range []string{"last_relayed", "relay_active", "relay_count_24h", "transported_scopes", "multi_byte_status", "usefulness_grade", "scope_config_state", "declared_regions"} {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 func TestPacketLookups_ReturnUTC_DB(t *testing.T) {
@@ -96,7 +97,7 @@ func TestListScopeAuditHops_FiltersAndReturnsUTC_DB(t *testing.T) {
 		Since:      seen.Add(-time.Hour),
 		Prefixes:   []string{"aa", "aabb"},
 		MinHopLen:  1,
-		RouteTypes: []int{1},
+		RouteTypes: []types.RouteType{types.RouteFlood},
 	}
 
 	got, err := db.ListScopeAuditHops(ctx, query)
@@ -110,8 +111,8 @@ func TestListScopeAuditHops_FiltersAndReturnsUTC_DB(t *testing.T) {
 		if got[i].TxID != current || got[i].Hop != wantHop {
 			t.Errorf("row %d: want tx %d hop %s, got tx %d hop %s", i, current, wantHop, got[i].TxID, got[i].Hop)
 		}
-		if got[i].ScopeName != nil {
-			t.Errorf("row %d: want nil ScopeName for an unscoped transmission, got %q", i, *got[i].ScopeName)
+		if got[i].Match != "" {
+			t.Errorf("row %d: want no match for an unscoped transmission, got %q", i, got[i].Match)
 		}
 		if !got[i].FirstSeen.Equal(seen) || got[i].FirstSeen.Location() != time.UTC {
 			t.Errorf("row %d: want FirstSeen %v in UTC, got %v (%v)", i, seen, got[i].FirstSeen, got[i].FirstSeen.Location())
@@ -129,7 +130,7 @@ func TestListScopeAuditHops_FiltersAndReturnsUTC_DB(t *testing.T) {
 	}
 
 	otherRoute := query
-	otherRoute.RouteTypes = []int{2}
+	otherRoute.RouteTypes = []types.RouteType{types.RouteDirect}
 	got, err = db.ListScopeAuditHops(ctx, otherRoute)
 	if err != nil {
 		t.Fatal(err)

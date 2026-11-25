@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 // TestEnsureNeighborGraph_Singleflight (issue #1203 Pair A) asserts that N
@@ -15,18 +17,16 @@ import (
 // Anti-tautology: revert singleflight and this test fails (it observes 10).
 func TestEnsureNeighborGraph_Singleflight(t *testing.T) {
 	store := &PacketStore{}
-	stale := NewNeighborGraph()
-	stale.builtAt = time.Now().Add(-1 * time.Hour) // stale by TTL
+	stale := graphBuiltAt(time.Now().Add(-1 * time.Hour)) // stale by TTL
 	store.graph.Store(stale)
 
 	var count int32
 	origBuild := buildGraphFn
 	defer func() { buildGraphFn = origBuild }()
-	buildGraphFn = func(s *PacketStore) *NeighborGraph {
+	buildGraphFn = func(s *PacketStore) *neighbors.Graph {
 		atomic.AddInt32(&count, 1)
 		time.Sleep(50 * time.Millisecond) // ensure callers actually overlap
-		g := NewNeighborGraph()
-		g.builtAt = time.Now()
+		g := graphBuiltAt(time.Now())
 		return g
 	}
 

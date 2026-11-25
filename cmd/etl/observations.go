@@ -103,12 +103,17 @@ func unixTimestamp(seconds int64) time.Time {
 	return time.Unix(seconds, 0).UTC()
 }
 
-// loadObservations copies every observation whose transmission and timestamp
-// are usable. The dedup key is recomputed from the normalised path, so two rows
-// that differed only by hop case now collide; the lowest id is kept and each
-// drop is counted.
+// loadObservations copies every observation whose transmission was loaded and
+// whose timestamp is usable. The dedup key is recomputed from the normalised
+// path, so two rows that differed only by hop case now collide; the lowest id
+// is kept and each drop is counted.
+//
+// Observations of a transmission the cutoff excluded go through the same
+// checks, because the rollups must count what a full load would have stored,
+// and are then counted as excluded instead of loaded. Only the work that
+// builds a stored row (hop_nodes) is skipped for them.
 func loadObservations(ctx context.Context, src *Source, tx pgx.Tx, nodes *LoadedNodes, observers *LoadedObservers,
-	transmissions *LoadedTransmissions, report *Report) error {
+	transmissions *LoadedTransmissions, rollups *Rollups, report *Report) error {
 
 	rows, err := src.db.QueryContext(ctx, observationsQuery)
 	if err != nil {
@@ -159,7 +164,8 @@ func loadObservations(ctx context.Context, src *Source, tx pgx.Tx, nodes *Loaded
 			log.Printf("observations: read %d, loaded %d", read, report.Count("observations: loaded"))
 		}
 
-		if !transmissions.Has(transmissionID) || !txRaw.Valid {
+		entry, known := transmissions.Find(transmissionID)
+		if !known || !txRaw.Valid {
 			report.Problem("observations: skipped, transmission missing", fmt.Sprintf("observation %d transmission %d", id, transmissionID))
 			continue
 		}
@@ -212,14 +218,6 @@ func loadObservations(ctx context.Context, src *Source, tx pgx.Tx, nodes *Loaded
 			}
 		}
 
-		hopNodes, problem := hopNodeIDs(resolved.String, len(hops), nodes)
-		if problem != "" {
-			report.Problem("observations: "+problem, fmt.Sprintf("observation %d", id))
-		}
-		if hopNodes == nil {
-			hopNodes = []int32{}
-		}
-
 		pathHash := hops.Hash()
 		key := dedupKey{observer: observerKey, pathHash: pathHash}
 		if keptID, duplicate := seen[key]; duplicate {
@@ -229,6 +227,36 @@ func loadObservations(ctx context.Context, src *Source, tx pgx.Tx, nodes *Loaded
 		}
 		seen[key] = id
 
+		snrValue, rssiValue := ptr(snr.Float64, snr.Valid), ptr(rssi.Float64, rssi.Valid)
+		rollups.AddObservation(entry.bucket, observer, snrValue, rssiValue)
+
+		var storedFrame types.RawFrame
+		if obsRaw.Valid && obsRaw.String != "" && obsRaw.String != txRaw.String {
+			frame, err := types.ParseRawFrame(obsRaw.String)
+			switch {
+			case err != nil:
+				report.Problem("observations: raw_hex unparseable, no frame stored", fmt.Sprintf("observation %d", id))
+			case !bytes.Equal(frame, txFrame):
+				storedFrame = frame
+			}
+		}
+
+		if !entry.kept {
+			report.Add("observations: excluded by the cutoff", 1)
+			if storedFrame != nil {
+				report.Add("observations: frame excluded by the cutoff", 1)
+			}
+			continue
+		}
+
+		hopNodes, problem := hopNodeIDs(resolved.String, len(hops), nodes)
+		if problem != "" {
+			report.Problem("observations: "+problem, fmt.Sprintf("observation %d", id))
+		}
+		if hopNodes == nil {
+			hopNodes = []int32{}
+		}
+
 		var hash *string
 		if pathHash != "" {
 			hash = &pathHash
@@ -236,20 +264,14 @@ func loadObservations(ctx context.Context, src *Source, tx pgx.Tx, nodes *Loaded
 		observationRows = append(observationRows, []any{
 			id, transmissionID, observer,
 			ptr(direction.String, direction.Valid),
-			ptr(snr.Float64, snr.Valid), ptr(rssi.Float64, rssi.Valid), ptr(score.Float64, score.Valid),
+			snrValue, rssiValue, ptr(score.Float64, score.Valid),
 			hash, unixTimestamp(timestamp), []string(hops), hopNodes,
 		})
 		report.Add("observations: loaded", 1)
 
-		if obsRaw.Valid && obsRaw.String != "" {
-			frame, err := types.ParseRawFrame(obsRaw.String)
-			switch {
-			case err != nil:
-				report.Problem("observations: raw_hex unparseable, no frame stored", fmt.Sprintf("observation %d", id))
-			case !bytes.Equal(frame, txFrame):
-				frameRows = append(frameRows, []any{id, []byte(frame)})
-				report.Add("observations: frame stored (differs from the transmission)", 1)
-			}
+		if storedFrame != nil {
+			frameRows = append(frameRows, []any{id, []byte(storedFrame)})
+			report.Add("observations: frame stored (differs from the transmission)", 1)
 		}
 
 		if len(observationRows) >= observationBatch {

@@ -57,11 +57,11 @@ type RecentObservationCounts struct {
 	Last24h  int
 }
 
-// GetStats returns aggregate counts. totalNodes counts nodes seen in the
-// last 7 days; now is a parameter so tests control the windows.
-func (db *DB) GetStats(ctx context.Context, now time.Time) (*Stats, error) {
+// GetStats returns aggregate counts. totalNodes counts nodes heard within
+// activeWindow before now; now is a parameter so tests control the windows.
+func (db *DB) GetStats(ctx context.Context, now time.Time, activeWindow time.Duration) (*Stats, error) {
 	row, err := db.q.GetStats(ctx, pgdb.GetStatsParams{
-		ActiveSince: now.Add(-7 * 24 * time.Hour),
+		ActiveSince: now.Add(-activeWindow),
 		HourAgo:     now.Add(-time.Hour),
 		DayAgo:      now.Add(-24 * time.Hour),
 	})
