@@ -34,7 +34,7 @@ func tptr(t time.Time) *time.Time { return &t }
 type scopedNode struct {
 	Node    database.NodeInput
 	Scope   *string
-	ScopeAt *time.Time // nil skips the last-write-wins guard
+	ScopeAt *time.Time // nil uses the node's receive time
 }
 
 func seedScopedNodes(t *testing.T, db *database.DB, fixtures []scopedNode) {
@@ -45,7 +45,11 @@ func seedScopedNodes(t *testing.T, db *database.DB, fixtures []scopedNode) {
 			t.Fatalf("seed %s: %v", f.Node.Name, err)
 		}
 		if f.Scope != nil {
-			if err := db.UpdateNodeConfiguredScope(ctx, f.Node.PublicKey, *f.Scope, f.ScopeAt); err != nil {
+			at := f.Node.RxTime
+			if f.ScopeAt != nil {
+				at = *f.ScopeAt
+			}
+			if err := db.UpsertNeighborsReportRegions(ctx, f.Node.PublicKey, "test-observer", splitScopeCSV(*f.Scope), at, at); err != nil {
 				t.Fatalf("set scope %s: %v", f.Node.Name, err)
 			}
 		}
@@ -182,7 +186,7 @@ func TestScopeAuditAndNodesAgreeOnDeclaredRegions(t *testing.T) {
 	}
 	seedScopedNodes(t, srv.db, fixtures)
 
-	audit := getScopeAudit(t, router, "?window=24h")
+	audit := getScopeAudit(t, srv, router, "?window=24h")
 	auditRegions := map[string][]string{}
 	for _, row := range audit.Repeaters {
 		auditRegions[strings.ToLower(row.PublicKey)] = row.DeclaredRegions

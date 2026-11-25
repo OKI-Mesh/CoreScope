@@ -1,9 +1,8 @@
-// Package main: neighbor-graph snapshot recomputer (issue #1287).
+// Package main: neighbor-graph reloader.
 //
-// Per #1287 Option 4: the ingestor owns the neighbor_edges table —
-// it computes the graph from observations it ingests and persists
-// snapshots there. The server READS the snapshot and atomic-swaps
-// it into s.graph; that swap is exactly what this recomputer does.
+// The rollup stores the neighbor links of each day. The server reads the links
+// of the window, builds the graph from them and atomic-swaps it into s.graph;
+// that swap is exactly what this reloader does.
 //
 // Cadence: 60s default. Staleness budget matches the existing
 // analytics recomputer (#1240) — operators already accept that
@@ -18,7 +17,7 @@ import (
 )
 
 // NeighborGraphRecomputerDefaultInterval is how often the server
-// re-reads the neighbor_edges snapshot. 60s is the standard
+// reloads the stored neighbor links. 60s is the standard
 // staleness budget for derived analytics (#1240 / #1262 / #672 axis 2).
 const NeighborGraphRecomputerDefaultInterval = 60 * time.Second
 
@@ -28,14 +27,13 @@ var (
 )
 
 // StartNeighborGraphRecomputer launches the background goroutine that
-// re-reads neighbor_edges every `interval` and atomic-swaps the
-// resulting NeighborGraph into s.graph. Idempotent — subsequent calls
-// are no-ops and return a no-op stop closure.
+// reloads the stored links every `interval` and atomic-swaps the resulting
+// graph into s.graph. Idempotent — subsequent calls are no-ops and return a
+// no-op stop closure.
 //
-// Server NEVER writes to neighbor_edges; the ingestor owns those
-// writes per #1287. This recomputer is the ONLY thing that updates
-// s.graph at steady state (the initial startup load in main.go is the
-// other writer to s.graph, only at boot).
+// The reloader and ensureNeighborGraph are the only things that update s.graph
+// at steady state; the initial startup load in main.go is the other writer, at
+// boot.
 func (s *PacketStore) StartNeighborGraphRecomputer(ctx context.Context, interval time.Duration) func() {
 	if interval <= 0 {
 		interval = NeighborGraphRecomputerDefaultInterval
@@ -75,10 +73,9 @@ func (s *PacketStore) StartNeighborGraphRecomputer(ctx context.Context, interval
 	}
 }
 
-// refreshNeighborGraphFromSnapshot re-reads neighbor_edges through
-// the read-only DB handle and atomic-swaps a freshly built graph.
-// Panics are swallowed defensively — the previous snapshot remains
-// valid if a read fails.
+// refreshNeighborGraphFromSnapshot reloads the stored links through the
+// read-only DB handle and atomic-swaps a freshly built graph. Panics are
+// swallowed defensively — the previous graph remains valid if a read fails.
 func (s *PacketStore) refreshNeighborGraphFromSnapshot(ctx context.Context) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -88,10 +85,10 @@ func (s *PacketStore) refreshNeighborGraphFromSnapshot(ctx context.Context) {
 	if s.db == nil {
 		return
 	}
-	g, err := loadNeighborEdgesFromDB(ctx, s.db)
+	g, err := s.loadNeighborGraph(ctx)
 	if err != nil {
 		// Keep serving the previous graph.
-		log.Printf("[neighbor] snapshot refresh failed: %v", err)
+		log.Printf("[neighbor] graph reload failed: %v", err)
 		return
 	}
 	s.graph.Store(g)

@@ -20,7 +20,6 @@ func serverWithRepeaters(t *testing.T, cfg *Config, nodes [][2]string) *Server {
 	for _, n := range nodes {
 		seedNode(t, db, n[0], n[1], types.RoleRepeater, nil, nil, at)
 	}
-	cfg.SnapshotDir = t.TempDir()
 	srv := NewServer(db, cfg, NewHub())
 	store := newPacketStoreForTest(t, db)
 	store.config = cfg

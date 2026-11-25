@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/ingeststats"
 )
 
 // PR #1810 round-1: /api/mqtt/status must surface WatchdogLastTickUnix
@@ -18,25 +18,12 @@ import (
 // every source still advances the tick — the panic counter is the
 // distinguishing signal).
 func TestMqttStatus_ExposesWatchdogFields_1810(t *testing.T) {
-	tmp := t.TempDir()
-	statsPath := filepath.Join(tmp, "ingestor-stats.json")
-	t.Setenv("CORESCOPE_INGESTOR_STATS", statsPath)
-
-	stub := map[string]any{
-		"sampledAt":            "2026-06-30T12:30:00Z",
-		"source_statuses":      []map[string]any{},
-		"watchdogLastTickUnix": int64(1751313000),
-		"watchdogPanicCount":   int64(7),
-	}
-	data, err := json.Marshal(stub)
-	if err != nil {
-		t.Fatalf("marshal stub: %v", err)
-	}
-	if err := os.WriteFile(statsPath, data, 0o600); err != nil {
-		t.Fatalf("write stub: %v", err)
-	}
-
 	srv := &Server{}
+	serveIngestorStats(t, srv, ingeststats.Stats{
+		SampledAt:            wireTime(time.Date(2026, 6, 30, 12, 30, 0, 0, time.UTC)),
+		WatchdogLastTickUnix: 1751313000,
+		WatchdogPanicCount:   7,
+	})
 	req := httptest.NewRequest(http.MethodGet, "/api/mqtt/status", nil)
 	rec := httptest.NewRecorder()
 	srv.handleMqttStatus(rec, req)

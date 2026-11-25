@@ -19,6 +19,8 @@ sql:
         overrides:
           - db_type: "timestamptz"
             go_type: "time.Time"
+          - db_type: "date"
+            go_type: "time.Time"
           - column: "transmissions.payload_type"
             go_type:
               import: "github.com/OKI-Mesh/CoreScope/internal/types"
@@ -57,4 +59,26 @@ sql:
               import: "github.com/OKI-Mesh/CoreScope/internal/types"
               type: "NodeRole"
               pointer: true
-              
+          - column: "nodes_with_telemetry.role"
+            go_type:
+              import: "github.com/OKI-Mesh/CoreScope/internal/types"
+              type: "NodeRole"
+              pointer: true
+          - column: "nodes_with_telemetry.multibyte_sup"
+            go_type:
+              import: "github.com/OKI-Mesh/CoreScope/internal/types"
+              type: "MultibyteSupport"
+          - column: "nodes_with_telemetry.multibyte_evidence"
+            go_type:
+              import: "github.com/OKI-Mesh/CoreScope/internal/types"
+              type: "MultibyteEvidence"
+              pointer: true
+          - column: "nodes_with_telemetry.configured_scope"
+            go_type:
+              type: "string"
+              pointer: true
+          - column: "nodes_with_telemetry.configured_scope_at"
+            go_type:
+              import: "time"
+              type: "Time"
+              pointer: true

@@ -184,3 +184,89 @@ func TestLoadObserversNormalizesIATA(t *testing.T) {
 		t.Errorf("blank count = %d, want 1", n)
 	}
 }
+
+// TestLoadObserversRejectsIATAThatIsNotThreeLetters pins the production
+// values: "MGY BOR" and "REPEATER" are region names typed where a code goes,
+// and a bracketed code is a status-message quirk worth keeping.
+func TestLoadObserversRejectsIATAThatIsNotThreeLetters(t *testing.T) {
+	ctx := context.Background()
+	src := newSnapshot(t,
+		`INSERT INTO observers (rowid, id, iata, last_seen, first_seen) VALUES
+			(1, 'aa01', 'MGY BOR', '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(2, 'bb02', 'REPEATER', '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(3, 'cc03', '<sjc>', '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(4, 'dd04', 'SJCX', '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(5, 'ee05', 'DAY', '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
+	tx := beginTx(t, newTarget(t))
+	report := newReport()
+
+	if _, err := loadObservers(ctx, src, tx, report); err != nil {
+		t.Fatalf("loadObservers: %v", err)
+	}
+
+	got := map[string]*string{}
+	rows, err := tx.Query(ctx, `SELECT pubkey, iata FROM observers`)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var iata *string
+		if err := rows.Scan(&key, &iata); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		got[key] = iata
+	}
+	sjc, day := "SJC", "DAY"
+	want := map[string]*string{"aa01": nil, "bb02": nil, "cc03": &sjc, "dd04": nil, "ee05": &day}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("iata = %v, want %v", got, want)
+	}
+	if n := report.Count("observers: iata is not three letters, set to NULL"); n != 3 {
+		t.Errorf("rejected count = %d, want 3", n)
+	}
+	if n := report.Count("observers: iata trimmed and upper-cased"); n != 1 {
+		t.Errorf("normalized count = %d, want 1 (the bracketed code)", n)
+	}
+}
+
+func TestLoadObserversSkipsNonHexIDsWithoutObservations(t *testing.T) {
+	ctx := context.Background()
+	src := newSnapshot(t,
+		`INSERT INTO observers (rowid, id, packet_count, last_seen, first_seen) VALUES
+			(1, 'aa01', 5, '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(2, 'DEVICE', 1542, '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(3, 'NEGUS_ETHERMESH_1W', 5, '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
+	tx := beginTx(t, newTarget(t))
+	report := newReport()
+
+	loaded, err := loadObservers(ctx, src, tx, report)
+	if err != nil {
+		t.Fatalf("loadObservers: %v", err)
+	}
+	if want := map[int64]string{1: "aa01"}; !reflect.DeepEqual(loaded.Pubkeys, want) {
+		t.Errorf("Pubkeys = %v, want %v", loaded.Pubkeys, want)
+	}
+	if n := report.Count("observers: loaded"); n != 1 {
+		t.Errorf("loaded = %d, want 1", n)
+	}
+	if n := report.Count("observers: skipped, id is not hex"); n != 2 {
+		t.Errorf("skipped = %d, want 2", n)
+	}
+	if !strings.Contains(report.String(), "DEVICE") {
+		t.Errorf("the report does not name the skipped observer:\n%s", report)
+	}
+}
+
+func TestLoadObserversRefusesNonHexIDWithObservations(t *testing.T) {
+	src := newSnapshot(t,
+		`INSERT INTO observers (rowid, id, last_seen, first_seen) VALUES (4, 'neonhub', '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO observations (transmission_id, observer_idx, timestamp) VALUES (1, 4, 1769904000)`)
+	tx := beginTx(t, newTarget(t))
+
+	_, err := loadObservers(context.Background(), src, tx, newReport())
+	if err == nil || !strings.Contains(err.Error(), "not hex") || !strings.Contains(err.Error(), "1 observations") {
+		t.Fatalf("err = %v, want a refusal naming the non-hex id and its observation count", err)
+	}
+}

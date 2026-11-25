@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -17,13 +18,16 @@ type NodeUsefulness struct {
 	UsefulnessGrade   string  `json:"usefulness_grade,omitempty"` // empty only on cold start
 }
 
-func enrichNodeWithDeclaredScope(n *api.Node, answer declaredAnswer, hasDeclared bool, transportedScopes []string) {
-	n.ScopeConfigState = ptr(api.ScopeConfigState(nodeScopeConfigState(answer.RegionsCSV, hasDeclared, transportedScopes)))
+func enrichNodeWithDeclaredScope(n *api.Node, answer scopes.Declaration, hasDeclared bool, transportedScopes []string) {
+	state := scopes.StateWithoutAnswer(transportedScopes)
+	if hasDeclared {
+		state = answer.State()
+	}
+	n.ScopeConfigState = ptr(api.ScopeConfigState(state))
 	if !hasDeclared {
 		return
 	}
-	named, _ := splitDeclaredRegions(answer.RegionsCSV)
-	n.DeclaredRegions = declaredRegionsPtr(named)
+	n.DeclaredRegions = declaredRegionsPtr(answer.Named())
 	if answer.Truncated {
 		n.DeclaredRegionsTruncated = ptr(true)
 	}

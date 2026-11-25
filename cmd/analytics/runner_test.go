@@ -1,0 +1,232 @@
+package main
+
+import (
+	"context"
+	"github.com/prometheus/client_golang/prometheus"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/config"
+	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
+)
+
+func newTestRunner(t *testing.T, db *database.DB, schedule config.Schedule) *Runner {
+	t.Helper()
+	return &Runner{db: db, schedule: schedule, metrics: NewMetrics(prometheus.NewRegistry()), options: database.RollupOptions{ActiveWindow: 141 * time.Hour}}
+}
+
+func TestRunRollupCreatesTheWatermarkAndRunsAgain(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := dbtest.TestCtx(t)
+	r := newTestRunner(t, db, config.Schedule{})
+
+	now := time.Now().UTC()
+	if err := r.RunRollup(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	first, found, err := db.RollupWatermark(ctx)
+	if err != nil || !found {
+		t.Fatalf("watermark found=%v err=%v", found, err)
+	}
+	if err := r.RunRollup(ctx, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := db.RollupWatermark(ctx)
+	if err != nil || second.Before(first) {
+		t.Fatalf("watermark moved back from %s to %s (err %v)", first, second, err)
+	}
+}
+
+func TestRunRollupRejectsOptionsThatAreNotPositive(t *testing.T) {
+	db := dbtest.New(t)
+	r := &Runner{db: db, metrics: NewMetrics(prometheus.NewRegistry()), options: database.RollupOptions{}}
+	if err := r.RunRollup(dbtest.TestCtx(t), time.Now().UTC()); err == nil {
+		t.Fatal("a zero active window was accepted")
+	}
+}
+
+func TestRunNeighborsRebuildsTodaysEdges(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := dbtest.TestCtx(t)
+	r := newTestRunner(t, db, config.Schedule{})
+	now := time.Now().UTC()
+	origin := "0f" + strings.Repeat("0", 62)
+	name := "ob"
+	observer, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+		ID: "e100" + strings.Repeat("0", 60), Name: &name, IATA: "BRU", LastSeen: now, IngestNow: now})
+	if err != nil {
+		t.Fatalf("observer: %v", err)
+	}
+	id, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		Hash: "ad001", RawHex: "110001", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: `{"name":"adv"}`,
+		Advert: &database.NodeInput{PublicKey: origin, Name: "n", Role: types.RoleCompanion, RxTime: now, IngestNow: now},
+	}, now)
+	if err != nil || !isNew {
+		t.Fatalf("packet: isNew=%v err=%v", isNew, err)
+	}
+	if _, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		TransmissionID: id, ObserverIdx: &observer, Timestamp: now}, nil, nil); err != nil || !inserted {
+		t.Fatalf("observation: inserted=%v err=%v", inserted, err)
+	}
+
+	if err := r.RunNeighbors(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := dbtest.CountRows(t, db, "neighbor_links_daily"); got != 1 {
+		t.Fatalf("neighbor link rows = %d, want 1", got)
+	}
+	if err := r.RunNeighbors(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := dbtest.CountRows(t, db, "neighbor_links_daily"); got != 1 {
+		t.Fatalf("neighbor link rows after a second run = %d, want 1", got)
+	}
+}
+
+func TestRefreshNodeRegionsOnAnEmptyDatabase(t *testing.T) {
+	db := dbtest.New(t)
+	r := newTestRunner(t, db, config.Schedule{})
+	if err := r.RefreshNodeRegions(dbtest.TestCtx(t), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartRunsTheRollupAtOnceAndStops(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := dbtest.TestCtx(t)
+	r := newTestRunner(t, db, config.Schedule{Rollup: 10 * time.Millisecond, Neighbors: 10 * time.Millisecond, NodeRegions: 10 * time.Millisecond,
+		ScopeAudit: 10 * time.Millisecond, ScopeAuditWeek: 10 * time.Millisecond})
+
+	stop := r.Start(ctx)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, found, err := db.RollupWatermark(ctx); err != nil {
+			t.Fatal(err)
+		} else if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the runner did not create rollup_state within 10 seconds")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	stopped := make(chan struct{})
+	go func() { stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("stop did not return")
+	}
+}
+
+func TestRunsAreRecordedInTheMetrics(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := dbtest.TestCtx(t)
+	reg := prometheus.NewRegistry()
+	r := newTestRunner(t, db, config.Schedule{})
+	r.metrics = NewMetrics(reg)
+
+	now := time.Now().UTC()
+	if err := r.RunRollup(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RunNeighbors(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := r.RunNeighbors(cancelled, now); err == nil {
+		t.Fatal("a cancelled run must fail")
+	}
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]float64{}
+	var lastSuccess, behind float64
+	for _, f := range families {
+		for _, m := range f.GetMetric() {
+			switch f.GetName() {
+			case "corescope_analytics_job_runs_total":
+				key := ""
+				for _, l := range m.GetLabel() {
+					key += l.GetValue() + "/"
+				}
+				counts[key] = m.GetCounter().GetValue()
+			case "corescope_analytics_job_last_success_timestamp_seconds":
+				lastSuccess = m.GetGauge().GetValue()
+			case "corescope_analytics_rollup_behind_seconds":
+				behind = m.GetGauge().GetValue()
+			}
+		}
+	}
+	if counts["ok/rollup/"] != 1 || counts["ok/neighbors/"] != 1 || counts["stopped/neighbors/"] != 1 {
+		t.Errorf("run counts = %v", counts)
+	}
+	if lastSuccess < float64(now.Unix()) {
+		t.Errorf("last success = %v, want at least %d", lastSuccess, now.Unix())
+	}
+	if behind <= 0 {
+		t.Errorf("rollup behind = %v, want a positive lag from the watermark", behind)
+	}
+}
+
+func TestNewRunnerTakesTheActiveWindowFromTheNodesSetting(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		config string
+		want   time.Duration
+	}{
+		{"set", `{"nodes":{"activeWindowHours":24}}`, 24 * time.Hour},
+		{"unset", `{}`, 141 * time.Hour},
+	} {
+		cfg, _, err := config.Parse([]byte(c.config))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		r := NewRunner(nil, cfg, NewMetrics(prometheus.NewRegistry()))
+		if r.options.ActiveWindow != c.want {
+			t.Errorf("%s: active window = %s, want %s", c.name, r.options.ActiveWindow, c.want)
+		}
+	}
+}
+
+func TestRunScopeAuditStoresEachWindowItIsGiven(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := dbtest.TestCtx(t)
+	r := newTestRunner(t, db, config.Schedule{})
+	now := time.Now().UTC().Truncate(time.Microsecond) // what the column holds
+
+	if err := r.RunScopeAudit(ctx, now, scopes.Window1h, scopes.Window24h); err != nil {
+		t.Fatal(err)
+	}
+	for _, window := range []scopes.Window{scopes.Window1h, scopes.Window24h} {
+		audit, found, err := db.ScopeAudit(ctx, window)
+		if err != nil || !found || !audit.ComputedAt.Equal(now) {
+			t.Errorf("%s: found=%v computedAt=%v err=%v, want stored at %v", window, found, audit.ComputedAt, err, now)
+		}
+	}
+	if _, found, err := db.ScopeAudit(ctx, scopes.Window7d); err != nil || found {
+		t.Errorf("7d: found=%v err=%v, want it left alone", found, err)
+	}
+}
+
+func TestRunScopeAuditReportsAnUnknownWindowAndStillRunsTheRest(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := dbtest.TestCtx(t)
+	r := newTestRunner(t, db, config.Schedule{})
+
+	err := r.RunScopeAudit(ctx, time.Now().UTC(), scopes.Window("30d"), scopes.Window24h)
+	if err == nil {
+		t.Fatal("an unknown window was accepted")
+	}
+	if _, found, ferr := db.ScopeAudit(ctx, scopes.Window24h); ferr != nil || !found {
+		t.Errorf("24h found=%v err=%v, want it stored despite the other window failing", found, ferr)
+	}
+}

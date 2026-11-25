@@ -116,7 +116,7 @@ func TestStoreAndDBStatsAgreeOnTotalObservers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetStoreStats: %v", err)
 	}
-	dbStats, err := db.GetStats(ctx, time.Now().UTC())
+	dbStats, err := db.GetStats(ctx, time.Now().UTC(), (&Config{}).ActiveWindow())
 	if err != nil {
 		t.Fatalf("GetStats: %v", err)
 	}

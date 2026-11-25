@@ -27,7 +27,7 @@ import (
 func newPacketStoreForTest(t testing.TB, db *database.DB) *PacketStore {
 	t.Helper()
 	store := NewPacketStore(db, nil)
-	store.config = &Config{Port: 3000, SnapshotDir: t.TempDir()}
+	store.config = &Config{Port: 3000}
 	return store
 }
 
@@ -2182,12 +2182,11 @@ func TestStoreGetAnalyticsTopology(t *testing.T) {
 	if err := store.LoadChunked(ctx, 1000); err != nil {
 		t.Fatalf("LoadChunked(): %v", err)
 	}
-	activeNodeWindow := time.Now().Add(-7 * 24 * time.Hour)
 
 	result := store.GetAnalyticsTopology(ctx, "", "")
 
-	// #155: uniqueNodes must match DB 7-day active count, not hop resolution
-	stats, err := db.GetStats(ctx, activeNodeWindow)
+	// #155: uniqueNodes must match the DB active count, not hop resolution
+	stats, err := db.GetStats(ctx, time.Now(), (&Config{}).ActiveWindow())
 	if err != nil {
 		t.Fatalf("GetStats failed: %v", err)
 	}

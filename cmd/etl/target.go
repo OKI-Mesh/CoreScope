@@ -16,6 +16,12 @@ var loadedTables = []string{
 	"transmissions",
 	"observations",
 	"observation_frames",
+	"transmission_nodes",
+	"node_history",
+	"packet_stats_hourly",
+	"observer_stats_hourly",
+	"channel_stats_hourly",
+	"rollup_state",
 	"observer_metrics",
 	"dropped_packets",
 	"neighbor_edges",
@@ -24,7 +30,7 @@ var loadedTables = []string{
 	"client_rx_observations",
 	"node_declared_regions",
 	"client_rf_samples",
-	"scope_match_totals",
+	"scopes",
 }
 
 func requireEmptyTarget(ctx context.Context, tx pgx.Tx) error {

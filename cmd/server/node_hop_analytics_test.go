@@ -13,6 +13,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
@@ -24,14 +25,14 @@ import (
 // that count.
 
 const (
-	hopTarget   = "ab12cd34ef567890"
-	hopOther    = "77aa88bb99cc0011"
-	hopCollider = "ab99ffee00112233" // shares the 1-byte prefix "ab" with hopTarget
-	hopListener = "ab12ffff00000000" // shares the 2-byte prefix "ab12", listener only
-	hopBridge   = "88cc000000000000" // neighbor of hopCollider only
-	hopBoth     = "55dd000000000000" // neighbor of hopTarget and hopCollider
-	hopTwinA    = "99aa000000000000" // shares the 1-byte prefix "99" with hopTwinB
-	hopTwinB    = "99bb000000000000"
+	hopTarget   = "ab12cd34ef567890000000000000000000000000000000000000000000000000"
+	hopOther    = "77aa88bb99cc0011000000000000000000000000000000000000000000000000"
+	hopCollider = "ab99ffee00112233000000000000000000000000000000000000000000000000" // shares the 1-byte prefix "ab" with hopTarget
+	hopListener = "ab12ffff00000000000000000000000000000000000000000000000000000000" // shares the 2-byte prefix "ab12", listener only
+	hopBridge   = "88cc000000000000000000000000000000000000000000000000000000000000" // neighbor of hopCollider only
+	hopBoth     = "55dd000000000000000000000000000000000000000000000000000000000000" // neighbor of hopTarget and hopCollider
+	hopTwinA    = "99aa000000000000000000000000000000000000000000000000000000000000" // shares the 1-byte prefix "99" with hopTwinB
+	hopTwinB    = "99bb000000000000000000000000000000000000000000000000000000000000"
 )
 
 var hopTimestamp = time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
@@ -60,8 +61,8 @@ func hopPM() *prefixMap {
 // hopGraph: hopOther and hopTwinB neighbor hopTarget, hopBridge neighbors
 // hopCollider, hopBoth neighbors both, and hopOther and hopBoth neighbor both
 // twins.
-func hopGraph() *NeighborGraph {
-	g := NewNeighborGraph()
+func hopGraph() *neighbors.Graph {
+	var g fixtureLinks
 	now := time.Now()
 	for _, e := range [][2]string{
 		{hopOther, hopTarget},
@@ -74,9 +75,9 @@ func hopGraph() *NeighborGraph {
 		{hopBoth, hopTwinA},
 		{hopBoth, hopTwinB},
 	} {
-		g.upsertEdge(e[0], e[1], "", "obs", nil, now)
+		g.upsertEdge(e[0], e[1], now, nil)
 	}
-	return g
+	return g.build()
 }
 
 func hopsOf(packets []api.NodeHopPacket) []int {
@@ -340,9 +341,9 @@ func hopLoadedStore(t *testing.T, db *database.DB) *PacketStore {
 	ctx := t.Context()
 
 	store := newPacketStoreForTest(t, db)
-	g, err := loadNeighborEdgesFromDB(ctx, db)
+	g, err := store.loadNeighborGraph(ctx)
 	if err != nil {
-		t.Fatalf("loadNeighborEdgesFromDB(): %v", err)
+		t.Fatalf("loadNeighborGraph(): %v", err)
 	}
 	store.graph.Store(g)
 	if err := store.LoadChunked(ctx, 1000); err != nil {
@@ -407,14 +408,11 @@ func TestNodeHopAnalytics_SameResultAfterRestart(t *testing.T) {
 	hopInsertNode(t, db, hopCollider, "Collider", 500)
 	hopInsertNode(t, db, hopOther, "Other", 1)
 
-	nodeA, nodeB := hopOther, hopTarget
-	if nodeA > nodeB {
-		nodeA, nodeB = nodeB, nodeA
-	}
-	if _, err := db.UpsertNeighborEdges(ctx, []database.NeighborEdgeInput{
-		{NodeA: nodeA, NodeB: nodeB, Hits: 50, LastSeen: time.Now().UTC().Truncate(time.Millisecond)},
-	}); err != nil {
-		t.Fatalf("seed neighbor edge: %v", err)
+	// hopOther hears hopTarget directly, so the two are neighbors.
+	observerOther := mustCreateTestObserver(t, ctx, db, hopOther, "Other", "", hopTimestamp)
+	seedZeroHopAdverts(t, db, hopTarget, observerOther, 5, hopTimestamp)
+	if _, err := db.RunNeighborRollup(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("rollup: %v", err)
 	}
 	live := hopLoadedStore(t, db)
 	if err := live.RefreshNodeCache(ctx); err != nil {

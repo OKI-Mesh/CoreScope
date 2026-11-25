@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 // TestHandlePathInspect_ColdStartKicksRebuild (issue #1203 Pair C) asserts that
@@ -23,11 +25,10 @@ func TestHandlePathInspect_ColdStartKicksRebuild(t *testing.T) {
 	var built int32
 	origBuild := buildGraphFn
 	defer func() { buildGraphFn = origBuild }()
-	buildGraphFn = func(s *PacketStore) *NeighborGraph {
+	buildGraphFn = func(s *PacketStore) *neighbors.Graph {
 		atomic.AddInt32(&built, 1)
 		time.Sleep(100 * time.Millisecond) // small async window
-		g := NewNeighborGraph()
-		g.builtAt = time.Now()
+		g := graphBuiltAt(time.Now())
 		return g
 	}
 
@@ -55,7 +56,7 @@ func TestHandlePathInspect_ColdStartKicksRebuild(t *testing.T) {
 	// Wait for rebuild to land.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if atomic.LoadInt32(&built) >= 1 && srv.store.graph.Load() != nil && !srv.store.graph.Load().IsStale() {
+		if atomic.LoadInt32(&built) >= 1 && srv.store.graph.Load() != nil && !neighborGraphIsStale(srv.store.graph.Load()) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)

@@ -1,0 +1,40 @@
+# Gateway for the compose deployment. cloudflared (or anything else) talks to
+# this container; it proxies to the web server, writes one JSON access-log line
+# per request to stdout, and serves Prometheus metrics on a separate port.
+{
+	# The admin API can reconfigure Caddy and has no authentication.
+	admin off
+
+	servers {
+		metrics
+
+		# cloudflared reaches this container through Docker's bridge, so the
+		# peer is a private address. Believe the client address headers from
+		# private peers only.
+		trusted_proxies static private_ranges
+		client_ip_headers CF-Connecting-IP X-Forwarded-For
+	}
+}
+
+:80 {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			# Caddy already redacts Authorization and Cookie. The admin API key
+			# travels in this header.
+			request>headers>X-Api-Key replace REDACTED
+		}
+	}
+
+	reverse_proxy prod:3000
+}
+
+# Prometheus scrapes this. The token is the same TELEMETRY_TOKEN the Go services
+# use, so one scrape credential covers every target.
+:9180 {
+	@unauthorized not header Authorization "Bearer {$TELEMETRY_TOKEN}"
+	respond @unauthorized "unauthorized" 401
+
+	metrics /metrics
+}

@@ -30,13 +30,13 @@ func TestTrafficShareScore_HandleNodesSurface(t *testing.T) {
 	}
 
 	store := loadedStore(t, db)
-	g := NewNeighborGraph()
+	g := &fixtureLinks{}
 	snr := 5.0
 	for i := 0; i < 10; i++ {
-		g.upsertEdge(left, pk, "lp", "obs-test", &snr, now)
-		g.upsertEdge(pk, right, "pr", "obs-test", &snr, now)
+		g.upsertEdge(left, pk, now, &snr)
+		g.upsertEdge(pk, right, now, &snr)
 	}
-	store.graph.Store(g)
+	store.graph.Store(g.build())
 	store.recomputeUsefulnessAxes()
 
 	cfg := &Config{Port: 3000}

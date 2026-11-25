@@ -9,6 +9,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -92,24 +93,24 @@ func nodeAt(pubkey, name string, role types.NodeRole, at time.Time) database.Nod
 	return database.NodeInput{PublicKey: pubkey, Name: name, Role: role, RxTime: at, IngestNow: at}
 }
 
-func seedNodes(tb testing.TB, db *database.DB, nodes ...database.NodeInput) {
+func seedNodes(tb testing.TB, db *database.DB, inputs ...database.NodeInput) {
 	tb.Helper()
-	for _, n := range nodes {
+	for _, n := range inputs {
 		if err := db.CreateOrUpdateNode(tb.Context(), n); err != nil {
 			tb.Fatal(err)
 		}
 	}
 }
 
-func nodeKeys(nodes []database.Node) []string {
-	keys := make([]string, len(nodes))
-	for i, n := range nodes {
+func nodeKeys(list []nodes.Node) []string {
+	keys := make([]string, len(list))
+	for i, n := range list {
 		keys[i] = n.PublicKey
 	}
 	return keys
 }
 
-func mustGetNode(tb testing.TB, db *database.DB, pubkey string) *database.Node {
+func mustGetNode(tb testing.TB, db *database.DB, pubkey string) *nodes.Node {
 	tb.Helper()
 	n, err := db.GetNodeByPubkey(tb.Context(), pubkey)
 	if err != nil {
@@ -193,7 +194,11 @@ func TestNodeWrites_AcceptMixedCaseKeys_DB(t *testing.T) {
 	if touched != 1 {
 		t.Errorf("TouchNodeLastSeen with an uppercase key: want 1 row, got %d", touched)
 	}
-	if err := db.UpdateBatteryVoltageAndTempC(t.Context(), "AA02", ptr(3700), ptr(21.5)); err != nil {
+	if err := db.InsertNodeHistory(t.Context(), nodes.HistoryEntry{
+		PublicKey:  "AA02",
+		ReportedAt: nodesNow.Add(-2 * time.Minute),
+		Telemetry:  nodes.Telemetry{BatteryMv: ptr(3700), TemperatureC: ptr(21.5)},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetForeignAdvert(t.Context(), "AA02"); err != nil {
@@ -203,7 +208,7 @@ func TestNodeWrites_AcceptMixedCaseKeys_DB(t *testing.T) {
 		t.Fatal(err)
 	}
 	reported := nodesNow.Add(-time.Minute)
-	if err := db.UpdateNodeConfiguredScope(t.Context(), "AA02", "#cin", &reported); err != nil {
+	if err := db.UpsertNeighborsReportRegions(t.Context(), "AA02", "bb01", []string{"#cin"}, reported, nodesNow); err != nil {
 		t.Fatal(err)
 	}
 
@@ -312,15 +317,15 @@ func TestListNodes_FiltersPagingAndTotal_DB(t *testing.T) {
 		{"negative offset counts as zero", database.NodeListParams{Limit: 1, Offset: -3}, []string{"aa05"}, 5},
 	}
 	for _, c := range cases {
-		nodes, total, err := db.ListNodes(t.Context(), c.params)
+		list, total, err := db.ListNodes(t.Context(), c.params)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		if nodes == nil {
+		if list == nil {
 			t.Errorf("%s: want an empty slice, not nil", c.name)
 		}
-		if !slices.Equal(nodeKeys(nodes), c.want) || total != c.wantTotal {
-			t.Errorf("%s: want %v (total %d), got %v (total %d)", c.name, c.want, c.wantTotal, nodeKeys(nodes), total)
+		if !slices.Equal(nodeKeys(list), c.want) || total != c.wantTotal {
+			t.Errorf("%s: want %v (total %d), got %v (total %d)", c.name, c.want, c.wantTotal, nodeKeys(list), total)
 		}
 	}
 }
@@ -333,20 +338,20 @@ func TestListNodes_SortByName_DB(t *testing.T) {
 		nodeAt("aa13", "beta", "repeater", nodesNow.Add(-time.Hour)),
 	)
 
-	nodes, _, err := db.ListNodes(t.Context(), database.NodeListParams{Sort: database.NodeSortName})
+	list, _, err := db.ListNodes(t.Context(), database.NodeListParams{Sort: database.NodeSortName})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"aa12", "aa13", "aa11"}; !slices.Equal(nodeKeys(nodes), want) {
-		t.Errorf("want ascending by name %v, got %v", want, nodeKeys(nodes))
+	if want := []string{"aa12", "aa13", "aa11"}; !slices.Equal(nodeKeys(list), want) {
+		t.Errorf("want ascending by name %v, got %v", want, nodeKeys(list))
 	}
 
-	nodes, _, err = db.ListNodes(t.Context(), database.NodeListParams{Sort: "bogus"})
+	list, _, err = db.ListNodes(t.Context(), database.NodeListParams{Sort: "bogus"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"aa13", "aa12", "aa11"}; !slices.Equal(nodeKeys(nodes), want) {
-		t.Errorf("an unknown sort falls back to last_seen, want %v, got %v", want, nodeKeys(nodes))
+	if want := []string{"aa13", "aa12", "aa11"}; !slices.Equal(nodeKeys(list), want) {
+		t.Errorf("an unknown sort falls back to last_seen, want %v, got %v", want, nodeKeys(list))
 	}
 }
 
@@ -360,12 +365,20 @@ func TestRoleCounts_ActiveWindowAndAll_DB(t *testing.T) {
 		nodeAt("aa05", "sensor-stale", "sensor", nodesNow.Add(-30*24*time.Hour)),
 	)
 
-	active, err := db.GetRoleCounts(t.Context(), nodesNow)
+	active, err := db.GetRoleCounts(t.Context(), nodesNow, 7*24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := (database.RoleCounts{Repeaters: 1, Rooms: 1, Companions: 1, Sensors: 0}); active != want {
 		t.Errorf("active window: want %+v, got %+v", want, active)
+	}
+
+	short, err := db.GetRoleCounts(t.Context(), nodesNow, 12*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (database.RoleCounts{Repeaters: 0, Rooms: 1, Companions: 1, Sensors: 0}); short != want {
+		t.Errorf("a 12 hour window: want %+v, got %+v", want, short)
 	}
 
 	all, err := db.GetAllRoleCounts(t.Context())
@@ -592,5 +605,144 @@ func TestListAllNodesAndLocatedNodesAndHealth_DB(t *testing.T) {
 	}
 	if roles[types.RoleUnknown] != 1 || roles["repeater"] != 1 {
 		t.Errorf("want one repeater and one unknown-role node, got %v", roles)
+	}
+}
+
+func TestCreateOrUpdateNode_RenamesAndLeavesTheAdvertCountAlone_DB(t *testing.T) {
+	db := newDB(t)
+	lat, lon := 37.0, -122.0
+	first := database.NodeInput{PublicKey: "aa01", Name: "TestNode", Role: "repeater", Lat: &lat, Lon: &lon, RxTime: nodesNow, IngestNow: nodesNow}
+	seedNodes(t, db, first)
+	if got := mustGetNode(t, db, "aa01"); got.Name == nil || *got.Name != "TestNode" || got.Role == nil || *got.Role != "repeater" {
+		t.Fatalf("want name TestNode and role repeater, got %+v", got)
+	}
+
+	second := first
+	second.Name = "UpdatedNode"
+	second.RxTime = nodesNow.Add(time.Hour)
+	second.IngestNow = nodesNow.Add(time.Hour)
+	seedNodes(t, db, second)
+
+	got := mustGetNode(t, db, "aa01")
+	if got.Name == nil || *got.Name != "UpdatedNode" {
+		t.Errorf("want name UpdatedNode after the second write, got %v", got.Name)
+	}
+	if got.AdvertCount != 0 {
+		t.Errorf("want advert count 0, because only IncrementNodeAdvertCount raises it, got %d", got.AdvertCount)
+	}
+}
+
+func TestCreateOrUpdateNode_ZeroReceiveTimeStillSetsLastSeen_DB(t *testing.T) {
+	db := newDB(t)
+	seedNodes(t, db, database.NodeInput{PublicKey: "aa01", Name: "N", Role: "repeater", IngestNow: nodesNow})
+
+	got := mustGetNode(t, db, "aa01")
+	if got.LastSeen.IsZero() {
+		t.Error("want last_seen set even with no receive time")
+	}
+}
+
+func TestCreateOrUpdateNode_TheSameKeyInAnotherCaseIsTheSameNode_DB(t *testing.T) {
+	db := newDB(t)
+	seedNodes(t, db, nodeAt("AABBCCDDEEFF11223344", "mixed-case-node", "companion", nodesNow))
+
+	if _, err := db.GetNodeByPubkey(t.Context(), "aabbccddeeff11223344"); err != nil {
+		t.Fatalf("want the node under the lowercase key: %v", err)
+	}
+	seedNodes(t, db, nodeAt("aabbccddeeff11223344", "renamed", "companion", nodesNow))
+
+	list, total, err := db.ListNodes(t.Context(), database.NodeListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(list) != 1 || list[0].PublicKey != "aabbccddeeff11223344" || list[0].Name == nil || *list[0].Name != "renamed" {
+		t.Errorf("want one node named renamed under the lowercase key, got %d: %+v", total, list)
+	}
+}
+
+func TestListNodes_RegionsMatchTheObserversThatHeardTheNodesAdverts_DB(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	first := nodesNow.Add(-72 * time.Hour)
+	sjc := dbtest.Observer(t, db, "obs1", "Observer One", "SJC", first, nodesNow)
+	sfo := dbtest.Observer(t, db, "obs2", "Observer Two", "SFO", first, nodesNow)
+
+	advert := func(pubkey, hash string, at time.Time) int64 {
+		t.Helper()
+		id, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+			RawHex:      "AABB",
+			Hash:        hash,
+			RouteType:   types.RouteType(1),
+			PayloadType: types.PayloadType(4),
+			DecodedJSON: `{"type":"ADVERT"}`,
+			Advert:      &database.NodeInput{PublicKey: pubkey, Name: pubkey, Role: "repeater", RxTime: at, IngestNow: at},
+		}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	heardAt := nodesNow.Add(-time.Hour)
+	dbtest.Observation(t, db, advert("aa01", "0000000000000001", heardAt), sjc, heardAt, 10, -90)
+	dbtest.Observation(t, db, advert("aa02", "0000000000000002", heardAt), sfo, heardAt, 10, -90)
+	both := advert("aa03", "0000000000000003", heardAt)
+	dbtest.Observation(t, db, both, sjc, heardAt, 10, -90)
+	dbtest.Observation(t, db, both, sfo, heardAt, 10, -90)
+	seedNodes(t, db, nodeAt("aa04", "never heard", "repeater", heardAt))
+
+	cases := []struct {
+		name      string
+		regions   []string
+		want      []string
+		wantTotal int64
+	}{
+		{"one region", []string{"SJC"}, []string{"aa01", "aa03"}, 2},
+		{"another region", []string{"SFO"}, []string{"aa02", "aa03"}, 2},
+		{"two regions list a node heard in both once", []string{"SJC", "SFO"}, []string{"aa01", "aa02", "aa03"}, 3},
+		{"a region nobody heard from", []string{"AMS"}, []string{}, 0},
+		{"no region is every node", nil, []string{"aa01", "aa02", "aa03", "aa04"}, 4},
+	}
+	for _, c := range cases {
+		list, total, err := db.ListNodes(ctx, database.NodeListParams{Regions: c.regions})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		got := nodeKeys(list)
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) || total != c.wantTotal {
+			t.Errorf("%s: want %v (total %d), got %v (total %d)", c.name, c.want, c.wantTotal, got, total)
+		}
+	}
+}
+
+func TestNodeTelemetry_ShownByGetAndListAndAbsentWithoutAnAdvert_DB(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	seedNodes(t, db,
+		nodeAt("aa21", "SensorNode", "sensor", nodesNow),
+		nodeAt("aa22", "PlainNode", "repeater", nodesNow),
+	)
+	if err := db.InsertNodeHistory(ctx, nodes.HistoryEntry{
+		PublicKey:  "aa21",
+		ReportedAt: nodesNow,
+		Telemetry:  nodes.Telemetry{BatteryMv: ptr(3700), TemperatureC: ptr(28.5)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sensor := mustGetNode(t, db, "aa21")
+	if sensor.BatteryMv == nil || *sensor.BatteryMv != 3700 || sensor.TemperatureC == nil || *sensor.TemperatureC != 28.5 {
+		t.Errorf("GetNodeByPubkey: want 3700 mV and 28.5 C, got %v and %v", sensor.BatteryMv, sensor.TemperatureC)
+	}
+	list, _, err := db.ListNodes(ctx, database.NodeListParams{Role: "sensor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].BatteryMv == nil || *list[0].BatteryMv != 3700 {
+		t.Errorf("ListNodes: want the sensor with 3700 mV, got %+v", list)
+	}
+	plain := mustGetNode(t, db, "aa22")
+	if plain.BatteryMv != nil || plain.TemperatureC != nil {
+		t.Errorf("a node whose adverts carried no telemetry must have none, got %v and %v", plain.BatteryMv, plain.TemperatureC)
 	}
 }

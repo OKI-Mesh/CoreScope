@@ -50,7 +50,7 @@ func TestGetStats_CountsEverythingAndWindows_DB(t *testing.T) {
 	db := newDB(t)
 	seedStats(t, db)
 
-	stats, err := db.GetStats(t.Context(), statsNow)
+	stats, err := db.GetStats(t.Context(), statsNow, 7*24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,10 +74,33 @@ func TestGetStats_CountsEverythingAndWindows_DB(t *testing.T) {
 	}
 }
 
+func TestGetStats_TheActiveWindowIsAParameter_DB(t *testing.T) {
+	db := newDB(t)
+	seedStats(t, db)
+
+	for _, c := range []struct {
+		window time.Duration
+		want   int
+	}{
+		{30 * time.Minute, 0},
+		{2 * time.Hour, 1},
+		{9 * 24 * time.Hour, 1},
+		{11 * 24 * time.Hour, 2},
+	} {
+		stats, err := db.GetStats(t.Context(), statsNow, c.window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.TotalNodes != c.want {
+			t.Errorf("window %s: want %d active nodes, got %d", c.window, c.want, stats.TotalNodes)
+		}
+	}
+}
+
 func TestGetStats_EmptyDatabaseIsAllZero_DB(t *testing.T) {
 	db := newDB(t)
 
-	stats, err := db.GetStats(t.Context(), statsNow)
+	stats, err := db.GetStats(t.Context(), statsNow, 7*24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

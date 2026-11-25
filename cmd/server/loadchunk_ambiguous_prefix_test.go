@@ -90,7 +90,7 @@ func TestLoadChunk_AmbiguousPrefix_SkipsAttribution(t *testing.T) {
 	})
 	// Empty graph: no neighbor-affinity tiebreak signal. Mirrors a freshly
 	// restarted server whose only relay info is the prefix map.
-	store.graph.Store(NewNeighborGraph())
+	store.graph.Store(graphBuiltAt(time.Now()))
 
 	if err := store.LoadChunked(ctx, 0); err != nil {
 		t.Fatalf("LoadChunked: %v", err)
@@ -137,7 +137,7 @@ func TestLoad_AmbiguousPrefix_SkipsAttribution(t *testing.T) {
 	defer db.Close()
 
 	store := NewPacketStore(db, &PacketStoreConfig{RetentionHours: 72})
-	store.graph.Store(NewNeighborGraph())
+	store.graph.Store(graphBuiltAt(time.Now()))
 
 	if err := store.LoadChunked(ctx, 0); err != nil {
 		t.Fatalf("LoadChunked: %v", err)

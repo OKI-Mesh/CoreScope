@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -10,6 +9,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/ingestorapi"
+	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
 	"log"
 	"math"
 	"net/http"
@@ -87,7 +88,7 @@ func main() {
 		log.Fatalf("db: %v", err)
 	}
 
-	store, err := OpenStoreWithInterval(ctx, connStr, cfg.MetricsSampleInterval(), cfg.PruneQueuePath)
+	store, err := OpenStoreWithInterval(ctx, connStr, cfg.MetricsSampleInterval())
 	if err != nil {
 		log.Fatalf("db: %v", err)
 	}
@@ -112,7 +113,7 @@ func main() {
 		// restart does not spend a refresh interval naming nothing.
 		regionSet.refreshFromStore(ctx, store)
 	} else {
-		log.Printf("[regions] autoRegionKeys disabled — only the %d configured hashRegions key(s) are in force", len(regionSet.snapshot().all))
+		log.Printf("[regions] autoRegionKeys disabled — only the %d configured hashRegions key(s) are in force", regionSet.snapshot().Len())
 	}
 
 	// Subscribe-early + buffer (#1608): the MQTT subscription is brought up
@@ -255,10 +256,6 @@ func main() {
 		log.Printf("Running — %d MQTT source(s) connected", connectedCount)
 	}
 
-	// Node retention: move stale nodes to inactive_nodes on startup
-	nodeDays := cfg.NodeDaysOrDefault()
-	store.MoveStaleNodes(ctx, nodeDays)
-
 	// Observer retention: remove stale observers on startup
 	observerDays := cfg.ObserverDaysOrDefault()
 	store.RemoveStaleObservers(ctx, observerDays)
@@ -341,14 +338,6 @@ func main() {
 	} else {
 		log.Printf("[ingest-buffer] write path ready; draining backlog (0 dropped)")
 	}
-
-	// Daily ticker for node retention
-	retentionTicker := time.NewTicker(1 * time.Hour)
-	go func() {
-		for range retentionTicker.C {
-			store.MoveStaleNodes(ctx, nodeDays)
-		}
-	}()
 
 	// Daily ticker for observer retention (every 24h, staggered 90s after startup)
 	observerRetentionTicker := time.NewTicker(24 * time.Hour)
@@ -451,7 +440,6 @@ func main() {
 		go func() {
 			for range regionRefreshTicker.C {
 				regionSet.refreshFromStore(ctx, store)
-				logScopeMatchCounters()
 			}
 		}()
 		log.Printf("[regions] auto-derived region keys enabled: refreshing every %v, cap %d", interval, cfg.AutoRegionKeysMaxDerived())
@@ -484,54 +472,32 @@ func main() {
 	go func() {
 		for range statsTicker.C {
 			store.LogStats()
-			// Persist the scope-match tally on the stats cadence rather
-			// than the region-refresh one: the counters are recorded for
-			// every transport-scoped packet, including on instances that
-			// never enable autoRegionKeys and so never run that ticker.
-			if err := store.SaveScopeMatchTotals(ctx); err != nil {
-				log.Printf("[regions] saving scope-match tally: %v", err)
-			}
 			if d := ingestBuffer.Dropped(); d > 0 || ingestBuffer.Pending() > 0 {
 				log.Printf("[ingest-buffer] pending=%d dropped_total=%d", ingestBuffer.Pending(), d)
 			}
 		}
 	}()
 
-	// Prune-request queue (#669 M4 / #738): the read-only server enqueues
-	// geo-prune requests as marker files; the ingestor (which holds the
-	// write handle) executes the DELETEs. Process on startup, then every
-	// 15 seconds — short enough for a one-click UX, long enough to avoid
-	// useless wake-ups.
-	store.RunPendingPruneRequests(ctx)
-	pruneQueueTicker := time.NewTicker(15 * time.Second)
-	go func() {
-		for range pruneQueueTicker.C {
-			store.RunPendingPruneRequests(ctx)
-		}
-	}()
+	// Per-second stats sample (#1120) that the server reads over the stats API
+	// for /api/perf/*, /api/mqtt/status and /api/healthz. Best-effort; never
+	// fatal.
+	statsLatest := &ingestorapi.Latest{}
+	StartStatsSampler(store, time.Second, statsLatest)
+	statsServer, err := StartStatsAPI(cfg.IngestorAPI, statsLatest)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	defer statsServer.Stop(5 * time.Second)
 
-	// Per-second stats file writer for the server's /api/perf/write-sources
-	// endpoint (#1120). Best-effort; never fatal.
-	StartStatsFileWriter(store, time.Second)
-
-	// Multi-byte capability persister (#1324 follow-up): the server's
-	// analytics cycle publishes a snapshot file via internal/mbcapqueue
-	// (it cannot UPDATE itself, mode=ro since #1289). The ingestor
-	// applies the snapshot here every 5 minutes — derived/cached
-	// columns, ingestor owns the write.
-	multibytePersistTicker := time.NewTicker(5 * time.Minute)
-	go func() {
-		time.Sleep(2 * time.Minute) // stagger after analytics warmup
-		if _, err := store.RunMultibyteCapPersist(ctx); err != nil {
-			log.Printf("[multibyte-persist] error: %v", err)
-		}
-		for range multibytePersistTicker.C {
-			if _, err := store.RunMultibyteCapPersist(ctx); err != nil {
-				log.Printf("[multibyte-persist] error: %v", err)
-			}
-		}
-	}()
-	log.Printf("[multibyte-persist] enabled (interval=5m)")
+	// Prometheus metrics on their own port, off unless telemetry.listen or
+	// TELEMETRY_LISTEN is set. Never on a port a public route can reach.
+	registry := telemetry.NewRegistry()
+	registry.MustRegister(newIngestCollector(store))
+	metricsServer, err := telemetry.Start(cfg.Telemetry, registry)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	defer metricsServer.Stop(5 * time.Second)
 
 	// Neighbor-edges builder (#1287 — Option 4): ingestor owns
 	// neighbor_edges writes. Runs every 60s. Server reads the snapshot
@@ -543,6 +509,11 @@ func main() {
 	stopNeighborBuilder := startNeighborEdgesBuilder(ctx, store, NeighborEdgesBuilderInterval, &neighborTrust)
 	defer stopNeighborBuilder()
 	log.Printf("[neighbor-build] enabled (interval=%s)", NeighborEdgesBuilderInterval)
+
+	// The hourly rollups run in cmd/analytics. The prune below never deletes a
+	// row whose hour is not final there, so without that service running the
+	// raw rows are kept.
+	warnIfRetentionIsShort(packetDays)
 
 	// #1212: per-source stall watchdog. Detects "silently dead" sources
 	// where the client reports connected but no messages have flowed. Logs
@@ -556,20 +527,12 @@ func main() {
 	<-sig
 
 	log.Println("Shutting down...")
-	retentionTicker.Stop()
 	metricsRetentionTicker.Stop()
 	if packetRetentionTicker != nil {
 		packetRetentionTicker.Stop()
 	}
 	statsTicker.Stop()
-	pruneQueueTicker.Stop()
 	stopWatchdog()
-	// A deploy is a SIGTERM, which is exactly the case that used to lose
-	// the tally: save before the process goes away rather than leaving up
-	// to 5 minutes of counting to the next tick that will not come.
-	if err := store.SaveScopeMatchTotals(ctx); err != nil {
-		log.Printf("[regions] saving scope-match tally: %v", err)
-	}
 	store.LogStats() // final stats on shutdown
 	for _, c := range clients {
 		c.Disconnect(5000) // 5s to allow in-flight messages to drain
@@ -1049,12 +1012,6 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 			if isNew {
 				if err := store.IncrementAdvertCount(ctx, decoded.Payload.PubKey); err != nil {
 					log.Printf("MQTT [%s] advert count error: %v", tag, err)
-				}
-			}
-			// Update telemetry if present in advert
-			if decoded.Payload.BatteryMv != nil || decoded.Payload.TemperatureC != nil {
-				if err := store.UpdateNodeTelemetry(ctx, decoded.Payload.PubKey, decoded.Payload.BatteryMv, decoded.Payload.TemperatureC); err != nil {
-					log.Printf("MQTT [%s] node telemetry update error: %v", tag, err)
 				}
 			}
 			// Update default_scope when advert carries a matched transport scope (#899, #1534)
@@ -1598,69 +1555,6 @@ func loadChannelKeys(cfg *Config, configPath string) map[string]string {
 	return keys
 }
 
-func loadRegionKeys(cfg *Config) map[string][]byte {
-	keys := make(map[string][]byte)
-	for _, raw := range cfg.HashRegions {
-		name := strings.TrimSpace(raw)
-		if name == "" {
-			log.Printf("[regions] skipping empty hashRegions entry")
-			continue
-		}
-		if !strings.HasPrefix(name, "#") {
-			name = "#" + name
-		}
-		if _, exists := keys[name]; exists {
-			log.Printf("[regions] duplicate region %q ignored", name)
-			continue
-		}
-		h := sha256.Sum256([]byte(name))
-		keys[name] = h[:16]
-	}
-	if len(keys) > 0 {
-		log.Printf("[regions] %d region key(s) loaded", len(keys))
-	}
-	return keys
-}
-
-// matchingRegions returns every configured region whose derived code equals
-// the packet's code1, rather than the first one found.
-//
-// The distinction matters because code1 is two bytes: two configured regions
-// collide on a given payload with probability 1/65536, and at 159 keys on a
-// live instance that is roughly 0.25% of transport-scoped packets, hundreds a
-// week rather than a curiosity. Returning the first match made the stored
-// region name depend on Go's randomised map iteration order, so the same
-// packet could be named differently on two runs and neither answer was
-// evidence of anything.
-//
-// The cost is unchanged: this is the same single pass over the same keys, it
-// just does not stop early. There is no indexable shortcut, because code1 is
-// an HMAC over the payload and nothing here is payload-independent.
-func matchingRegions(regionKeys map[string][]byte, payloadType types.PayloadType, payloadRaw []byte, code1 string) []string {
-	if code1 == decoder.NoScopeCode || len(regionKeys) == 0 || len(payloadRaw) == 0 {
-		return nil
-	}
-	var matched []string
-	for name, key := range regionKeys {
-		mac := hmac.New(sha256.New, key)
-		// The wire type nibble (0-15) is the first byte of the HMAC input, not the whole header byte.
-		mac.Write([]byte{byte(payloadType)})
-		mac.Write(payloadRaw)
-		hmacBytes := mac.Sum(nil)
-		code := uint16(hmacBytes[0]) | uint16(hmacBytes[1])<<8
-		if code == 0 {
-			code = 1
-		} else if code == 0xFFFF {
-			code = 0xFFFE
-		}
-		codeBytes := [2]byte{byte(code & 0xFF), byte(code >> 8)}
-		if strings.ToUpper(hex.EncodeToString(codeBytes[:])) == code1 {
-			matched = append(matched, name)
-		}
-	}
-	return matched
-}
-
 // Version info (set via ldflags)
 var version = "dev"
 
@@ -1683,7 +1577,7 @@ func reportTime(msg map[string]interface{}, now time.Time) time.Time {
 }
 
 // handleNeighborsReport ingests an observer /neighbors report (#1865) and
-// records CONFIRMED region scopes into nodes.configured_scope:
+// records CONFIRMED region scopes into node_declared_regions:
 //   - the observer's own scopes from `self`, keyed by origin_id (the observer
 //     node pubkey), which need no OTA query and are always trusted; and
 //   - each neighbor whose OTA scope query returned status=="responded".
@@ -1692,8 +1586,8 @@ func reportTime(msg map[string]interface{}, now time.Time) time.Time {
 // are skipped — a failed query is NOT evidence the scopes were cleared — and a
 // missing neighbor is never a signal (the report is 10 KB-capped and truncates
 // by ordering, so absent != gone). Report pubkeys are uppercase; nodes.public_key
-// is lowercase hex, so keys are lowercased before the UPDATE. Unknown neighbors
-// are a no-op (the UPDATE matches no row) until a later advert creates the node.
+// is lowercase hex, so keys are lowercased before the write. Unknown neighbors
+// store nothing until a later advert creates the node.
 func handleNeighborsReport(ctx context.Context, store *Store, tag string, observerID string, msg map[string]interface{}) {
 	reportedAt := reportTime(msg, time.Now().UTC())
 
@@ -1705,7 +1599,7 @@ func handleNeighborsReport(ctx context.Context, store *Store, tag string, observ
 	originID = strings.ToLower(originID)
 	if self, ok := msg["self"].(map[string]interface{}); ok && originID != "" {
 		if sc, ok := self["scopes"].(string); ok {
-			if err := store.UpdateNodeConfiguredScope(ctx, originID, sc, reportedAt); err != nil {
+			if err := store.UpdateNodeConfiguredScope(ctx, originID, originID, sc, reportedAt); err != nil {
 				log.Printf("MQTT [%s] neighbors self scope error: %v", tag, err)
 			}
 		}
@@ -1727,7 +1621,7 @@ func handleNeighborsReport(ctx context.Context, store *Store, tag string, observ
 			continue
 		}
 		scopes, _ := n["scopes"].(string)
-		if err := store.UpdateNodeConfiguredScope(ctx, pubkey, scopes, reportedAt); err != nil {
+		if err := store.UpdateNodeConfiguredScope(ctx, pubkey, originID, scopes, reportedAt); err != nil {
 			log.Printf("MQTT [%s] neighbors scope error for %.8s: %v", tag, pubkey, err)
 		}
 	}

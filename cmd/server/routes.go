@@ -19,10 +19,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/config"
+
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/analyticsapi"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
-	"github.com/OKI-Mesh/CoreScope/internal/prunequeue"
+	"github.com/OKI-Mesh/CoreScope/internal/ingestorapi"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 	"golang.org/x/sync/singleflight"
@@ -45,6 +50,18 @@ type Server struct {
 	commit    string
 	buildTime string
 
+	// prune sends confirmed geo-prune requests to the analytics service. Nil
+	// when internalApi is not configured.
+	prune *analyticsapi.Client
+
+	// ingestor reads the ingestor's live stats. Nil when ingestorApi is not
+	// configured.
+	ingestor *ingestorapi.Client
+
+	// metrics counts and times requests for Prometheus. Nil when telemetry is
+	// off.
+	metrics *serverMetrics
+
 	// Cached runtime.MemStats to avoid stop-the-world pauses on every health check
 	memStatsMu       sync.Mutex
 	memStatsCache    runtime.MemStats
@@ -54,7 +71,7 @@ type Server struct {
 	// so /api/nodes does not re-run the merge query pair per request. The
 	// cached map is read by concurrent requests and replaced, never mutated.
 	declaredRegionsMu    sync.Mutex
-	declaredRegionsCache map[string]declaredAnswer
+	declaredRegionsCache map[string]scopes.Declaration
 	declaredRegionsAt    time.Time
 	// Collapses the TTL-boundary herd so the query runs once, not once per
 	// in-flight request, and never under declaredRegionsMu.
@@ -80,26 +97,10 @@ type Server struct {
 	// can't race on the .tmp file or interleave disk/memory updates.
 	saveMu sync.Mutex
 
-	// Neighbor affinity graph (lazy-built, cached with TTL)
-	neighborMu    sync.Mutex
-	neighborGraph *NeighborGraph
-
 	// Cached /api/scope-stats response — per-window, recomputed at most once every 30s
 	scopeStatsMu       sync.Mutex
 	scopeStatsCache    map[string]*api.ScopeStatsResponse
 	scopeStatsCachedAt map[string]time.Time
-
-	// #1975: cached /api/scope-audit response, per window, recomputed at most
-	// once every 30s. Mirrors the scopeStats cache directly above it.
-	scopeAuditMu       sync.Mutex
-	scopeAuditCache    map[string]*api.ScopeAuditResponse
-	scopeAuditCachedAt map[string]time.Time
-	scopeAuditSF       singleflight.Group
-
-	// #1975: /api/scope-audit window cache and its single-flight guard, so a
-	// burst of viewers on a cold cache recomputes the network-wide scan once
-	// rather than once per request. Lives in scope_audit.go.
-	scopes scopesState
 
 	// Router the routes are registered on; the blacklist tests serve requests through it.
 	router *mux.Router
@@ -196,12 +197,34 @@ func NewServer(db *database.DB, cfg *Config, hub *Hub) *Server {
 		db:        db,
 		cfg:       cfg,
 		hub:       hub,
+		prune:     newPruneClient(cfg),
+		ingestor:  newIngestorClient(cfg),
 		startedAt: time.Now(),
 		perfStats: NewPerfStats(),
 		version:   resolveVersion(),
 		commit:    resolveCommit(),
 		buildTime: resolveBuildTime(),
 	}
+}
+
+// newPruneClient builds the client for the analytics service from the
+// internalApi block. It returns nil, and logs why, when the block is missing or
+// incomplete; the prune confirm route then answers 503.
+func newPruneClient(cfg *Config) *analyticsapi.Client {
+	var internal *config.InternalAPI
+	if cfg != nil {
+		internal = cfg.InternalAPI
+	}
+	if internal.URLValue() == "" {
+		log.Printf("[geo-prune] INTERNAL_API_URL and internalApi.url are not set: confirming a geo-prune will answer 503")
+		return nil
+	}
+	c, err := analyticsapi.NewClient(internal.URLValue(), internal.TokenValue())
+	if err != nil {
+		log.Printf("[geo-prune] %v: confirming a geo-prune will answer 503", err)
+		return nil
+	}
+	return c
 }
 
 const memStatsTTL = 5 * time.Second
@@ -265,6 +288,11 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 
 	// Performance instrumentation middleware
 	r.Use(s.perfMiddleware)
+
+	// Prometheus request metrics, when telemetry is on.
+	if s.metrics != nil {
+		r.Use(s.metricsMiddleware)
+	}
 
 	// /api/* responses must not be cached by upstream CDNs (#1551).
 	// Cloudflare/nginx/Varnish default zone policies cache
@@ -400,15 +428,7 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 		ms := float64(time.Since(start).Microseconds()) / 1000.0
 
 		// Normalize key outside lock (no shared state needed)
-		key := r.URL.Path
-		if route := mux.CurrentRoute(r); route != nil {
-			if tmpl, err := route.GetPathTemplate(); err == nil {
-				key = muxBraceParam.ReplaceAllString(tmpl, ":$1")
-			}
-		}
-		if key == r.URL.Path {
-			key = perfHexFallback.ReplaceAllString(key, ":id")
-		}
+		key := normalizedRoute(r)
 
 		s.perfStats.mu.Lock()
 		s.perfStats.Requests++
@@ -782,7 +802,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		counts, err := s.db.GetRoleCounts(ctx, now)
+		counts, err := s.db.GetRoleCounts(ctx, now, s.cfg.ActiveWindow())
 		if err != nil {
 			return nil, err
 		}
@@ -1038,7 +1058,7 @@ func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get the neighbor graph for affinity scoring (may be nil).
-	var graph *NeighborGraph
+	var graph *neighbors.Graph
 	if len(contextPubkeys) > 0 {
 		graph = s.getNeighborGraph()
 	}
@@ -1098,16 +1118,12 @@ func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
 					candPK := strings.ToLower(candidates[i].Pubkey)
 					bestScore := 0.0
 					for _, ctxPK := range contextPubkeys {
-						edges := graph.Neighbors(strings.ToLower(ctxPK))
-						for _, e := range edges {
+						ctxKey := strings.ToLower(ctxPK)
+						for _, e := range graph.Neighbors(ctxKey) {
 							if e.Ambiguous {
 								continue
 							}
-							otherPK := e.NodeA
-							if strings.EqualFold(otherPK, ctxPK) {
-								otherPK = e.NodeB
-							}
-							if strings.EqualFold(otherPK, candPK) {
+							if e.Other(ctxKey) == candPK {
 								sc := e.Score(now)
 								if sc > bestScore {
 									bestScore = sc
@@ -1931,7 +1947,7 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 	}
 	s.scopeStatsMu.Unlock()
 
-	name, since, bucket := scopeStatsWindow(window, time.Now())
+	name, since, bucket := scopeStatsWindow(scopes.Window(window), time.Now())
 	st, err := s.db.GetScopeStats(r.Context(), since, bucket)
 	if err != nil {
 		writeError(w, 500, err.Error())
@@ -1957,10 +1973,10 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 // configured.
 //
 // Since #1283/#1289 the server's pool is read-only, so the actual DELETE is
-// performed by the ingestor. The server writes a request marker file (see
-// internal/prunequeue); the ingestor's maintenance loop consumes it and writes a
-// result marker. The confirm response is 202 Accepted with a request id;
-// clients poll GET /api/admin/prune-geo-filter/status?id=<id> for completion.
+// performed by the analytics service. The server sends the confirmed pubkeys to
+// its internal API (see internal/analyticsapi) and answers 503 when analytics is
+// down, with nothing queued. The confirm response is 202 Accepted with a request
+// id; clients poll GET /api/admin/prune-geo-filter/status?id=<id> for completion.
 //
 // Confirm requires the pubkeys from the preview in the request body to prevent
 // TOCTOU races: only nodes that were shown in preview AND are still outside the
@@ -2020,20 +2036,21 @@ func (s *Server) handlePruneGeoFilter(w http.ResponseWriter, r *http.Request) {
 		pubkeys = append(pubkeys, n.Pubkey)
 	}
 
-	id := prunequeue.NewID()
-	req := prunequeue.Request{
-		ID:          id,
-		RequestedAt: time.Now().UTC(),
-		Reason:      "geo-prune",
-		Pubkeys:     pubkeys,
-	}
-	if err := prunequeue.WriteRequest(s.cfg.PruneQueuePath, req); err != nil {
-		log.Printf("[geo-prune] failed to enqueue request %s: %v", id, err)
-		writeError(w, http.StatusInternalServerError, "failed to enqueue prune request")
+	if s.prune == nil {
+		writeError(w, http.StatusServiceUnavailable, "pruning is not configured: set internalApi.url and a token")
 		return
 	}
-	log.Printf("[geo-prune] enqueued request %s for %d node(s) (queue dir=%s)",
-		id, len(pubkeys), prunequeue.QueueDir(s.cfg.PruneQueuePath))
+	id, err := s.prune.Submit(r.Context(), pubkeys)
+	if err != nil {
+		log.Printf("[geo-prune] analytics refused the request: %v", err)
+		if errors.Is(err, analyticsapi.ErrUnavailable) {
+			writeError(w, http.StatusServiceUnavailable, "the analytics service is not available, nothing was queued")
+			return
+		}
+		writeError(w, http.StatusBadGateway, "the analytics service rejected the prune request")
+		return
+	}
+	log.Printf("[geo-prune] analytics accepted request %s for %d node(s)", id, len(pubkeys))
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
@@ -2048,10 +2065,11 @@ func (s *Server) handlePruneGeoFilter(w http.ResponseWriter, r *http.Request) {
 }
 
 // handlePruneGeoFilterStatus reports the state of a previously-enqueued
-// geo-prune request. While the request marker is still present the response is
-// {"status":"pending"}. Once the ingestor writes a result, the response is
-// {"status":"done","deleted":N,"completedAt":...} (or "error" if the ingestor
-// failed). Returns 404 when neither marker nor result is found.
+// geo-prune request. While analytics is still deleting, the response is
+// {"status":"pending"}. Once it finishes, the response is
+// {"status":"done","deleted":N,"completedAt":...} (or "error" if the delete
+// failed). Returns 404 when analytics has no record of the id, for instance
+// after it restarted.
 func (s *Server) handlePruneGeoFilterStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if id == "" {
@@ -2059,45 +2077,40 @@ func (s *Server) handlePruneGeoFilterStatus(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	res, err := prunequeue.ReadResult(s.cfg.PruneQueuePath, id)
-	if err != nil {
-		if strings.Contains(err.Error(), "invalid prune request id") {
-			writeError(w, http.StatusBadRequest, "invalid id")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "status read failed")
+	if !analyticsapi.ValidID(id) {
+		writeError(w, http.StatusBadRequest, "invalid id")
 		return
 	}
-	if res != nil {
-		status := "done"
-		if res.Error != "" {
-			status = "error"
-		}
-		writeJSON(w, api.PruneGeoFilterStatus{
-			RequestId:   res.ID,
-			Status:      status,
-			Deleted:     &res.Deleted,
-			RequestedAt: &res.RequestedAt,
-			CompletedAt: &res.CompletedAt,
-			Error:       &res.Error,
-		})
+	if s.prune == nil {
+		writeError(w, http.StatusServiceUnavailable, "pruning is not configured: set internalApi.url and a token")
 		return
 	}
 
-	pending, err := prunequeue.RequestExists(s.cfg.PruneQueuePath, id)
-	if err != nil {
-		if strings.Contains(err.Error(), "invalid prune request id") {
-			writeError(w, http.StatusBadRequest, "invalid id")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "status read failed")
+	st, err := s.prune.Status(r.Context(), id)
+	switch {
+	case errors.Is(err, analyticsapi.ErrUnknownID):
+		writeError(w, http.StatusNotFound, "unknown request id")
+		return
+	case errors.Is(err, analyticsapi.ErrUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "the analytics service is not available")
+		return
+	case err != nil:
+		log.Printf("[geo-prune] status for %s: %v", id, err)
+		writeError(w, http.StatusBadGateway, "status read failed")
 		return
 	}
-	if pending {
-		writeJSON(w, api.PruneGeoFilterStatus{RequestId: id, Status: "pending"})
+	if st.State == analyticsapi.Pending {
+		writeJSON(w, api.PruneGeoFilterStatus{RequestId: id, Status: string(analyticsapi.Pending)})
 		return
 	}
-	writeError(w, http.StatusNotFound, "unknown request id")
+	writeJSON(w, api.PruneGeoFilterStatus{
+		RequestId:   st.ID,
+		Status:      string(st.State),
+		Deleted:     &st.Deleted,
+		RequestedAt: &st.RequestedAt,
+		CompletedAt: st.CompletedAt,
+		Error:       &st.Error,
+	})
 }
 
 // handlePutConfigGeoFilter writes the geo_filter config to disk and updates the

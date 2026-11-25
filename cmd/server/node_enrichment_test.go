@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"slices"
 	"testing"
 	"time"
@@ -99,11 +100,11 @@ func TestEnrichNodeWithMultiByte(t *testing.T) {
 func TestEnrichNodeWithDeclaredScope(t *testing.T) {
 	t.Run("not declared sets state only", func(t *testing.T) {
 		node := api.Node{PublicKey: "abc123"}
-		scopes := []string{"oki"}
-		answer := declaredAnswer{}
-		enrichNodeWithDeclaredScope(&node, answer, false, scopes)
+		transported := []string{"oki"}
+		answer := scopes.Declaration{}
+		enrichNodeWithDeclaredScope(&node, answer, false, transported)
 
-		want := api.ScopeConfigState(nodeScopeConfigState(answer.RegionsCSV, false, scopes))
+		want := api.ScopeConfigState(scopes.StateObserved)
 		if node.ScopeConfigState == nil || *node.ScopeConfigState != want {
 			t.Errorf("scope_config_state = %v, want %q", node.ScopeConfigState, want)
 		}
@@ -117,18 +118,18 @@ func TestEnrichNodeWithDeclaredScope(t *testing.T) {
 
 	t.Run("declared sets regions", func(t *testing.T) {
 		node := api.Node{PublicKey: "abc123"}
-		scopes := []string{"oki"}
-		answer := declaredAnswer{RegionsCSV: "oki,cin"}
-		enrichNodeWithDeclaredScope(&node, answer, true, scopes)
+		transported := []string{"oki"}
+		answer := scopes.Declaration{Regions: []string{"oki", "cin"}}
+		enrichNodeWithDeclaredScope(&node, answer, true, transported)
 
-		want := api.ScopeConfigState(nodeScopeConfigState(answer.RegionsCSV, true, scopes))
+		want := api.ScopeConfigState(scopes.StateNoUnscoped)
 		if node.ScopeConfigState == nil || *node.ScopeConfigState != want {
 			t.Errorf("scope_config_state = %v, want %q", node.ScopeConfigState, want)
 		}
 		if node.DeclaredRegions == nil {
 			t.Fatal("declared_regions is nil, want the declared list")
 		}
-		named, _ := splitDeclaredRegions(answer.RegionsCSV)
+		named := answer.Named()
 		if !slices.Equal(*node.DeclaredRegions, named) {
 			t.Errorf("declared_regions = %v, want %v", *node.DeclaredRegions, named)
 		}
@@ -139,7 +140,7 @@ func TestEnrichNodeWithDeclaredScope(t *testing.T) {
 
 	t.Run("truncated flag is set only when true", func(t *testing.T) {
 		node := api.Node{PublicKey: "abc123"}
-		enrichNodeWithDeclaredScope(&node, declaredAnswer{RegionsCSV: "oki", Truncated: true}, true, nil)
+		enrichNodeWithDeclaredScope(&node, scopes.Declaration{Regions: []string{"oki"}, Truncated: true}, true, nil)
 		if node.DeclaredRegionsTruncated == nil || !*node.DeclaredRegionsTruncated {
 			t.Errorf("declared_regions_truncated = %v, want true", node.DeclaredRegionsTruncated)
 		}
@@ -164,7 +165,7 @@ func TestEnrichNodeWithDeclaredScope(t *testing.T) {
 		}
 
 		declared := api.Node{PublicKey: "abc123"}
-		enrichNodeWithDeclaredScope(&declared, declaredAnswer{RegionsCSV: "oki", Truncated: true}, true, nil)
+		enrichNodeWithDeclaredScope(&declared, scopes.Declaration{Regions: []string{"oki"}, Truncated: true}, true, nil)
 		got := decode(declared)
 		if len(got.State) == 0 {
 			t.Error("scope_config_state missing on a declared node")
@@ -177,7 +178,7 @@ func TestEnrichNodeWithDeclaredScope(t *testing.T) {
 		}
 
 		undeclared := api.Node{PublicKey: "abc123"}
-		enrichNodeWithDeclaredScope(&undeclared, declaredAnswer{}, false, nil)
+		enrichNodeWithDeclaredScope(&undeclared, scopes.Declaration{}, false, nil)
 		got = decode(undeclared)
 		if len(got.State) == 0 {
 			t.Error("scope_config_state missing on an undeclared node")

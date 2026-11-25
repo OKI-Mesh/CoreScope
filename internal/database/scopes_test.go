@@ -1,14 +1,15 @@
 package database_test
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -34,7 +35,7 @@ func declare(t *testing.T, db *database.DB, target, rx, csv string, truncated bo
 	t.Helper()
 	inserted, err := db.InsertClientDeclaredRegions(t.Context(), &types.ClientDeclaredRegions{
 		Target: target, RxPubkey: rx, ObservedAt: at, IngestedAt: at,
-		RegionsCSV: csv, Truncated: truncated,
+		Regions: splitRegions(csv), Truncated: truncated,
 	})
 	if err != nil {
 		t.Fatalf("seed declared regions for %s: %v", target, err)
@@ -44,48 +45,200 @@ func declare(t *testing.T, db *database.DB, target, rx, csv string, truncated bo
 	}
 }
 
-func describeDeclared(rs []database.DeclaredRegions) []string {
+func splitRegions(csv string) []string {
+	if csv == "" {
+		return []string{}
+	}
+	return strings.Split(csv, ",")
+}
+
+func report(t *testing.T, db *database.DB, target, csv string, at time.Time) {
+	t.Helper()
+	if err := db.UpsertNeighborsReportRegions(t.Context(), target, "0b5e", splitRegions(csv), at, at); err != nil {
+		t.Fatalf("seed neighbors report for %s: %v", target, err)
+	}
+}
+
+func describeDeclared(rs []scopes.Declaration) []string {
 	out := make([]string, len(rs))
 	for i, r := range rs {
-		out[i] = fmt.Sprintf("%s|%s|%v|%s", r.Target, r.RegionsCSV, r.Truncated, r.ObservedAt.Format(time.RFC3339))
+		out[i] = fmt.Sprintf("%s|%s|%v|%s", r.Target, strings.Join(r.Regions, ","), r.Truncated, r.ObservedAt.Format(time.RFC3339))
 	}
 	return out
 }
 
-func TestScopeMatchTotals_RoundTrip_DB(t *testing.T) {
+func TestScopeMatchIsStoredWithTheTransmission_DB(t *testing.T) {
 	db := newDB(t)
 	ctx := t.Context()
+	oh, empty := "#oh", ""
+	for i, c := range []struct {
+		hash  string
+		name  *string
+		match scopes.Reason
+		want  string
+	}{
+		{"s1", &oh, "", "#oh|unique"},
+		{"s2", &oh, scopes.ReasonExplicitOverDerived, "#oh|explicit-over-derived"},
+		{"s3", &empty, "", "|none"},
+		{"s4", &empty, scopes.ReasonAmbiguous, "|ambiguous"},
+		{"s5", nil, "", "|"},
+	} {
+		in := database.TransmissionInput{
+			RawHex: "AABB", Hash: c.hash, RouteType: types.RouteTransportFlood, PayloadType: types.PayloadADVERT,
+			DecodedJSON: `{}`, ScopeName: c.name, ScopeMatch: c.match, Code1: "AAAA", Code2: "BBBB",
+		}
+		if c.name == nil {
+			in.RouteType = types.RouteFlood
+			in.Code1, in.Code2 = "", ""
+		}
+		if _, _, err := db.CreateOrUpdateTransmission(ctx, in, scopeBase.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatalf("%s: %v", c.hash, err)
+		}
+		var got string
+		if err := db.Pool().QueryRow(ctx, `SELECT COALESCE(scope_name, '') || '|' || COALESCE(scope_match, '') FROM transmissions WHERE hash = $1`, c.hash).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("%s: want %q stored, got %q", c.hash, c.want, got)
+		}
+	}
+}
 
-	empty, err := db.GetScopeMatchTotals(ctx)
+func TestScopeIsRecordedWhenATransmissionNamesIt_DB(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	oh := "#oh"
+	for i, at := range []time.Time{scopeBase.Add(time.Hour), scopeBase, scopeBase.Add(2 * time.Hour)} {
+		scopeTx(t, db, fmt.Sprintf("h%d", i), types.RouteTransportFlood, &oh, at, nil)
+	}
+	var first, last time.Time
+	if err := db.Pool().QueryRow(ctx, `SELECT first_seen, last_seen FROM scopes WHERE scope_name = '#oh'`).Scan(&first, &last); err != nil {
+		t.Fatal(err)
+	}
+	if !first.Equal(scopeBase) || !last.Equal(scopeBase.Add(2*time.Hour)) {
+		t.Errorf("want the scope seen from %v to %v, got %v to %v", scopeBase, scopeBase.Add(2*time.Hour), first, last)
+	}
+}
+
+func TestTransmissionRejectsAMatchThatContradictsItsName_DB(t *testing.T) {
+	db := newDB(t)
+	oh, empty := "#oh", ""
+	for _, c := range []struct {
+		name  *string
+		match scopes.Reason
+	}{
+		{&oh, scopes.ReasonNone},
+		{&empty, scopes.ReasonUnique},
+		{&oh, "bogus"},
+	} {
+		in := database.TransmissionInput{
+			RawHex: "AABB", Hash: "bad", RouteType: types.RouteTransportFlood, PayloadType: types.PayloadADVERT,
+			DecodedJSON: `{}`, ScopeName: c.name, ScopeMatch: c.match, Code1: "AAAA", Code2: "BBBB",
+		}
+		if _, _, err := db.CreateOrUpdateTransmission(t.Context(), in, scopeBase); err == nil {
+			t.Errorf("name %q with match %q: want the database to refuse it", *c.name, c.match)
+		}
+	}
+}
+
+func TestUpsertNeighborsReportRegions_KeepsOneRowPerObserverAndIgnoresOlderReports_DB(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	seedNodes(t, db, nodeAt("aaaa", "A", "repeater", nodesNow))
+	t1, t2 := nodesNow.Add(time.Minute), nodesNow.Add(2*time.Minute)
+
+	report(t, db, "AAAA", "#cvg", t1)
+	report(t, db, "aaaa", "#cvg,#dayton", t2)
+	report(t, db, "aaaa", "#stale", t1)
+
+	var n int
+	var regions string
+	var at time.Time
+	if err := db.Pool().QueryRow(ctx, `SELECT count(*), max(array_to_string(regions, ',')), max(observed_at) FROM node_declared_regions WHERE target = 'aaaa'`).Scan(&n, &regions, &at); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || regions != "#cvg,#dayton" || !at.Equal(t2) {
+		t.Errorf("want one row holding the newest report, got %d rows, %q at %v", n, regions, at)
+	}
+}
+
+func TestUpsertNeighborsReportRegions_StoresNothingForAnUnknownNode_DB(t *testing.T) {
+	db := newDB(t)
+	report(t, db, "ffff", "#cvg", nodesNow)
+	var n int
+	if err := db.Pool().QueryRow(t.Context(), `SELECT count(*) FROM node_declared_regions`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("want no rows for a node that was never seen, got %d", n)
+	}
+}
+
+func TestUpsertNeighborsReportRegions_AnEmptyReportIsAnAnswer_DB(t *testing.T) {
+	db := newDB(t)
+	seedNodes(t, db, nodeAt("aaaa", "A", "repeater", nodesNow))
+	report(t, db, "aaaa", "", nodesNow.Add(time.Minute))
+	got, err := db.AllCurrentDeclaredRegions(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if empty != nil {
-		t.Fatalf("want nil before anything is saved, got %+v", empty)
+	if len(got) != 1 || got[0].Regions == nil || len(got[0].Regions) != 0 {
+		t.Errorf("want one answer with an empty, non-nil region list, got %#v", got)
 	}
+}
 
-	first := database.ScopeMatchTotals{Since: scopeBase, Unique: 5, ExplicitOverDerived: 2, Ambiguous: 1, None: 7}
-	if err := db.SaveScopeMatchTotals(ctx, first, scopeBase.Add(time.Minute)); err != nil {
+func TestDeletingANodeRemovesItsDeclaredRegions_DB(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	seedNodes(t, db,
+		nodeAt("aaaa", "A", "repeater", nodesNow),
+		nodeAt("bbbb", "B", "repeater", nodesNow),
+	)
+	report(t, db, "aaaa", "#cvg", nodesNow.Add(time.Minute))
+	report(t, db, "bbbb", "#lex", nodesNow.Add(time.Minute))
+	if _, err := db.DeleteNodesByPubkeys(ctx, []string{"aaaa"}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := db.GetScopeMatchTotals(ctx)
+	got, err := db.AllCurrentDeclaredRegions(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got == nil || *got != first || got.Since.Location() != time.UTC {
-		t.Errorf("want %+v with Since in UTC, got %+v", first, got)
+	if want := []string{"bbbb|#lex|false|" + nodesNow.Add(time.Minute).UTC().Format(time.RFC3339)}; !slices.Equal(describeDeclared(got), want) {
+		t.Errorf("want only bbbb left:\n  want %v\n  got  %v", want, describeDeclared(got))
 	}
+}
 
-	second := database.ScopeMatchTotals{Since: scopeBase.Add(-time.Hour), Unique: 9, ExplicitOverDerived: 3, Ambiguous: 4, None: 8}
-	if err := db.SaveScopeMatchTotals(ctx, second, scopeBase.Add(2*time.Minute)); err != nil {
+func TestPruneDeclaredRegionsKeepsNeighborsReports_DB(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	seedNodes(t, db, nodeAt("aaaa", "A", "repeater", nodesNow))
+	old := nodesNow.Add(-1000 * time.Hour)
+	report(t, db, "aaaa", "#cvg", old)
+	declare(t, db, "aaaa", "rx1", "dayton", false, old.Add(-time.Hour))
+
+	if _, err := db.PruneDeclaredRegions(ctx, nodesNow); err != nil {
 		t.Fatal(err)
 	}
-	got, err = db.GetScopeMatchTotals(ctx)
+	got, err := db.AllCurrentDeclaredRegions(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got == nil || *got != second {
-		t.Errorf("a second save replaces the single row; want %+v, got %+v", second, got)
+	if want := []string{"aaaa|#cvg|false|" + old.UTC().Format(time.RFC3339)}; !slices.Equal(describeDeclared(got), want) {
+		t.Errorf("want the neighbors report kept and the client answer pruned:\n  want %v\n  got  %v", want, describeDeclared(got))
+	}
+}
+
+func TestNodeWithTelemetryCarriesTheLatestNeighborsReport_DB(t *testing.T) {
+	db := newDB(t)
+	seedNodes(t, db, nodeAt("aaaa", "A", "repeater", nodesNow))
+	t1, t2 := nodesNow.Add(time.Minute), nodesNow.Add(2*time.Minute)
+	report(t, db, "aaaa", "#cvg", t1)
+	if err := db.UpsertNeighborsReportRegions(t.Context(), "aaaa", "0c0c", []string{"#lex", "*"}, t2, t2); err != nil {
+		t.Fatal(err)
+	}
+	got := mustGetNode(t, db, "aaaa")
+	if got.ConfiguredScope == nil || *got.ConfiguredScope != "#lex,*" || got.ConfiguredScopeAt == nil || !got.ConfiguredScopeAt.Equal(t2) {
+		t.Errorf("want the newest report, #lex,* at %v, got %v at %v", t2, got.ConfiguredScope, got.ConfiguredScopeAt)
 	}
 }
 
@@ -222,12 +375,12 @@ func TestListScopeAuditHops_DistinctForwarderHopsInWindow_DB(t *testing.T) {
 	dbtest.Observation(t, db, direct, obsA, b.Add(3*time.Minute), 7.5, -90, "bbbb")
 	dbtest.Observation(t, db, before, obsA, b.Add(-time.Hour), 7.5, -90, "bbbb")
 
-	describe := func(hops []database.ScopeAuditHop) []string {
+	describe := func(hops []scopes.Hop) []string {
 		out := make([]string, len(hops))
 		for i, h := range hops {
 			scope := "unscoped"
-			if h.ScopeName != nil {
-				scope = "scope=" + *h.ScopeName
+			if h.Match != "" {
+				scope = "scope=" + h.ScopeName
 			}
 			out[i] = fmt.Sprintf("%d %s %s", h.TxID, h.Hop, scope)
 		}
@@ -235,7 +388,7 @@ func TestListScopeAuditHops_DistinctForwarderHopsInWindow_DB(t *testing.T) {
 	}
 	query := database.ScopeAuditQuery{
 		Since: b, Prefixes: []string{"BBBB", "aa"}, MinHopLen: 2,
-		RouteTypes: []int{int(types.RouteTransportFlood), int(types.RouteFlood)},
+		RouteTypes: []types.RouteType{types.RouteTransportFlood, types.RouteFlood},
 	}
 
 	got, err := db.ListScopeAuditHops(ctx, query)
@@ -272,7 +425,7 @@ func TestListScopeAuditHops_EmptyPrefixesReturnNothing_DB(t *testing.T) {
 	db := newDB(t)
 	for _, prefixes := range [][]string{nil, {}, {"", "  "}} {
 		got, err := db.ListScopeAuditHops(t.Context(), database.ScopeAuditQuery{
-			Since: scopeBase, Prefixes: prefixes, MinHopLen: 2, RouteTypes: []int{int(types.RouteFlood)},
+			Since: scopeBase, Prefixes: prefixes, MinHopLen: 2, RouteTypes: []types.RouteType{types.RouteFlood},
 		})
 		if err != nil {
 			t.Fatalf("prefixes %q: %v", prefixes, err)
@@ -280,39 +433,6 @@ func TestListScopeAuditHops_EmptyPrefixesReturnNothing_DB(t *testing.T) {
 		if got == nil || len(got) != 0 {
 			t.Errorf("prefixes %q: want an empty non-nil slice, got %#v", prefixes, got)
 		}
-	}
-}
-
-func TestListConfiguredScopes_OnlyNodesWithAScopeAndTheirTarget_DB(t *testing.T) {
-	db := newDB(t)
-	ctx := t.Context()
-	seedNodes(t, db,
-		nodeAt("aaaa", "A", "repeater", nodesNow),
-		nodeAt("bbbb", "B", "repeater", nodesNow),
-		nodeAt("cccc", "C", "repeater", nodesNow),
-	)
-	reportedA := nodesNow.Add(time.Minute)
-	reportedB := nodesNow.Add(2 * time.Minute)
-	if err := db.UpdateNodeConfiguredScope(ctx, "aaaa", "#cvg,#dayton", &reportedA); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.UpdateNodeConfiguredScope(ctx, "bbbb", "#lex", &reportedB); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := db.ListConfiguredScopes(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.SortFunc(got, func(a, b database.DeclaredRegions) int { return cmp.Compare(a.Target, b.Target) })
-	if len(got) != 2 {
-		t.Fatalf("want the two nodes that have a configured scope (not cccc), got %+v", got)
-	}
-	if got[0].Target != "aaaa" || got[0].RegionsCSV != "#cvg,#dayton" || !got[0].ObservedAt.Equal(reportedA) || got[0].ObservedAt.Location() != time.UTC || got[0].Truncated {
-		t.Errorf("aaaa: want its scope, report time in UTC and Truncated false, got %+v", got[0])
-	}
-	if got[1].Target != "bbbb" || got[1].RegionsCSV != "#lex" || !got[1].ObservedAt.Equal(reportedB) {
-		t.Errorf("bbbb: got %+v", got[1])
 	}
 }
 
@@ -326,12 +446,12 @@ func TestAllCurrentDeclaredRegions_NewestAnswerWinsPerTarget_DB(t *testing.T) {
 	t1 := nodesNow.Add(time.Minute)
 	t3 := nodesNow.Add(3 * time.Minute)
 
-	if err := db.UpdateNodeConfiguredScope(ctx, "aaaa", "#cvg", &t1); err != nil {
+	if err := db.UpsertNeighborsReportRegions(ctx, "aaaa", "0b5e", splitRegions("#cvg"), t1, t1); err != nil {
 		t.Fatal(err)
 	}
 	declare(t, db, "aaaa", "rx1", "cvg,dayton", true, t3)
 
-	if err := db.UpdateNodeConfiguredScope(ctx, "bbbb", "#lex", &t3); err != nil {
+	if err := db.UpsertNeighborsReportRegions(ctx, "bbbb", "0b5e", splitRegions("#lex"), t3, t3); err != nil {
 		t.Fatal(err)
 	}
 	declare(t, db, "bbbb", "rx1", "old", false, t1)
@@ -355,7 +475,7 @@ func TestAllCurrentDeclaredRegions_TieKeepsConfiguredScope_DB(t *testing.T) {
 	seedNodes(t, db, nodeAt("aaaa", "A", "repeater", nodesNow))
 	at := nodesNow.Add(time.Minute)
 
-	if err := db.UpdateNodeConfiguredScope(ctx, "aaaa", "#cvg", &at); err != nil {
+	if err := db.UpsertNeighborsReportRegions(ctx, "aaaa", "0b5e", splitRegions("#cvg"), at, at); err != nil {
 		t.Fatal(err)
 	}
 	declare(t, db, "aaaa", "rx1", "other", true, at)
@@ -377,7 +497,7 @@ func TestAllCurrentDeclaredRegions_TargetsMergeCaseInsensitively_DB(t *testing.T
 	older := nodesNow.Add(time.Minute)
 	newer := nodesNow.Add(2 * time.Minute)
 
-	if err := db.UpdateNodeConfiguredScope(ctx, "aaaa", "#cvg", &older); err != nil {
+	if err := db.UpsertNeighborsReportRegions(ctx, "aaaa", "0b5e", splitRegions("#cvg"), older, older); err != nil {
 		t.Fatal(err)
 	}
 	declare(t, db, "AAAA", "rx1", "dayton", false, newer)
@@ -409,7 +529,7 @@ func TestAllCurrentDeclaredRegions_UnionSortedByTargetAndNeverNil_DB(t *testing.
 		nodeAt("aaaa", "A", "repeater", nodesNow),
 	)
 	at := nodesNow.Add(time.Minute)
-	if err := db.UpdateNodeConfiguredScope(ctx, "cccc", "#cvg", &at); err != nil {
+	if err := db.UpsertNeighborsReportRegions(ctx, "cccc", "0b5e", splitRegions("#cvg"), at, at); err != nil {
 		t.Fatal(err)
 	}
 	declare(t, db, "bbbb", "rx1", "lex", false, at)
@@ -441,5 +561,39 @@ func TestAllCurrentDeclaredRegions_RegionNamesStayVerbatim_DB(t *testing.T) {
 	want := []string{"aaaa|CVG,#cvg,cvg|false|" + at.UTC().Format(time.RFC3339)}
 	if !slices.Equal(describeDeclared(got), want) {
 		t.Errorf("the database layer returns the region list exactly as declared, with no folding of case or the leading #:\n  want %v\n  got  %v", want, describeDeclared(got))
+	}
+}
+
+func TestRollupCountsTheMatchOutcomesOfEachDay_DB(t *testing.T) {
+	db := newDB(t)
+	ctx := t.Context()
+	oh, empty := "#oh", ""
+	day := time.Date(2026, 3, 9, 0, 0, 0, 0, time.UTC)
+	for i, c := range []struct {
+		name  *string
+		match scopes.Reason
+	}{
+		{&oh, scopes.ReasonUnique}, {&oh, scopes.ReasonUnique}, {&oh, scopes.ReasonExplicitOverDerived},
+		{&empty, scopes.ReasonAmbiguous}, {&empty, scopes.ReasonNone}, {&empty, scopes.ReasonNone}, {&empty, scopes.ReasonNone},
+	} {
+		in := database.TransmissionInput{
+			RawHex: "AABB", Hash: fmt.Sprintf("m%d", i), RouteType: types.RouteTransportFlood, PayloadType: types.PayloadADVERT,
+			DecodedJSON: `{}`, ScopeName: c.name, ScopeMatch: c.match, Code1: "AAAA", Code2: "BBBB",
+		}
+		if _, _, err := db.CreateOrUpdateTransmission(ctx, in, day.Add(time.Duration(i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if _, err := db.RunHourlyRollup(ctx, rollupNow, rollupOptions); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got string
+	if err := db.Pool().QueryRow(ctx, `SELECT format('%s|%s|%s|%s|%s', day, unique_matches, explicit_over_derived, ambiguous, none_matches) FROM scope_match_daily`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if want := "2026-03-09|2|1|1|3"; got != want {
+		t.Errorf("want %s, got %s", want, got)
 	}
 }

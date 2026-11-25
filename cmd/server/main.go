@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
 	"log"
 	"net/http"
 	_ "net/http/pprof"
@@ -194,7 +195,7 @@ func main() {
 	}
 	defer dbClose()
 
-	stats, err := db.GetStats(ctx, time.Now())
+	stats, err := db.GetStats(ctx, time.Now(), cfg.ActiveWindow())
 	if err != nil {
 		log.Printf("[db] warning: could not read stats: %v", err)
 	} else {
@@ -211,19 +212,16 @@ func main() {
 
 	// Load the persisted neighbor graph BEFORE the packet load so the
 	// chunked loader can resolve relay-hop pubkeys from path_json. Since
-	// #1287 the ingestor persists relay data only as aggregate
-	// neighbor_edges — observations.resolved_path is never written — so
-	// without an available graph at load time a relay node's analytics
-	// history would rebuild only from post-restart live traffic (the
-	// "timeline empty after every restart" bug). neighbor_edges is small,
-	// so this adds negligible latency before the HTTP listener binds.
-	// neighbor_edges always exists once the schema is migrated, so there is no
-	// "no snapshot" branch: a fresh database just loads an empty graph until the
-	// ingestor's first edge-build cycle (GUESS: loadNeighborEdgesFromDB(ctx, db)
-	// is the converted loader and returns (*NeighborGraph, error)).
-	graph, err := loadNeighborEdgesFromDB(ctx, db)
+	// #1287 the ingestor persists relay data only as aggregate neighbor
+	// links — observations.resolved_path is never written — so without an
+	// available graph at load time a relay node's analytics history would
+	// rebuild only from post-restart live traffic (the "timeline empty after
+	// every restart" bug). The stored links of the window are small, so this
+	// adds negligible latency before the HTTP listener binds. A fresh database
+	// just loads an empty graph until the first rollup has stored links.
+	graph, err := store.loadNeighborGraph(ctx)
 	if err != nil {
-		log.Fatalf("[neighbor] load persisted neighbor graph: %v", err)
+		log.Fatalf("[neighbor] load neighbor graph: %v", err)
 	}
 	store.graph.Store(graph)
 	log.Printf("[neighbor] loaded persisted neighbor graph")
@@ -339,8 +337,21 @@ func main() {
 
 	// HTTP server
 	srv := NewServer(db, cfg, hub)
+	store.analytics = srv.prune
 	srv.configDir = configDir
 	srv.store = store
+
+	// Prometheus metrics on their own port, off unless telemetry.listen or
+	// TELEMETRY_LISTEN is set. Never on the public port cloudflared reaches.
+	registry := telemetry.NewRegistry()
+	metricsServer, err := telemetry.Start(cfg.Telemetry, registry)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	if metricsServer != nil {
+		srv.metrics = newServerMetrics(registry, srv)
+		defer metricsServer.Stop(5 * time.Second)
+	}
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
 
@@ -451,13 +462,13 @@ func main() {
 	log.Printf("[usefulness-axes-recompute] background recompute enabled (interval=%s)",
 		cfg.AnalyticsDefaultRecomputeInterval())
 
-	// Steady-state neighbor-graph snapshot recomputer (issue #1287).
-	// Per Option 4: the ingestor owns neighbor_edges; the server
-	// READS the snapshot every 60s and atomic-swaps it into s.graph.
-	// This is the ONLY path that updates s.graph at steady state.
+	// Steady-state neighbor-graph reloader (issue #1287). The rollup stores the
+	// neighbor links; the server READS the links of the window every 60s,
+	// builds the graph and atomic-swaps it into s.graph. This is the ONLY path
+	// that updates s.graph at steady state.
 	stopNeighborRecomp := store.StartNeighborGraphRecomputer(ctx, NeighborGraphRecomputerDefaultInterval)
 	defer stopNeighborRecomp()
-	log.Printf("[neighbor-recompute] snapshot reload enabled (interval=%s)",
+	log.Printf("[neighbor-recompute] graph reload enabled (interval=%s)",
 		NeighborGraphRecomputerDefaultInterval)
 
 	// Packet / metrics / observer retention moved to the ingestor in

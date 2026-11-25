@@ -10,6 +10,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -70,7 +71,9 @@ func BuildPacketData(msg *MQTTPacketMessage, decoded *decoder.DecodedPacket, obs
 		pd.Code2 = decoded.TransportCodes.Code2
 		if decoded.TransportCodes.Code1 != "0000" {
 			pd.IsTransportScoped = true
-			pd.ScopeName = regionSet.matchScopeName(decoded.Header.PayloadType, decoded.PayloadRaw, decoded.TransportCodes.Code1)
+			decision := regionSet.decide(decoded.Header.PayloadType, decoded.PayloadRaw, decoded.TransportCodes.Code1)
+			pd.ScopeName = decision.Name
+			pd.ScopeMatch = decision.Reason
 		}
 	}
 
@@ -126,12 +129,13 @@ type PacketData struct {
 	PayloadVersion    int
 	PathJSON          string
 	DecodedJSON       string
-	ChannelHash       string // grouping key for channel queries (#762)
-	ScopeName         string // matched region name, or "" for unknown-scoped
-	IsTransportScoped bool   // true when route_type IN (0,3) AND Code1 ≠ "0000"
-	Code1             string // transport code 1 (scope), "" when the route carries none
-	Code2             string // transport code 2 (return-region hint), "" when absent
-	FromPubkey        string // pubkey of the originating node, for exact-match attribution (#1143)
+	ChannelHash       string        // grouping key for channel queries (#762)
+	ScopeName         string        // matched region name, or "" when the packet names none
+	ScopeMatch        scopes.Reason // how the transport code was decided; "" when not transport-scoped
+	IsTransportScoped bool          // true when route_type IN (0,3) AND Code1 ≠ "0000"
+	Code1             string        // transport code 1 (scope), "" when the route carries none
+	Code2             string        // transport code 2 (return-region hint), "" when absent
+	FromPubkey        string        // pubkey of the originating node, for exact-match attribution (#1143)
 	Advert            *database.NodeInput
 	ChannelEncrypted  bool
 }

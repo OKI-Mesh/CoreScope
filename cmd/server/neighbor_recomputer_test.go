@@ -9,63 +9,84 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgtest"
 )
 
-// TestNeighborGraphRecomputerLoadsSnapshot enforces #1287 Option 4:
-// the server LOADS its in-memory neighbor graph from the
-// neighbor_edges table the ingestor writes. After a write to neighbor_edges (here
-// done synthetically), the recomputer's atomic-swap must reflect it.
-func TestNeighborGraphRecomputerLoadsSnapshot(t *testing.T) {
+// TestNeighborGraphRecomputerLoadsStoredLinks: the server builds its in-memory
+// neighbor graph from the links the rollup stores. After the rollup stores another
+// link, the reloader's atomic-swap must reflect it.
+func TestNeighborGraphRecomputerLoadsStoredLinks(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
 
-	nodeA := "aaaa000000000001"
-	nodeB := "bbbb000000000002"
-	nodeC := "cccc000000000003"
-	nodeD := "dddd000000000004"
+	nodeA := paddedKey("aaaa0001")
+	nodeB := paddedKey("bbbb0002")
+	nodeC := paddedKey("cccc0003")
+	nodeD := paddedKey("dddd0004")
 
-	now := time.Now().UTC()
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	for _, n := range []database.NodeInput{
-		{PublicKey: nodeA, Name: "A", Role: "repeater", RxTime: now, IngestNow: now},
-		{PublicKey: nodeB, Name: "B", Role: "repeater", RxTime: now, IngestNow: now},
-		{PublicKey: nodeC, Name: "C", Role: "repeater", RxTime: now, IngestNow: now},
-		{PublicKey: nodeD, Name: "D", Role: "repeater", RxTime: now, IngestNow: now},
+		{PublicKey: nodeA, Name: "A", Role: "repeater", RxTime: at, IngestNow: at},
+		{PublicKey: nodeC, Name: "C", Role: "repeater", RxTime: at, IngestNow: at},
 	} {
 		if err := db.CreateOrUpdateNode(ctx, n); err != nil {
 			t.Fatalf("seed %s: %v", n.Name, err)
 		}
 	}
+	observerB := mustCreateTestObserver(t, ctx, db, nodeB, "B", "", at)
+	observerD := mustCreateTestObserver(t, ctx, db, nodeD, "D", "", at)
 
-	ts := now.Truncate(time.Millisecond)
-
-	// Stage one edge.
-	if _, err := db.UpsertNeighborEdges(ctx, []database.NeighborEdgeInput{
-		{NodeA: nodeA, NodeB: nodeB, Hits: 5, LastSeen: ts},
-	}); err != nil {
-		t.Fatalf("seed first edge: %v", err)
+	seedZeroHopAdverts(t, db, nodeA, observerB, 5, at)
+	if _, err := db.RunNeighborRollup(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("rollup: %v", err)
 	}
 
-	// The server refreshes via the recomputer.
 	store := &PacketStore{db: db}
-	store.graph.Store(NewNeighborGraph())
+	store.graph.Store(graphBuiltAt(time.Now()))
 
 	store.refreshNeighborGraphFromSnapshot(ctx)
 	g := store.graph.Load()
 	if g == nil {
 		t.Fatal("graph nil after refresh")
 	}
-	if got := len(g.AllEdges()); got != 1 {
-		t.Fatalf("expected 1 edge after first refresh, got %d", got)
+	edges := g.Edges()
+	if len(edges) != 1 || edges[0].Transmissions != 5 {
+		t.Fatalf("after the first refresh: %+v", edges)
 	}
 
-	// Add another row, refresh, assert the new total.
-	if _, err := db.UpsertNeighborEdges(ctx, []database.NeighborEdgeInput{
-		{NodeA: nodeC, NodeB: nodeD, Hits: 2, LastSeen: ts},
-	}); err != nil {
-		t.Fatalf("seed second edge: %v", err)
+	seedZeroHopAdverts(t, db, nodeC, observerD, 2, at)
+	if _, err := db.RunNeighborRollup(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("rollup: %v", err)
 	}
 	store.refreshNeighborGraphFromSnapshot(ctx)
 	g = store.graph.Load()
-	if got := len(g.AllEdges()); got != 2 {
+	if got := len(g.Edges()); got != 2 {
 		t.Fatalf("expected 2 edges after second refresh, got %d", got)
+	}
+}
+
+// A graph that cannot be reloaded stays as it was.
+func TestNeighborGraphReloadKeepsTheGraphWhenTheStoreCannotBeRead(t *testing.T) {
+	store := &PacketStore{}
+	kept := graphBuiltAt(time.Now())
+	store.graph.Store(kept)
+	store.refreshNeighborGraphFromSnapshot(t.Context())
+	if store.graph.Load() != kept {
+		t.Fatal("the graph was replaced although there is no database to read")
+	}
+}
+
+// The graph covers the configured number of UTC days, today included.
+func TestNeighborGraphWindowEndsTomorrowAndStartsDaysBack(t *testing.T) {
+	store := &PacketStore{config: &Config{NeighborGraph: &NeighborGraphConfig{MaxAgeDays: 3}}}
+	at := time.Date(2026, 3, 10, 15, 30, 0, 0, time.UTC)
+	from, to := store.neighborGraphWindow(at)
+	if want := time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC); !from.Equal(want) {
+		t.Errorf("from = %s, want %s", from, want)
+	}
+	if want := time.Date(2026, 3, 11, 0, 0, 0, 0, time.UTC); !to.Equal(want) {
+		t.Errorf("to = %s, want %s", to, want)
+	}
+	from, _ = (&PacketStore{}).neighborGraphWindow(at)
+	if want := time.Date(2026, 3, 4, 0, 0, 0, 0, time.UTC); !from.Equal(want) {
+		t.Errorf("default from = %s, want %s", from, want)
 	}
 }
 

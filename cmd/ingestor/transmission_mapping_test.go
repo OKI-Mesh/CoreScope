@@ -8,6 +8,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -42,6 +43,7 @@ func TestInsertTransmissionMapsEveryPacketDataField(t *testing.T) {
 		DecodedJSON:       `{"type":"CHAN","channel":"#mapping","text":"A: hi","sender":"A"}`,
 		ChannelHash:       "#mapping",
 		ScopeName:         "#region",
+		ScopeMatch:        scopes.ReasonExplicitOverDerived,
 		IsTransportScoped: true,
 		Code1:             "AABB",
 		Code2:             "CCDD",
@@ -75,15 +77,16 @@ func TestInsertTransmissionMapsEveryPacketDataField(t *testing.T) {
 		route, payload, version int
 		decoded, channel        *string
 		encrypted               bool
-		scope, code1, code2     *string
+		scope, scopeMatch       *string
+		code1, code2            *string
 		fromPubkey              *string
 		firstSeen, lastSeen     time.Time
 	)
 	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, `SELECT id, encode(raw_hex, 'hex'), hash, route_type, payload_type, payload_version,
-		decoded_json, channel_hash, channel_encrypted, scope_name, code1, code2, from_pubkey, first_seen, last_seen
+		decoded_json, channel_hash, channel_encrypted, scope_name, scope_match, code1, code2, from_pubkey, first_seen, last_seen
 		FROM transmissions WHERE hash = $1`, "0123456789abcdef"),
 		&txID, &rawHex, &hash, &route, &payload, &version,
-		&decoded, &channel, &encrypted, &scope, &code1, &code2, &fromPubkey, &firstSeen, &lastSeen)
+		&decoded, &channel, &encrypted, &scope, &scopeMatch, &code1, &code2, &fromPubkey, &firstSeen, &lastSeen)
 
 	if rawHex != "14aabbccdd00deadbeef" {
 		t.Errorf("raw_hex = %q", rawHex)
@@ -99,6 +102,9 @@ func TestInsertTransmissionMapsEveryPacketDataField(t *testing.T) {
 	}
 	if scope == nil || *scope != "#region" {
 		t.Errorf("scope_name = %v, want #region", scope)
+	}
+	if scopeMatch == nil || *scopeMatch != string(scopes.ReasonExplicitOverDerived) {
+		t.Errorf("scope_match = %v, want %s", scopeMatch, scopes.ReasonExplicitOverDerived)
 	}
 	if code1 == nil || *code1 != "AABB" || code2 == nil || *code2 != "CCDD" {
 		t.Errorf("code1/code2 = %v/%v, want AABB/CCDD", code1, code2)

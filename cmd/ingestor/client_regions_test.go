@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -45,8 +46,8 @@ func TestHandleClientRegionsWritesRow(t *testing.T) {
 	if cur == nil {
 		t.Fatal("current = nil, want a row")
 	}
-	if cur.RegionsCSV != "be,be-vlg" {
-		t.Errorf("RegionsCSV = %q, want %q", cur.RegionsCSV, "be,be-vlg")
+	if strings.Join(cur.Regions, ",") != "be,be-vlg" {
+		t.Errorf("regions = %q, want %q", strings.Join(cur.Regions, ","), "be,be-vlg")
 	}
 	if cur.RxPubkey != testCompanionPK {
 		t.Errorf("RxPubkey = %q, want the topic pubkey %q", cur.RxPubkey, testCompanionPK)
@@ -150,8 +151,8 @@ func TestHandleClientRegionsEmptyListIsValid(t *testing.T) {
 	if cur == nil {
 		t.Fatal("current = nil, want a row for the empty-list observation")
 	}
-	if cur.RegionsCSV != "" {
-		t.Errorf("RegionsCSV = %q, want empty string", cur.RegionsCSV)
+	if strings.Join(cur.Regions, ",") != "" {
+		t.Errorf("regions = %q, want empty string", strings.Join(cur.Regions, ","))
 	}
 }
 
@@ -376,7 +377,7 @@ func TestDeclaredRegionsCurrentIsLatestObservation(t *testing.T) {
 	ins := func(at time.Time, csv string) {
 		if _, err := s.InsertClientDeclaredRegions(ctx, &types.ClientDeclaredRegions{
 			Target: "bb11", RxPubkey: "aa11", ObservedAt: at, IngestedAt: time.Now(),
-			RegionsCSV: csv,
+			Regions: splitRegions(csv),
 		}); err != nil {
 			t.Fatalf("insert %s: %v", at, err)
 		}
@@ -390,8 +391,8 @@ func TestDeclaredRegionsCurrentIsLatestObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cur.RegionsCSV != "be,be-vlg,be-van" {
-		t.Errorf("current = %q, want the 18th's list — a late-arriving older drive must not win", cur.RegionsCSV)
+	if strings.Join(cur.Regions, ",") != "be,be-vlg,be-van" {
+		t.Errorf("current = %q, want the 18th's list — a late-arriving older drive must not win", strings.Join(cur.Regions, ","))
 	}
 }
 
@@ -399,7 +400,7 @@ func TestDeclaredRegionsIdempotent(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	o := &types.ClientDeclaredRegions{Target: "bb11", RxPubkey: "aa11",
-		ObservedAt: time.Now().UTC(), IngestedAt: time.Now().UTC().Add(1 * time.Second), RegionsCSV: "be"}
+		ObservedAt: time.Now().UTC(), IngestedAt: time.Now().UTC().Add(1 * time.Second), Regions: []string{"be"}}
 	if ins, err := s.InsertClientDeclaredRegions(ctx, o); err != nil || !ins {
 		t.Fatalf("first: ins=%v err=%v", ins, err)
 	}
@@ -418,7 +419,7 @@ func TestDeclaredRegionsEmptyListRoundTrips(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	o := &types.ClientDeclaredRegions{Target: "bb11", RxPubkey: "aa11",
-		ObservedAt: time.Now().UTC(), IngestedAt: time.Now().UTC().Add(1 * time.Second), RegionsCSV: ""}
+		ObservedAt: time.Now().UTC(), IngestedAt: time.Now().UTC().Add(1 * time.Second), Regions: []string{}}
 	if ins, err := s.InsertClientDeclaredRegions(ctx, o); err != nil || !ins {
 		t.Fatalf("insert: ins=%v err=%v", ins, err)
 	}
@@ -430,8 +431,8 @@ func TestDeclaredRegionsEmptyListRoundTrips(t *testing.T) {
 	if cur == nil {
 		t.Fatal("current = nil, want a row for the empty-list observation")
 	}
-	if cur.RegionsCSV != "" {
-		t.Errorf("RegionsCSV = %q, want empty string — an empty list is a valid observation, not absence", cur.RegionsCSV)
+	if strings.Join(cur.Regions, ",") != "" {
+		t.Errorf("regions = %q, want empty string — an empty list is a valid observation, not absence", strings.Join(cur.Regions, ","))
 	}
 }
 
@@ -449,7 +450,7 @@ func TestDeclaredRegionsDifferentReportersPersistBoth(t *testing.T) {
 	at := time.Now().UTC()
 	for _, rx := range []string{"aa11", "aa22"} {
 		if _, err := s.InsertClientDeclaredRegions(ctx, &types.ClientDeclaredRegions{
-			Target: "bb11", RxPubkey: rx, ObservedAt: at, IngestedAt: at, RegionsCSV: "be",
+			Target: "bb11", RxPubkey: rx, ObservedAt: at, IngestedAt: at, Regions: []string{"be"},
 		}); err != nil {
 			t.Fatalf("insert %s: %v", rx, err)
 		}
@@ -471,7 +472,7 @@ func TestCurrentDeclaredRegionsNormalizesTargetCase(t *testing.T) {
 	ctx := t.Context()
 	if _, err := s.InsertClientDeclaredRegions(ctx, &types.ClientDeclaredRegions{
 		Target: "bb11", RxPubkey: "aa11",
-		ObservedAt: time.Now().UTC(), IngestedAt: time.Now().UTC().Add(1 * time.Second), RegionsCSV: "be",
+		ObservedAt: time.Now().UTC(), IngestedAt: time.Now().UTC().Add(1 * time.Second), Regions: []string{"be"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -483,8 +484,8 @@ func TestCurrentDeclaredRegionsNormalizesTargetCase(t *testing.T) {
 	if cur == nil {
 		t.Fatal("current = nil, want a hit for uppercase target BB11")
 	}
-	if cur.RegionsCSV != "be" {
-		t.Errorf("current.RegionsCSV = %q, want %q", cur.RegionsCSV, "be")
+	if strings.Join(cur.Regions, ",") != "be" {
+		t.Errorf("current regions = %q, want %q", strings.Join(cur.Regions, ","), "be")
 	}
 }
 
@@ -506,7 +507,7 @@ func TestPruneOldClientDeclaredRegions(t *testing.T) {
 	mk := func(observedAt time.Time) *types.ClientDeclaredRegions {
 		return &types.ClientDeclaredRegions{
 			Target: "bb11", RxPubkey: "aa11", ObservedAt: observedAt, IngestedAt: observedAt,
-			RegionsCSV: "be",
+			Regions: []string{"be"},
 		}
 	}
 	if _, err := s.InsertClientDeclaredRegions(ctx, mk(recent)); err != nil {
@@ -562,7 +563,7 @@ func TestPruneOldClientDeclaredRegionsAtMillisecondBoundary(t *testing.T) {
 	mk := func(observedAt time.Time) *types.ClientDeclaredRegions {
 		return &types.ClientDeclaredRegions{
 			Target: "bb11", RxPubkey: "aa11", ObservedAt: observedAt, IngestedAt: observedAt,
-			RegionsCSV: "be",
+			Regions: []string{"be"},
 		}
 	}
 	if _, err := s.InsertClientDeclaredRegions(ctx, mk(before)); err != nil {
@@ -609,8 +610,8 @@ func TestHandleClientRegionsTrimsBlockPadding(t *testing.T) {
 	if cur == nil {
 		t.Fatal("current = nil, want a row")
 	}
-	if cur.RegionsCSV != "*,be,be-vli" {
-		t.Errorf("regions_csv = %q, want %q", cur.RegionsCSV, "*,be,be-vli")
+	if strings.Join(cur.Regions, ",") != "*,be,be-vli" {
+		t.Errorf("regions_csv = %q, want %q", strings.Join(cur.Regions, ","), "*,be,be-vli")
 	}
 }
 
@@ -633,7 +634,14 @@ func TestHandleClientRegionsPaddingOnlyEntryDropped(t *testing.T) {
 	if cur == nil {
 		t.Fatal("current = nil, want a row")
 	}
-	if cur.RegionsCSV != "*" {
-		t.Errorf("regions_csv = %q, want %q", cur.RegionsCSV, "*")
+	if strings.Join(cur.Regions, ",") != "*" {
+		t.Errorf("regions_csv = %q, want %q", strings.Join(cur.Regions, ","), "*")
 	}
+}
+
+func splitRegions(csv string) []string {
+	if csv == "" {
+		return []string{}
+	}
+	return strings.Split(csv, ",")
 }

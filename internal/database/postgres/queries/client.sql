@@ -30,16 +30,18 @@ ON CONFLICT (rx_pubkey, pkt_hash, rx_at) DO NOTHING;
 
 -- name: InsertClientDeclaredRegions :execrows
 INSERT INTO node_declared_regions (
-    target, rx_pubkey, observed_at, ingested_at, regions_csv, truncated,
+    target, source, rx_pubkey, observed_at, ingested_at, regions, truncated,
     lat, lon, pos_acc_m, repeater_clock)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (target, rx_pubkey, observed_at) DO NOTHING;
+VALUES (sqlc.arg(target), 'client', sqlc.arg(rx_pubkey), sqlc.arg(observed_at), sqlc.arg(ingested_at),
+        sqlc.arg(regions)::text[], sqlc.arg(truncated), sqlc.narg(lat), sqlc.narg(lon),
+        sqlc.narg(pos_acc_m), sqlc.narg(repeater_clock))
+ON CONFLICT (target, rx_pubkey, observed_at) WHERE source = 'client' DO NOTHING;
 
 -- name: GetCurrentDeclaredRegions :one
-SELECT target, rx_pubkey, observed_at, ingested_at, regions_csv, truncated,
+SELECT target, rx_pubkey, observed_at, ingested_at, regions::text[] AS regions, truncated,
        lat, lon, pos_acc_m, repeater_clock
 FROM node_declared_regions
-WHERE target = $1
+WHERE target = $1 AND source = 'client'
 ORDER BY observed_at DESC
 LIMIT 1;
 
@@ -53,7 +55,7 @@ DELETE FROM client_observers WHERE last_seen < sqlc.arg(cutoff)::timestamptz;
 DELETE FROM client_rx_observations WHERE rx_at < sqlc.arg(cutoff)::timestamptz;
 
 -- name: PruneDeclaredRegions :execrows
-DELETE FROM node_declared_regions WHERE observed_at < sqlc.arg(cutoff)::timestamptz;
+DELETE FROM node_declared_regions WHERE source = 'client' AND observed_at < sqlc.arg(cutoff)::timestamptz;
 
 -- name: GetClientRxObservationsCount :one
 SELECT COUNT(*) FROM client_rx_observations;

@@ -120,7 +120,7 @@ paths:
         - name: region
           in: query
           required: false
-          description: Keep only edges seen by at least one observer in this region.
+          description: Keep only edges with at least one end among the nodes whose adverts were heard by an observer in this region. A region with no nodes keeps no edges; All, or an empty value, keeps every edge.
           schema:
             type: string
         - name: role
@@ -1639,8 +1639,10 @@ paths:
       description: >-
         One row per repeater that has answered a declared-regions request,
         comparing what it says it forwards with what its traffic shows. Rows
-        with the most declared-but-unobserved regions come first. Cached for 30
-        seconds per window, 5 minutes for 7d.
+        with the most declared-but-unobserved regions come first. The audit is
+        computed by the analytics service and stored; computedAt says when. Until
+        the first run for a window the response has no repeaters and a null
+        computedAt.
       parameters:
         - { name: window, in: query, description: "1h, 24h or 7d. Default 24h.", schema: { type: string, default: 24h } }
       responses:
@@ -1791,8 +1793,8 @@ paths:
         outside the configured geo_filter; nothing is changed. Nodes without a
         fix are always kept. With confirm=true the body must carry pubkeys taken
         from the preview; only those that are still outside the filter are queued
-        for deletion. The ingestor performs the delete, so the answer is 202 with
-        a request id to poll at /api/admin/prune-geo-filter/status. Needs a
+        for deletion. The analytics service performs the delete, so the answer is
+        202 with a request id to poll at /api/admin/prune-geo-filter/status. Needs a
         geo_filter polygon of at least 3 points.
       security:
         - apiKey: []
@@ -1817,7 +1819,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PruneGeoFilterPreview'
         "202":
-          description: The deletion was queued for the ingestor.
+          description: The deletion was handed to the analytics service.
           content:
             application/json:
               schema:
@@ -1839,6 +1841,11 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         "500":
           description: The database could not be read, or the request could not be queued.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        "503":
+          description: Pruning is not configured (internalApi.url and a token), or the analytics service is not available. Nothing was queued.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -1883,7 +1890,12 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         "500":
-          description: The queue could not be read.
+          description: The request could not be read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        "503":
+          description: Pruning is not configured (internalApi.url and a token), or the analytics service is not available.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -5348,10 +5360,21 @@ components:
     ScopeAuditResponse:
       type: object
       additionalProperties: false
-      required: [window, since, repeaters]
+      required: [window, since, computedAt, verificationTruncated, verificationUnavailable, repeaters]
       properties:
         window: { type: string }
         since: { $ref: '#/components/schemas/TimestampSeconds' }
+        computedAt:
+          description: When the analytics service computed this audit. Null until it has computed one for the window.
+          oneOf:
+            - $ref: '#/components/schemas/TimestampSeconds'
+            - type: "null"
+        verificationTruncated:
+          type: boolean
+          description: More unnameable packets existed in the window than verification looked at, so a region without evidence was not corroborated in a sample rather than shown absent.
+        verificationUnavailable:
+          type: boolean
+          description: Verification could not run for this computation, so no declared region was corroborated.
         repeaters:
           type: array
           items: { $ref: '#/components/schemas/ScopeAuditRow' }

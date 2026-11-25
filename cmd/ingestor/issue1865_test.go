@@ -7,6 +7,7 @@ package main
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,16 +20,16 @@ func seedNode(t *testing.T, store *Store, pubkey string) {
 	dbtest.Node(t, store.db, pubkey, "n_"+pubkey[:4], "", dbtest.Ago(0))
 }
 
-func seedInactiveNode(t *testing.T, store *Store, pubkey string) {
+func seedStaleNode(t *testing.T, store *Store, pubkey string) {
 	t.Helper()
-	dbtest.Exec(t, store.db, `INSERT INTO nodes (public_key, name, inactive, last_seen, first_seen) VALUES ($1, $2, TRUE, now(), now())`, pubkey, "n_"+pubkey[:4])
+	dbtest.Exec(t, store.db, `INSERT INTO nodes (public_key, name, last_seen, first_seen) VALUES ($1, $2, now() - interval '60 days', now() - interval '90 days')`, pubkey, "n_"+pubkey[:4])
 }
 
 func configuredScope(t *testing.T, store *Store, pubkey string) (sql.NullString, *time.Time) {
 	t.Helper()
 	var sc sql.NullString
 	var at *time.Time
-	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT configured_scope, configured_scope_at FROM nodes WHERE public_key = $1", pubkey), &sc, &at)
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT configured_scope, configured_scope_at FROM nodes_with_telemetry WHERE public_key = $1", pubkey), &sc, &at)
 	return sc, at
 }
 
@@ -56,7 +57,7 @@ func TestHandleNeighborsReportWritesSelfAndResponded(t *testing.T) {
 	seedNode(t, store, respLower)
 	seedNode(t, store, timeoutLower)
 	// Pre-existing confirmed scope on the timeout node — a timeout must NOT clobber it.
-	if err := store.UpdateNodeConfiguredScope(ctx, timeoutLower, "eu", time.Date(2026, 7, 24, 0, 0, 0, 0, time.UTC)); err != nil {
+	if err := store.UpdateNodeConfiguredScope(ctx, timeoutLower, "obs-1", "eu", time.Date(2026, 7, 24, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -127,22 +128,22 @@ func TestHandleNeighborsReportRespondedEmptyScopeIsStored(t *testing.T) {
 	}
 }
 
-func TestUpdateNodeConfiguredScopeAppliesToInactiveNode(t *testing.T) {
+func TestUpdateNodeConfiguredScopeAppliesToANodeNotHeardForDays(t *testing.T) {
 	store := openNeighborsStore(t)
 	ctx := t.Context()
 	pk := "dd00000000000000000000000000000000000000000000000000000000000002"
-	seedInactiveNode(t, store, pk)
+	seedStaleNode(t, store, pk)
 
-	if err := store.UpdateNodeConfiguredScope(ctx, pk, "de", time.Date(2026, 7, 26, 0, 0, 0, 0, time.UTC)); err != nil {
+	if err := store.UpdateNodeConfiguredScope(ctx, pk, "obs-1", "de", time.Date(2026, 7, 26, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	if sc, _ := configuredScope(t, store, pk); sc.String != "#de" {
-		t.Errorf("configured_scope = %q, want '#de' (inactive nodes still record scope reports)", sc.String)
+		t.Errorf("configured_scope = %q, want '#de' (a node not heard for days still records scope reports)", sc.String)
 	}
-	var inactive bool
-	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT inactive FROM nodes WHERE public_key = $1", pk), &inactive)
-	if !inactive {
-		t.Error("a scope report must not reactivate the node")
+	var stale bool
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT last_seen < now() - interval '30 days' FROM nodes WHERE public_key = $1", pk), &stale)
+	if !stale {
+		t.Error("a scope report must not refresh last_seen")
 	}
 }
 
@@ -159,7 +160,7 @@ func TestUpdateNodeConfiguredScopeNormalizesAndOrdersByInstant(t *testing.T) {
 
 	// Baseline: noon UTC.
 	baseline := time.Date(2026, 7, 25, 12, 0, 0, 0, time.UTC)
-	if err := store.UpdateNodeConfiguredScope(ctx, pk, "eu", baseline); err != nil {
+	if err := store.UpdateNodeConfiguredScope(ctx, pk, "obs-1", "eu", baseline); err != nil {
 		t.Fatal(err)
 	}
 	if _, at := configuredScope(t, store, pk); !at.Equal(baseline) {
@@ -167,7 +168,7 @@ func TestUpdateNodeConfiguredScopeNormalizesAndOrdersByInstant(t *testing.T) {
 	}
 
 	// Tie: same instant as the baseline, different scope. Pins > vs >=.
-	if err := store.UpdateNodeConfiguredScope(ctx, pk, "tie", time.Date(2026, 7, 25, 12, 0, 0, 0, time.UTC)); err != nil {
+	if err := store.UpdateNodeConfiguredScope(ctx, pk, "obs-1", "tie", time.Date(2026, 7, 25, 12, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	if sc, _ := configuredScope(t, store, pk); sc.String != "#eu" { // "#tie" if the guard is >=
@@ -176,7 +177,7 @@ func TestUpdateNodeConfiguredScopeNormalizesAndOrdersByInstant(t *testing.T) {
 
 	// Earlier instant (08:00 EDT == 12:00Z is a tie; 07:00 EDT == 11:00Z is older): must not overwrite.
 	older := time.Date(2026, 7, 25, 7, 0, 0, 0, time.FixedZone("EDT", -4*3600))
-	if err := store.UpdateNodeConfiguredScope(ctx, pk, "stale", older); err != nil {
+	if err := store.UpdateNodeConfiguredScope(ctx, pk, "obs-1", "stale", older); err != nil {
 		t.Fatal(err)
 	}
 	if sc, _ := configuredScope(t, store, pk); sc.String != "#eu" {
@@ -185,7 +186,7 @@ func TestUpdateNodeConfiguredScopeNormalizesAndOrdersByInstant(t *testing.T) {
 
 	// "2026-07-25T13:30:00+02:00" == 11:30Z, chronologically EARLIER than 12:00Z,
 	// but lexicographically GREATER ("13:30..." > "12:00...Z"). Must be skipped.
-	if err := store.UpdateNodeConfiguredScope(ctx, pk, "stale", time.Date(2026, 7, 25, 13, 30, 0, 0, time.FixedZone("", 2*60*60))); err != nil {
+	if err := store.UpdateNodeConfiguredScope(ctx, pk, "obs-1", "stale", time.Date(2026, 7, 25, 13, 30, 0, 0, time.FixedZone("", 2*60*60))); err != nil {
 		t.Fatal(err)
 	}
 	if sc, _ := configuredScope(t, store, pk); sc.String != "#eu" {
@@ -197,7 +198,7 @@ func TestUpdateNodeConfiguredScopeNormalizesAndOrdersByInstant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.UpdateNodeConfiguredScope(ctx, pk, "de", later); err != nil {
+	if err := store.UpdateNodeConfiguredScope(ctx, pk, "obs-1", "de", later); err != nil {
 		t.Fatal(err)
 	}
 	sc, at := configuredScope(t, store, pk)
@@ -218,7 +219,7 @@ func TestUpdateNodeConfiguredScopeNormalizesAndOrdersByInstant(t *testing.T) {
 		t.Errorf("reportTime location = %v, want UTC (canonicalized at the parse boundary)", got.Location())
 	}
 
-	if err := store.UpdateNodeConfiguredScope(ctx, pk, "dk", got); err != nil {
+	if err := store.UpdateNodeConfiguredScope(ctx, pk, "obs-1", "dk", got); err != nil {
 		t.Fatal(err)
 	}
 	sc, at = configuredScope(t, store, pk)
@@ -253,15 +254,15 @@ func TestNormalizeScopeList(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := normalizeScopeList(c.in); got != c.want {
+			if got := strings.Join(normalizeScopeList(c.in), ","); got != c.want {
 				t.Errorf("normalizeScopeList(%q) = %q, want %q", c.in, got, c.want)
 			}
 		})
 	}
 	// Applying it twice must not add a second "#": the ingest path can see the
 	// same report again after a reconnect.
-	once := normalizeScopeList("*,dk,#eu")
-	if twice := normalizeScopeList(once); twice != once {
+	once := strings.Join(normalizeScopeList("*,dk,#eu"), ",")
+	if twice := strings.Join(normalizeScopeList(once), ","); twice != once {
 		t.Errorf("not idempotent: %q then %q", once, twice)
 	}
 }

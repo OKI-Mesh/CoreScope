@@ -8,6 +8,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -66,17 +67,17 @@ func nextPathHop(p string, pos int) (hop string, next int, ok bool) {
 // server resolver's tiebreaks (affinity score, GPS distance, advert count,
 // pubkey order), which always name a winner among colliding prefixes.
 // Candidates are prefixMap.relayCandidates; adjacency is the neighbor graph,
-// which the server loads from the ingestor's neighbor_edges, the same table
-// the ingestor's resolver reads. Caches live for one request.
+// which the server builds from the stored neighbor links. Caches live for one
+// request.
 type hopAttributor struct {
 	pm    *prefixMap
-	graph *NeighborGraph
+	graph *neighbors.Graph
 	cands map[string][]string
 	adj   map[string]map[string]struct{}
 	seen  []string
 }
 
-func newHopAttributor(pm *prefixMap, graph *NeighborGraph) *hopAttributor {
+func newHopAttributor(pm *prefixMap, graph *neighbors.Graph) *hopAttributor {
 	return &hopAttributor{pm: pm, graph: graph, cands: map[string][]string{}, adj: map[string]map[string]struct{}{}}
 }
 
@@ -100,14 +101,9 @@ func (a *hopAttributor) adjacent(anchor, pk string) bool {
 		nbrs = map[string]struct{}{}
 		if a.graph != nil {
 			for _, e := range a.graph.Neighbors(anchor) {
-				if e.Ambiguous || e.NodeA == "" || e.NodeB == "" {
-					continue
+				if other := e.Other(anchor); !e.Ambiguous && other != "" {
+					nbrs[other] = struct{}{}
 				}
-				other := e.NodeA
-				if other == anchor {
-					other = e.NodeB
-				}
-				nbrs[other] = struct{}{}
 			}
 		}
 		a.adj[anchor] = nbrs
@@ -201,7 +197,7 @@ func (a *hopAttributor) onPath(pk string) bool {
 // packets in the window: a substring test per observation, the hop scan only
 // for observations that contain the node's first prefix byte, and the strict
 // walk only for colliding prefixes.
-func computeNodeHopPackets(pubkey string, txs []*StoreTx, from time.Time, pm *prefixMap, graph *NeighborGraph) ([]api.NodeHopPacket, int) {
+func computeNodeHopPackets(pubkey string, txs []*StoreTx, from time.Time, pm *prefixMap, graph *neighbors.Graph) ([]api.NodeHopPacket, int) {
 	lowerPK := strings.ToLower(pubkey)
 	// Every hop hash of the node, whatever its size, starts with its first
 	// pubkey byte, and path hops are written in upper case

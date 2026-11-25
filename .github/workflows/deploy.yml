@@ -146,6 +146,13 @@ jobs:
           echo "--- Go Ingestor Coverage ---"
           go tool cover -func=ingestor-coverage.out | tail -1
 
+      - name: Build and test Go analytics service
+        run: |
+          set -e -o pipefail
+          cd cmd/analytics
+          go build .
+          go test -timeout 20m -race ./... 2>&1 | tee analytics-test.log
+
       - name: Build and test channel library + decrypt CLI
         run: |
           set -e -o pipefail

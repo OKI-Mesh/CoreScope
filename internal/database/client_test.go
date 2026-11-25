@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -262,14 +263,14 @@ func TestClientDeclaredRegions_CurrentIsNewestObservation_DB(t *testing.T) {
 
 	observations := []types.ClientDeclaredRegions{
 		{Target: "t1", RxPubkey: "rxa", ObservedAt: base, IngestedAt: base.Add(time.Second),
-			RegionsCSV: "old", Truncated: false},
+			Regions: []string{"old"}, Truncated: false},
 		{Target: "t1", RxPubkey: "rxa", ObservedAt: base.Add(time.Hour), IngestedAt: base.Add(time.Hour + time.Second),
-			RegionsCSV: "newest,second", Truncated: true,
+			Regions: []string{"newest", "second"}, Truncated: true,
 			Lat: ptr(39.1), Lon: ptr(-84.5), PosAccM: ptr(5.0), RepeaterClock: clientPtr[int64](1700000000)},
 		{Target: "t1", RxPubkey: "rxb", ObservedAt: base.Add(-time.Hour), IngestedAt: base.Add(-time.Hour + time.Second),
-			RegionsCSV: "older", Truncated: false},
+			Regions: []string{"older"}, Truncated: false},
 		{Target: "t2", RxPubkey: "rxa", ObservedAt: base.Add(2 * time.Hour), IngestedAt: base.Add(2*time.Hour + time.Second),
-			RegionsCSV: "other target", Truncated: false},
+			Regions: []string{"other target"}, Truncated: false},
 	}
 	for i := range observations {
 		inserted, err := db.InsertClientDeclaredRegions(ctx, &observations[i])
@@ -282,7 +283,7 @@ func TestClientDeclaredRegions_CurrentIsNewestObservation_DB(t *testing.T) {
 	}
 
 	duplicate := observations[1]
-	duplicate.RegionsCSV = "changed"
+	duplicate.Regions = []string{"changed"}
 	inserted, err := db.InsertClientDeclaredRegions(ctx, &duplicate)
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +299,7 @@ func TestClientDeclaredRegions_CurrentIsNewestObservation_DB(t *testing.T) {
 	if got == nil {
 		t.Fatal("want the newest observation for t1, got nil")
 	}
-	if got.RegionsCSV != "newest,second" || !got.Truncated || got.RxPubkey != "rxa" {
+	if strings.Join(got.Regions, ",") != "newest,second" || !got.Truncated || got.RxPubkey != "rxa" {
 		t.Errorf("want the newest t1 observation, got %+v", got)
 	}
 	if !got.ObservedAt.Equal(base.Add(time.Hour)) || got.ObservedAt.Location() != time.UTC {
@@ -320,7 +321,7 @@ func TestClientDeclaredRegions_EmptyListAndMissingFieldsRoundTrip_DB(t *testing.
 
 	inserted, err := db.InsertClientDeclaredRegions(ctx, &types.ClientDeclaredRegions{
 		Target: "t1", RxPubkey: "rxa", ObservedAt: base, IngestedAt: base.Add(time.Second),
-		RegionsCSV: "", Truncated: false,
+		Regions: []string{}, Truncated: false,
 		Lat: nil, Lon: nil, PosAccM: nil, RepeaterClock: nil,
 	})
 	if err != nil {
@@ -334,7 +335,7 @@ func TestClientDeclaredRegions_EmptyListAndMissingFieldsRoundTrip_DB(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got == nil || got.RegionsCSV != "" {
+	if got == nil || strings.Join(got.Regions, ",") != "" {
 		t.Fatalf("want a stored empty list, got %+v", got)
 	}
 	if got.Lat != nil || got.Lon != nil || got.PosAccM != nil || got.RepeaterClock != nil {
@@ -370,7 +371,7 @@ func TestClientPruneMethodsDeleteBeforeCutoff_DB(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := db.InsertClientDeclaredRegions(ctx, &types.ClientDeclaredRegions{
-			Target: "t1", RxPubkey: "rxa", ObservedAt: at, IngestedAt: at, RegionsCSV: "r",
+			Target: "t1", RxPubkey: "rxa", ObservedAt: at, IngestedAt: at, Regions: []string{"r"},
 		}); err != nil {
 			t.Fatal(err)
 		}

@@ -78,9 +78,6 @@ func newTestStoreWithDB(t *testing.T, db *database.DB, cfg *Config) *PacketStore
 
 	store := newPacketStoreForTest(t, db)
 	if cfg != nil {
-		if cfg.SnapshotDir == "" {
-			cfg.SnapshotDir = t.TempDir()
-		}
 		store.config = cfg
 	}
 	if err := store.RefreshNodeCache(ctx); err != nil {

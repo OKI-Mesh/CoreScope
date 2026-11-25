@@ -8,10 +8,10 @@ SELECT id, first_seen FROM transmissions WHERE hash = $1;
 -- turns a decrypted row back into an encrypted one.
 INSERT INTO transmissions (
     raw_hex, hash, first_seen, route_type, payload_type, payload_version,
-    decoded_json, channel_hash, scope_name, from_pubkey, last_seen, code1, code2, channel_encrypted
+    decoded_json, channel_hash, scope_name, from_pubkey, last_seen, code1, code2, channel_encrypted, scope_match
 )
 VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
 )
 ON CONFLICT (hash) DO UPDATE SET
     first_seen        = LEAST(transmissions.first_seen, EXCLUDED.first_seen),
@@ -32,10 +32,16 @@ SET last_seen = $1
 WHERE id = $2 AND last_seen < $1;
 
 -- name: PruneTransmissionsBatch :execrows
+-- A transmission goes when it has not been heard since the cutoff, so one that
+-- is still being re-seen stays. last_seen drives the scan (idx_tx_activity);
+-- first_seen is checked too, so a row is never pruned out of an hour that the
+-- rollups have not finalized, even if its last_seen were ever below its
+-- first_seen. The rollups attribute a transmission to the hour of first_seen.
 WITH batch AS (
     SELECT id FROM transmissions
-    WHERE first_seen < sqlc.arg(cutoff)::timestamptz
-    ORDER BY first_seen, id
+    WHERE last_seen < sqlc.arg(cutoff)::timestamptz
+      AND first_seen < sqlc.arg(cutoff)::timestamptz
+    ORDER BY last_seen, id
     LIMIT sqlc.arg(batch_size)::int
 )
 DELETE FROM transmissions WHERE id IN (SELECT id FROM batch);
@@ -61,7 +67,7 @@ FROM transmissions t2
 WHERE (sqlc.narg(since)::timestamptz IS NULL OR t2.last_seen >= sqlc.narg(since)::timestamptz);
 
 -- name: ListTransmissionsChunk :many
-SELECT id, hash, raw_hex, first_seen, route_type, payload_type, decoded_json, scope_name
+SELECT id, hash, raw_hex, first_seen, route_type, payload_type, decoded_json, scope_name, scope_match
 FROM transmissions
 WHERE id > sqlc.arg(after_id)::bigint
   AND (sqlc.narg(since)::timestamptz IS NULL OR last_seen >= sqlc.narg(since)::timestamptz)
@@ -115,6 +121,7 @@ SELECT
     rep.direction,
     rep.timestamp AS obs_timestamp,
     t.scope_name,
+    t.scope_match,
     COALESCE(rep.hop_prefixes, '{}')::text[] AS hop_prefixes
 FROM transmissions t
 LEFT JOIN observations rep ON rep.id = (
@@ -136,7 +143,7 @@ SELECT COALESCE(MAX(id), 0)::bigint FROM transmissions;
 SELECT t.id, t.raw_hex
 FROM transmissions t
 WHERE t.first_seen >= sqlc.arg(since)
-  AND t.scope_name = ''
+  AND t.scope_match IN ('none', 'ambiguous')
   AND t.route_type = ANY(sqlc.arg(route_types)::int[])
 ORDER BY t.first_seen DESC, t.id DESC
 LIMIT sqlc.arg(row_limit)::int;

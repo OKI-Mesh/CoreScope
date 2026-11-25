@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"net/http"
 	"testing"
 	"time"
@@ -204,6 +205,11 @@ func TestScopeAuditMatchesSpec(t *testing.T) {
 	pk2 := testFullPubkeyB
 	insertDeclared(t, srv, pk2, now, "*", 0)
 
+	for _, window := range scopes.Windows {
+		if _, err := srv.db.RefreshScopeAudit(t.Context(), window, time.Now().UTC()); err != nil {
+			t.Fatalf("refresh scope audit %s: %v", window, err)
+		}
+	}
 	for _, path := range []string{
 		"/api/scope-audit",
 		"/api/scope-audit?window=1h",
@@ -230,11 +236,11 @@ func TestScopeAuditMatchesSpec(t *testing.T) {
 	if row.UndeclaredObserved[0].FirstSeen.IsZero() || row.UndeclaredObserved[0].LastSeen.IsZero() {
 		t.Errorf("firstSeen/lastSeen not decoded: %+v", row.UndeclaredObserved[0])
 	}
-	if row.ConfigState != api.ScopeConfigState(ScopeConfigNoUnscoped) || row.ObservedUnmatchedPackets != 1 || row.RegionEvidence == nil {
+	if row.ConfigState != api.ScopeConfigState(scopes.StateNoUnscoped) || row.ObservedUnmatchedPackets != 1 || row.RegionEvidence == nil {
 		t.Errorf("row = %+v", row)
 	}
 	row2 := findScopeAuditRow(t, audit.Repeaters, pk2)
-	if row2.ConfigState != api.ScopeConfigState(ScopeConfigNoScopes) || row2.NotObserved == nil || row2.UndeclaredObserved == nil || row2.DeclaredRegions == nil {
+	if row2.ConfigState != api.ScopeConfigState(scopes.StateNoScopes) || row2.NotObserved == nil || row2.UndeclaredObserved == nil || row2.DeclaredRegions == nil {
 		t.Errorf("empty lists must be [] not null: %+v", row2)
 	}
 	if audit.Since.After(now) || audit.Since.Before(now.Add(-25*time.Hour)) {

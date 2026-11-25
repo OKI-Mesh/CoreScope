@@ -29,25 +29,8 @@ ON CONFLICT (public_key) DO UPDATE SET
 -- name: IncrementNodeAdvertCount :exec
 UPDATE nodes SET advert_count = advert_count + 1 WHERE public_key = sqlc.arg(public_key);
 
--- name: MarkStaleNodesInactive :execrows
-UPDATE nodes SET inactive = true WHERE last_seen < $1 AND inactive = false;
-
--- name: UpdateBatteryVoltageAndTempC :exec
-UPDATE nodes SET battery_mv = COALESCE($1, battery_mv),
-			temperature_c = COALESCE($2, temperature_c)
-		WHERE public_key = $3;
-
 -- name: SetForeignAdvert :exec
 UPDATE nodes SET foreign_advert = true WHERE public_key = $1;
-
--- name: UpdateNodeConfiguredScope :exec
-UPDATE nodes
-SET configured_scope = sqlc.arg(scope)::text,
-    configured_scope_at = sqlc.narg(reported_at)::timestamptz
-WHERE public_key = sqlc.arg(public_key)
-  AND (sqlc.narg(reported_at)::timestamptz IS NULL
-       OR configured_scope_at IS NULL
-       OR configured_scope_at < sqlc.narg(reported_at)::timestamptz);
 
 -- name: UpdateNodeDefaultScope :exec
 UPDATE nodes
@@ -71,12 +54,22 @@ WHERE n.public_key = v.public_key
       IS DISTINCT FROM (v.sup, NULLIF(v.evidence, ''));
 
 -- name: DeleteNodesByPubkeys :execrows
-WITH gone AS (
+-- The deleted nodes are written to removed_nodes in the same statement, and the
+-- count returned is the number logged.
+WITH edges AS (
     DELETE FROM neighbor_edges
     WHERE node_a = ANY(sqlc.arg(pubkeys)::text[])
        OR node_b = ANY(sqlc.arg(pubkeys)::text[])
+), regions AS (
+    DELETE FROM node_declared_regions
+    WHERE target = ANY(sqlc.arg(pubkeys)::text[])
+), gone AS (
+    DELETE FROM nodes
+    WHERE public_key = ANY(sqlc.arg(pubkeys)::text[])
+    RETURNING public_key, name, role, lat, lon, first_seen, last_seen, advert_count
 )
-DELETE FROM nodes WHERE public_key = ANY(sqlc.arg(pubkeys)::text[]);
+INSERT INTO removed_nodes (public_key, removed_at, name, role, lat, lon, first_seen, last_seen, advert_count)
+SELECT public_key, now(), name, role, lat, lon, first_seen, last_seen, advert_count FROM gone;
 
 -- name: ListNodePublicKeys :many
 SELECT public_key FROM nodes;
@@ -110,7 +103,7 @@ WHERE sqlc.narg('active_since')::timestamptz IS NULL
 GROUP BY role;
 
 -- name: CountActiveNodes :one
-SELECT COUNT(*) FROM nodes WHERE NOT inactive;
+SELECT COUNT(*) FROM nodes WHERE last_seen >= sqlc.arg(active_since)::timestamptz;
 
 -- name: LookupNode :one
 SELECT public_key
@@ -125,7 +118,7 @@ LIMIT 1;
 -- sort: 'name', 'packetCount', anything else = last_seen.
 -- NULLS clauses keep the long-standing ordering (NULLs smallest).
 SELECT n.*
-FROM nodes n
+FROM nodes_with_telemetry n
 WHERE (sqlc.narg(role)::text IS NULL OR n.role = sqlc.narg(role)::text)
   AND (sqlc.narg(search)::text IS NULL
        OR strpos(lower(n.name), lower(sqlc.narg(search)::text)) > 0)
@@ -192,7 +185,7 @@ WHERE lat IS NOT NULL
 -- Nodes whose name contains the query (case-insensitive) or whose public key
 -- starts with it. The query is a literal: % and _ have no special meaning.
 SELECT *
-FROM nodes
+FROM nodes_with_telemetry
 WHERE strpos(lower(name), lower(@query::text)) > 0
    OR starts_with(public_key, lower(@query::text))
 ORDER BY last_seen DESC, public_key ASC
@@ -203,14 +196,14 @@ LIMIT @row_limit;
 -- tell "unique" from "ambiguous". The prefix is validated as hex by the
 -- caller, so LIKE has no wildcard characters to worry about.
 SELECT *
-FROM nodes
+FROM nodes_with_telemetry
 WHERE public_key LIKE @prefix::text || '%'
 ORDER BY public_key
 LIMIT 2;
 
 -- name: GetNodeByPublicKey :one
 SELECT *
-FROM nodes
+FROM nodes_with_telemetry
 WHERE public_key = @public_key::text;
 
 -- name: ListNodeHealth :many
@@ -248,4 +241,47 @@ ORDER BY i.input, (n.public_key = lower(i.input)) DESC, n.public_key;
 
 -- name: ListAllNodes :many
 -- Every node, for the resolver cache. No filters or paging.
-SELECT * FROM nodes ORDER BY public_key;
+SELECT * FROM nodes_with_telemetry ORDER BY public_key;
+-- name: GetNodeHistoryBaseline :one
+-- What a new advert is compared with: the node's newest history row that carries
+-- a name, and the newest that carries a position, falling back to the nodes row
+-- when it has none. A node with no row at all returns no rows.
+SELECT
+    COALESCE(
+        (SELECT h.name FROM node_history h
+          WHERE h.node_pubkey = n.public_key AND h.name IS NOT NULL
+          ORDER BY h.reported_at DESC LIMIT 1),
+        n.name) AS name,
+    COALESCE(
+        (SELECT h.lat FROM node_history h
+          WHERE h.node_pubkey = n.public_key AND h.lat IS NOT NULL
+          ORDER BY h.reported_at DESC LIMIT 1),
+        n.lat) AS lat,
+    COALESCE(
+        (SELECT h.lon FROM node_history h
+          WHERE h.node_pubkey = n.public_key AND h.lon IS NOT NULL
+          ORDER BY h.reported_at DESC LIMIT 1),
+        n.lon) AS lon
+FROM nodes n
+WHERE n.public_key = sqlc.arg(public_key)::text;
+
+-- name: InsertNodeHistory :exec
+INSERT INTO node_history (node_pubkey, reported_at, name, lat, lon, battery_mv, temperature_c)
+VALUES (
+    sqlc.arg(node_pubkey)::text,
+    sqlc.arg(reported_at)::timestamptz,
+    sqlc.narg(name)::text,
+    sqlc.narg(lat)::float8,
+    sqlc.narg(lon)::float8,
+    sqlc.narg(battery_mv)::int,
+    sqlc.narg(temperature_c)::float8
+)
+ON CONFLICT (node_pubkey, reported_at) DO NOTHING;
+
+-- name: ListNodeHistory :many
+-- A node's history, oldest first. since NULL = all of it.
+SELECT node_pubkey, reported_at, name, lat, lon, battery_mv, temperature_c
+FROM node_history
+WHERE node_pubkey = sqlc.arg(node_pubkey)::text
+  AND (sqlc.narg(since)::timestamptz IS NULL OR reported_at >= sqlc.narg(since)::timestamptz)
+ORDER BY reported_at;

@@ -3164,11 +3164,19 @@ type ScopeAdvertRoleCount struct {
 
 // ScopeAuditResponse defines model for ScopeAuditResponse.
 type ScopeAuditResponse struct {
-	Repeaters []ScopeAuditRow `json:"repeaters"`
+	// ComputedAt When the analytics service computed this audit. Null until it has computed one for the window.
+	ComputedAt *TimestampSeconds `json:"computedAt"`
+	Repeaters  []ScopeAuditRow   `json:"repeaters"`
 
 	// Since UTC timestamp truncated to whole seconds (2026-11-06T19:18:09Z). Used for node, neighbor and packet-level times.
-	Since  TimestampSeconds `json:"since"`
-	Window string           `json:"window"`
+	Since TimestampSeconds `json:"since"`
+
+	// VerificationTruncated More unnameable packets existed in the window than verification looked at, so a region without evidence was not corroborated in a sample rather than shown absent.
+	VerificationTruncated bool `json:"verificationTruncated"`
+
+	// VerificationUnavailable Verification could not run for this computation, so no declared region was corroborated.
+	VerificationUnavailable bool   `json:"verificationUnavailable"`
+	Window                  string `json:"window"`
 }
 
 // ScopeAuditRow defines model for ScopeAuditRow.

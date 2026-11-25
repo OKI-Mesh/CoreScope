@@ -1,12 +1,50 @@
 # All container config lives here. Override defaults via .env or environment variables.
 #
+# One container per process, all but proxy from the corescope image:
+#   postgres   the database (PostGIS)
+#   ingestor   MQTT in, database writes, schema migrations
+#   analytics  rollups and other scheduled jobs; the only other writer
+#   prod       the web server and API; it only reads the database
+#   proxy      Caddy in front of prod: JSON access log on stdout, Prometheus
+#              metrics on ${METRICS_BIND}:${PROXY_METRICS_PORT} (bearer token)
+# Metrics: proxy 9180, server 9101, ingestor 9102, analytics 9103, all on
+# ${METRICS_BIND} (default 127.0.0.1) and all behind TELEMETRY_TOKEN. None of them
+# is reachable through the proxy or cloudflared. See docs/monitoring.md.
+# Point cloudflared (or a browser) at ${PROD_APP_BIND}:${PROD_APP_PORT}; that is
+# the proxy now, and prod itself is not published.
+# Analytics is reached by the server over the compose network on port 8081. That
+# port is not published and must stay off any public network: it deletes nodes.
+# The server reads the ingestor's live stats (for /api/perf, /api/mqtt/status and
+# /api/healthz) over the compose network on port 8082, with the same token. That
+# port is not published either. The containers share no files: the multibyte
+# capability snapshot goes to analytics over port 8081.
+#
 # Caddy and Mosquitto are optional and live in override files. Select them in .env:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.caddy.yml:docker-compose.mosquitto.yml
 # With neither, the app is published on ${PROD_APP_BIND}:${PROD_APP_PORT} only, which
 # suits an external MQTT broker and a tunnel or reverse proxy in front of it.
 #
+# config.json and theme.json are read from ${PROD_DATA_DIR}, which is mounted at
+# /app/data in every container. With no config.json everything starts on defaults.
+#
 # Postgres data lives in the pgdata named volume. Back it up with pg_dump, not by
 # copying files.
+
+x-corescope: &corescope
+  image: corescope:latest
+  restart: unless-stopped
+  stop_grace_period: 30s
+  stop_signal: SIGTERM
+  working_dir: /app
+  volumes:
+    - ${PROD_DATA_DIR:-~/meshcore-data}:/app/data
+  environment: &corescope-env
+    DATABASE_URL: postgres://corescope:${POSTGRES_PASSWORD}@postgres:5432/corescope
+    INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?set INTERNAL_API_TOKEN in .env (any long random string)}
+    INTERNAL_API_LISTEN: ":8081"
+    INTERNAL_API_URL: http://analytics:8081
+    INGESTOR_API_URL: http://ingestor:8082
+    TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:?set TELEMETRY_TOKEN in .env (any long random string; Prometheus sends it as a bearer token)}
 
 services:
   postgres:
@@ -26,34 +64,91 @@ services:
       timeout: 5s
       retries: 12
 
-  prod:
-    build:
-      context: .
-      args:
-        APP_VERSION: ${APP_VERSION:-unknown}
-        GIT_COMMIT: ${GIT_COMMIT:-unknown}
-        BUILD_TIME: ${BUILD_TIME:-unknown}
-    image: corescope:latest
-    container_name: corescope-prod
-    restart: unless-stopped
-    stop_grace_period: 30s
-    stop_signal: SIGTERM
+  ingestor:
+    <<: *corescope
+    container_name: corescope-ingestor
+    entrypoint: ["/app/corescope-ingestor"]
+    command: ["-config", "/app/data/config.json"]
     depends_on:
       postgres:
         condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "${PROD_APP_BIND:-127.0.0.1}:${PROD_APP_PORT:-3000}:3000"
-    volumes:
-      - ${PROD_DATA_DIR:-~/meshcore-data}:/app/data
+      - "${METRICS_BIND:-127.0.0.1}:9102:9102"
     environment:
+      <<: *corescope-env
+      TELEMETRY_LISTEN: ":9102"
+      INGESTOR_API_LISTEN: ":8082"
+
+  analytics:
+    <<: *corescope
+    container_name: corescope-analytics
+    entrypoint: ["/app/corescope-analytics"]
+    command: ["-config", "/app/data/config.json"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ingestor:
+        condition: service_started
+    ports:
+      - "${METRICS_BIND:-127.0.0.1}:9103:9103"
+    environment:
+      <<: *corescope-env
+      TELEMETRY_LISTEN: ":9103"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 150s
+
+  prod:
+    <<: *corescope
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-unknown}
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+        BUILD_TIME: ${BUILD_TIME:-unknown}
+    container_name: corescope-prod
+    entrypoint: ["/app/corescope-server"]
+    command: ["-config-dir", "/app", "-public", "/app/public", "-port", "3000"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ingestor:
+        condition: service_started
+      analytics:
+        condition: service_started
+    ports:
+      - "${METRICS_BIND:-127.0.0.1}:9101:9101"
+    environment:
+      <<: *corescope-env
       NODE_ENV: production
-      DISABLE_MOSQUITTO: "true"
-      DISABLE_CADDY: "true"
-      DATABASE_URL: postgres://corescope:${POSTGRES_PASSWORD}@postgres:5432/corescope
+      TELEMETRY_LISTEN: ":9101"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/stats"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  proxy:
+    image: caddy:2-alpine
+    container_name: corescope-proxy
+    restart: unless-stopped
+    depends_on:
+      prod:
+        condition: service_started
+    ports:
+      - "${PROD_APP_BIND:-127.0.0.1}:${PROD_APP_PORT:-3000}:80"
+      - "${METRICS_BIND:-127.0.0.1}:${PROXY_METRICS_PORT:-9180}:9180"
+    environment:
+      TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:?set TELEMETRY_TOKEN in .env (any long random string; Prometheus sends it as a bearer token)}
+    volumes:
+      - ./docker/Caddyfile.compose:/etc/caddy/Caddyfile:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:80/api/stats"]
       interval: 30s
       timeout: 5s
       retries: 3

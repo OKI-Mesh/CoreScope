@@ -3,123 +3,73 @@ package main
 import (
 	"encoding/json"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
 
-// TestReadIngestorIOSample_FileMissing — negative path: stats file absent
-// must produce a nil sample (and the /api/perf/io endpoint must omit the
-// ingestor block). Issue #1167 must-fix #4.
-func TestReadIngestorIOSample_FileMissing(t *testing.T) {
-	t.Setenv("CORESCOPE_INGESTOR_STATS", "/nonexistent/path/corescope-ingestor-stats.json")
-	if got := readIngestorIOSample(); got != nil {
-		t.Fatalf("expected nil for missing file, got %+v", got)
-	}
-
-	_, router := setupTestServer(t)
+func perfIOBody(t *testing.T, srv *Server) map[string]interface{} {
+	t.Helper()
 	req := httptest.NewRequest("GET", "/api/perf/io", nil)
 	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	srv.handlePerfIO(w, req)
 	var body map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("invalid JSON: %v", err)
 	}
-	if _, ok := body["ingestor"]; ok {
-		t.Errorf("expected NO ingestor block when stats file missing, got: %v", body["ingestor"])
+	return body
+}
+
+// TestIngestorIOSample_NotConfigured: with no ingestor client the sample is nil
+// and /api/perf/io omits the ingestor block. Issue #1167 must-fix #4.
+func TestIngestorIOSample_NotConfigured(t *testing.T) {
+	srv := &Server{}
+	if got := srv.ingestorIOSample(t.Context()); got != nil {
+		t.Fatalf("expected nil without an ingestor, got %+v", got)
+	}
+	if _, ok := perfIOBody(t, srv)["ingestor"]; ok {
+		t.Error("expected no ingestor block when the ingestor is not configured")
 	}
 }
 
-// TestReadIngestorIOSample_Unparseable — negative path: malformed JSON must
-// produce nil. Issue #1167 must-fix #4.
-func TestReadIngestorIOSample_Unparseable(t *testing.T) {
-	dir := t.TempDir()
-	statsPath := filepath.Join(dir, "ingestor-stats.json")
-	if err := os.WriteFile(statsPath, []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
+// TestIngestorIOSample_Unreachable: an ingestor that does not answer yields nil,
+// not an error and not stale numbers.
+func TestIngestorIOSample_Unreachable(t *testing.T) {
+	srv := &Server{}
+	f := startIngestorFake(t)
+	srv.ingestor = f.client(t, 0)
+	f.Latest.Store(ioStats(time.Now(), 200))
+	if got := srv.ingestorIOSample(t.Context()); got == nil {
+		t.Fatal("expected the sample while the ingestor is up")
 	}
-	t.Setenv("CORESCOPE_INGESTOR_STATS", statsPath)
-
-	if got := readIngestorIOSample(); got != nil {
-		t.Fatalf("expected nil for unparseable JSON, got %+v", got)
-	}
-}
-
-// TestReadIngestorIOSample_StaleBeyondThreshold — freshness guard: a snapshot
-// whose sampledAt is older than the staleness threshold (5×default writer
-// interval = 5s; we use 5 minutes here for clear margin) MUST be dropped, not
-// served as live ingestor I/O. Issue #1167 must-fix #1.
-func TestReadIngestorIOSample_StaleBeyondThreshold(t *testing.T) {
-	dir := t.TempDir()
-	statsPath := filepath.Join(dir, "ingestor-stats.json")
-	staleAt := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
-	stub := `{
-		"sampledAt": "` + staleAt + `",
-		"tx_inserted": 0,
-		"backfillUpdates": {},
-		"procIO": {
-			"readBytesPerSec": 100,
-			"writeBytesPerSec": 200,
-			"cancelledWriteBytesPerSec": 0,
-			"syscallsRead": 5,
-			"syscallsWrite": 6,
-			"sampledAt": "` + staleAt + `"
-		}
-	}`
-	if err := os.WriteFile(statsPath, []byte(stub), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CORESCOPE_INGESTOR_STATS", statsPath)
-
-	if got := readIngestorIOSample(); got != nil {
-		t.Fatalf("expected nil for stale snapshot (>threshold), got %+v", got)
-	}
-
-	// And the endpoint must omit `ingestor` entirely.
-	_, router := setupTestServer(t)
-	req := httptest.NewRequest("GET", "/api/perf/io", nil)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-	var body map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("invalid JSON: %v", err)
-	}
-	if _, ok := body["ingestor"]; ok {
-		t.Errorf("stale ingestor must be dropped, got: %v", body["ingestor"])
+	dead := startIngestorFake(t)
+	srv.ingestor = dead.client(t, 0)
+	if got := srv.ingestorIOSample(t.Context()); got != nil {
+		t.Fatalf("expected nil before the ingestor has produced a sample, got %+v", got)
 	}
 }
 
-// TestReadIngestorIOSample_FreshIsServed — positive path: a snapshot with
-// sampledAt <threshold old MUST still be served. Companion to the freshness
-// guard test above. Issue #1167 must-fix #1.
-func TestReadIngestorIOSample_FreshIsServed(t *testing.T) {
-	dir := t.TempDir()
-	statsPath := filepath.Join(dir, "ingestor-stats.json")
-	freshAt := time.Now().UTC().Format(time.RFC3339)
-	stub := `{
-		"sampledAt": "` + freshAt + `",
-		"tx_inserted": 0,
-		"backfillUpdates": {},
-		"procIO": {
-			"readBytesPerSec": 100,
-			"writeBytesPerSec": 200,
-			"cancelledWriteBytesPerSec": 0,
-			"syscallsRead": 5,
-			"syscallsWrite": 6,
-			"sampledAt": "` + freshAt + `"
-		}
-	}`
-	if err := os.WriteFile(statsPath, []byte(stub), 0o600); err != nil {
-		t.Fatal(err)
+// TestIngestorIOSample_StaleBeyondThreshold: a sample older than the staleness
+// threshold is dropped, not served as live ingestor I/O. Issue #1167 must-fix #1.
+func TestIngestorIOSample_StaleBeyondThreshold(t *testing.T) {
+	srv := &Server{}
+	serveIngestorStats(t, srv, ioStats(time.Now().Add(-5*time.Minute), 200))
+	if got := srv.ingestorIOSample(t.Context()); got != nil {
+		t.Fatalf("expected nil for a stale sample, got %+v", got)
 	}
-	t.Setenv("CORESCOPE_INGESTOR_STATS", statsPath)
+	if _, ok := perfIOBody(t, srv)["ingestor"]; ok {
+		t.Error("a stale ingestor must be dropped from /api/perf/io")
+	}
+}
 
-	got := readIngestorIOSample()
+// TestIngestorIOSample_FreshIsServed: a recent sample is served.
+func TestIngestorIOSample_FreshIsServed(t *testing.T) {
+	srv := &Server{}
+	serveIngestorStats(t, srv, ioStats(time.Now(), 200))
+	got := srv.ingestorIOSample(t.Context())
 	if got == nil {
-		t.Fatalf("expected non-nil for fresh snapshot, got nil")
+		t.Fatal("expected the fresh sample, got nil")
 	}
 	if got.WriteBytesPerSec != 200 {
-		t.Errorf("expected writeBytesPerSec=200, got %v", got.WriteBytesPerSec)
+		t.Errorf("writeBytesPerSec = %v, want 200", got.WriteBytesPerSec)
 	}
 }

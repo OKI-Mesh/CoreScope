@@ -20,9 +20,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/analyticsapi"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
-	"github.com/OKI-Mesh/CoreScope/internal/mbcapqueue"
+	"github.com/OKI-Mesh/CoreScope/internal/multibyte"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"golang.org/x/sync/singleflight"
 )
@@ -187,6 +189,12 @@ func (tx *StoreTx) ParsedDecoded() map[string]interface{} {
 // All other locks are acquired independently (no nesting).
 // When adding new lock acquisitions, respect this ordering.
 type PacketStore struct {
+	// analytics receives the multi-byte capability snapshot to persist. Nil when
+	// the internal API is not configured. mbPublishing is set while a send is in
+	// flight.
+	analytics    *analyticsapi.Client
+	mbPublishing atomic.Bool
+
 	mu            sync.RWMutex
 	db            *database.DB
 	packets       []*StoreTx                       // sorted by first_seen ASC (oldest first; newest at tail)
@@ -406,7 +414,7 @@ type PacketStore struct {
 	// Accessed via atomic.Pointer because async rebuilds (path_inspect.go
 	// ensureNeighborGraph) and ingest-time readers race on the pointer
 	// (issue #1203 sub-fix).
-	graph atomic.Pointer[NeighborGraph]
+	graph atomic.Pointer[neighbors.Graph]
 
 	// Singleflight state for ensureNeighborGraph. These were package-globals
 	// in #1203 r0 — moved to per-store fields (PR #1208 review) so parallel
@@ -1647,7 +1655,7 @@ func (s *PacketStore) GetStoreStats(ctx context.Context) (*Stats, error) {
 	}
 
 	now := time.Now()
-	activeSince := now.Add(-7 * 24 * time.Hour)
+	activeSince := now.Add(-s.config.ActiveWindow())
 
 	// Observation counts (#1910). Three cases, and only the cold one makes the
 	// caller wait:
@@ -2565,8 +2573,8 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 
 	// Per #1287 (Option 4): the server NEVER writes to the DB and
 	// NEVER mutates the in-memory neighbor graph incrementally. The
-	// ingestor owns neighbor_edges; recompNeighborGraph re-reads the
-	// snapshot every 60s and atomic-swaps it into s.graph. We also no
+	// rollup stores the neighbor links; the reloader rebuilds the graph from
+	// them every 60s and atomic-swaps it into s.graph. We also no
 	// longer persist resolved_path here — the ingestor (which already
 	// sees every observation) owns that write too.
 	_ = broadcastRP // resolved path is still computed in-memory (above) for live broadcast; no SQL write.
@@ -2748,9 +2756,9 @@ func (s *PacketStore) IngestNewObservations(ctx context.Context, sinceObsID int6
 	}
 
 	// Per #1287 (Option 4): server never writes to the DB and never
-	// mutates the in-memory neighbor graph incrementally — the
-	// ingestor owns both. recompNeighborGraph re-reads the snapshot
-	// every 60s and atomic-swaps into s.graph.
+	// mutates the in-memory neighbor graph incrementally. The reloader
+	// rebuilds it from the stored links every 60s and atomic-swaps it into
+	// s.graph.
 	_ = obsRPMap // resolved path stays in-memory for broadcast; no SQL write.
 	_ = newObs
 	_ = pm
@@ -6006,6 +6014,11 @@ type prefixMap struct {
 	// contract they do not forward packets. nil/empty preserves the
 	// pre-#1290 behavior (every prefix-matching node is a candidate).
 	nonRelay map[string]struct{}
+	// directory resolves hops; relays holds the nodes it can name, by lowercase
+	// pubkey.
+	directory *neighbors.Directory
+	relays    map[string]*nodeInfo
+	list      []nodeInfo
 }
 
 // markNonRelay registers a set of lowercase pubkeys as listener-only.
@@ -6021,6 +6034,7 @@ func (pm *prefixMap) markNonRelay(pubkeys []string) {
 	for _, pk := range pubkeys {
 		pm.nonRelay[strings.ToLower(pk)] = struct{}{}
 	}
+	pm.directory = directoryOf(pm.list, pm.nonRelay)
 }
 
 // maxPrefixLen caps prefix map entries. MeshCore path hops use 2–6 char
@@ -6029,12 +6043,19 @@ func (pm *prefixMap) markNonRelay(pubkeys []string) {
 const maxPrefixLen = 8
 
 func buildPrefixMap(nodes []nodeInfo) *prefixMap {
-	pm := &prefixMap{m: make(map[string][]nodeInfo, len(nodes)*(maxPrefixLen+1))}
+	pm := &prefixMap{
+		m:         make(map[string][]nodeInfo, len(nodes)*(maxPrefixLen+1)),
+		relays:    make(map[string]*nodeInfo),
+		list:      nodes,
+		directory: directoryOf(nodes, nil),
+	}
 	for _, n := range nodes {
 		if !n.Role.RelaysTraffic() {
 			continue
 		}
 		pk := strings.ToLower(n.PublicKey)
+		relay := n
+		pm.relays[pk] = &relay
 		maxLen := maxPrefixLen
 		if maxLen > len(pk) {
 			maxLen = len(pk)
@@ -6163,253 +6184,6 @@ func (pm *prefixMap) resolve(hop string) *nodeInfo {
 	return &candidates[0]
 }
 
-// resolveWithContext resolves a hop prefix using the neighbor affinity graph
-// for disambiguation when multiple candidates match. It applies a 4-tier
-// priority:
-//
-//	(1) "neighbor_affinity"           — graph score vs context nodes,
-//	                                    requires affinity ≥3× runner-up and
-//	                                    affinityMinObservations
-//	(2) "geo_proximity"               — geographic proximity to GPS context
-//	                                    centroid (only fires when at least
-//	                                    one context node has GPS)
-//	(3) "gps_preference"              — among GPS-having candidates, pick
-//	                                    highest ObservationCount; lex-pubkey
-//	                                    tiebreak for determinism
-//	(4) "observation_count_fallback"  — no GPS available; pick highest
-//	                                    ObservationCount; lex-pubkey tiebreak
-//
-// (Pre-PR #1197/#1198 the tier-3 step was first-GPS-wins and tier-4 was
-// first-slice-element. Both now use observation count + lex tiebreak; the
-// returned method label was renamed accordingly.)
-//
-// contextPubkeys are pubkeys of nodes that provide context for disambiguation
-// (e.g., the originator, observer, or adjacent hops in the path).
-// graph may be nil, in which case tier-1 is skipped.
-func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, graph *NeighborGraph) (*nodeInfo, string, float64) {
-	candidates := pm.relayCandidates(hop)
-	if len(candidates) == 0 {
-		return nil, "no_match", 0
-	}
-	if len(candidates) == 1 {
-		return &candidates[0], "unique_prefix", 1.0
-	}
-
-	// Priority 1: Affinity graph score
-	//
-	// NOTE: We use raw Score() (count × time-decay) here rather than Jaccard
-	// similarity. Jaccard is used at the graph builder level (disambiguate() in
-	// neighbor_graph.go) to resolve ambiguous edges by comparing neighbor-set
-	// overlap. Here, edges are already resolved — we just need to pick the
-	// highest-affinity candidate among them. Raw score is appropriate because
-	// it reflects both observation frequency and recency, which are the right
-	// signals for "which candidate is this hop most likely referring to."
-	//
-	// Issue #1229 (Option C): the raw score is further multiplied by
-	// e.Confidence() — a source-diversity factor in (0,1] derived from the
-	// number of distinct observers that contributed to the edge. Edges seen
-	// by a single observer are discounted to 1/3 weight; edges seen by ≥3
-	// observers saturate at full weight. This stacks with the geo-rejection
-	// filter merged for #1228 to give two independent lines of defense
-	// against cross-region prefix-collision pollution. Backward-compatible
-	// with the persistence format: legacy edges with empty Observers sets
-	// fall back to single-observer weight.
-	if graph != nil && len(contextPubkeys) > 0 {
-		type scored struct {
-			idx   int
-			score float64
-			count int // observation count of the best-scoring edge
-		}
-		now := time.Now()
-		// PERF (#1247): hoist per-context work out of the candidate loop.
-		// The previous shape ran graph.Neighbors(ToLower(ctxPK)) and
-		// re-lowercased candPK on every (cand, ctxPK) pair, then used
-		// strings.EqualFold to compare two already-lowercased pubkeys.
-		// At analytics scale (5k+ contextPubkeys, ~30k resolveHop calls)
-		// this dominated computeAnalyticsTopology / computeAnalyticsRF
-		// CPU time (37% / 55% of those endpoints respectively per
-		// pprof). The new shape:
-		//   1. Lowercases ctx pubkeys at most once per call (skipped
-		//      entirely when the input is already lowercased — the
-		//      common case for analytics callers that go through
-		//      buildHopContextPubkeys).
-		//   2. Lowercases candidate pubkeys at most once per call and
-		//      uses raw == comparisons against NeighborEdge.NodeA/NodeB
-		//      (which makeEdgeKey already lowercases).
-		//   3. Loops outer-ctx / inner-edge / matched-cand-lookup. The
-		//      previous shape was outer-cand / inner-ctx / inner-edge,
-		//      which called graph.Neighbors(ctxPK) — taking the graph
-		//      RLock each time — once per (cand, ctx) pair instead of
-		//      once per ctx.
-		lowerCtx := contextPubkeys
-		needLower := false
-		for _, p := range contextPubkeys {
-			if hasUpperASCII(p) {
-				needLower = true
-				break
-			}
-		}
-		if needLower {
-			lowerCtx = make([]string, len(contextPubkeys))
-			for i, p := range contextPubkeys {
-				lowerCtx[i] = strings.ToLower(p)
-			}
-		}
-		candPKs := make([]string, len(candidates))
-		bestScores := make([]float64, len(candidates))
-		bestCounts := make([]int, len(candidates))
-		needLowerCand := false
-		for i, c := range candidates {
-			if hasUpperASCII(c.PublicKey) {
-				needLowerCand = true
-				break
-			}
-			candPKs[i] = c.PublicKey
-		}
-		if needLowerCand {
-			for i, c := range candidates {
-				candPKs[i] = strings.ToLower(c.PublicKey)
-			}
-		}
-		candByPK := make(map[string]int, len(candidates))
-		for i, pk := range candPKs {
-			candByPK[pk] = i
-		}
-		for _, ctxPK := range lowerCtx {
-			for _, e := range graph.Neighbors(ctxPK) {
-				if e.Ambiguous {
-					continue
-				}
-				otherPK := e.NodeA
-				if otherPK == ctxPK {
-					otherPK = e.NodeB
-				}
-				ci, ok := candByPK[otherPK]
-				if !ok {
-					continue
-				}
-				s := e.Score(now) * e.Confidence()
-				if s > bestScores[ci] {
-					bestScores[ci] = s
-					bestCounts[ci] = e.Count
-				}
-			}
-		}
-		var scores []scored
-		for i, s := range bestScores {
-			if s > 0 {
-				scores = append(scores, scored{i, s, bestCounts[i]})
-			}
-		}
-
-		if len(scores) >= 1 {
-			// Sort descending
-			for i := 0; i < len(scores)-1; i++ {
-				for j := i + 1; j < len(scores); j++ {
-					if scores[j].score > scores[i].score {
-						scores[i], scores[j] = scores[j], scores[i]
-					}
-				}
-			}
-			best := scores[0]
-			// Require both score ratio ≥ 3× AND minimum observations (mirrors
-			// disambiguate() in neighbor_graph.go which checks affinityMinObservations).
-			if best.count >= affinityMinObservations &&
-				(len(scores) == 1 || best.score >= affinityConfidenceRatio*scores[1].score) {
-				return &candidates[best.idx], "neighbor_affinity", best.score
-			}
-			// Scores too close — fall through to lower-priority strategies
-		}
-	}
-
-	// Priority 2: Geographic proximity (if context pubkeys have GPS and candidates have GPS)
-	if len(contextPubkeys) > 0 {
-		// Find GPS positions of context nodes from the prefix map or candidates
-		// We need nodeInfo for context pubkeys — look them up
-		var contextLat, contextLon float64
-		var contextGPSCount int
-		for _, ctxPK := range contextPubkeys {
-			ctxLower := strings.ToLower(ctxPK)
-			if infos, ok := pm.m[ctxLower]; ok && len(infos) == 1 && infos[0].HasGPS {
-				contextLat += infos[0].Lat
-				contextLon += infos[0].Lon
-				contextGPSCount++
-			}
-		}
-		if contextGPSCount > 0 {
-			contextLat /= float64(contextGPSCount)
-			contextLon /= float64(contextGPSCount)
-
-			bestIdx := -1
-			bestDist := math.MaxFloat64
-			for i, cand := range candidates {
-				if !cand.HasGPS {
-					continue
-				}
-				d := geoDistApprox(contextLat, contextLon, cand.Lat, cand.Lon)
-				if d < bestDist {
-					bestDist = d
-					bestIdx = i
-				}
-			}
-			if bestIdx >= 0 {
-				return &candidates[bestIdx], "geo_proximity", 0
-			}
-		}
-	}
-
-	// Priority 3: GPS preference. Among GPS-having candidates, prefer the one
-	// with the highest observation count (recent/active evidence) rather than
-	// slice/DB-insertion order. Ties on count are broken by lexicographically
-	// smallest PublicKey for full determinism. See #1197.
-	bestGPSIdx := -1
-	for i := range candidates {
-		if !candidates[i].HasGPS {
-			continue
-		}
-		if bestGPSIdx < 0 || betterByObsCount(&candidates[i], &candidates[bestGPSIdx]) {
-			bestGPSIdx = i
-		}
-	}
-	if bestGPSIdx >= 0 {
-		return &candidates[bestGPSIdx], "gps_preference", 0
-	}
-
-	// Priority 4: Fallback — pick the candidate with the highest observation
-	// count (no GPS available on any candidate). Avoids slice-order
-	// arbitrariness. Ties on count are broken by lexicographically smallest
-	// PublicKey. Method label "observation_count_fallback" — the previous
-	// "first_match" was misleading after the tier-4 algorithm changed in
-	// PR #1198 (adversarial r1 #2).
-	bestIdx := 0
-	for i := 1; i < len(candidates); i++ {
-		if betterByObsCount(&candidates[i], &candidates[bestIdx]) {
-			bestIdx = i
-		}
-	}
-	return &candidates[bestIdx], "observation_count_fallback", 0
-}
-
-// betterByObsCount reports whether candidate a should beat b under the
-// tier-3/4 selection rule: higher ObservationCount wins; ties go to the
-// lexicographically smaller PublicKey for determinism. Pointer receivers
-// avoid value-copying nodeInfo (string + 2 floats + time.Time + int) on
-// the hot resolve path. See #1197 (adversarial r1 #6, carmack r1 #4).
-func betterByObsCount(a, b *nodeInfo) bool {
-	if a.ObservationCount != b.ObservationCount {
-		return a.ObservationCount > b.ObservationCount
-	}
-	return a.PublicKey < b.PublicKey
-}
-
-// geoDistApprox returns an approximate distance between two lat/lon points
-// (equirectangular approximation, sufficient for relative comparison).
-func geoDistApprox(lat1, lon1, lat2, lon2 float64) float64 {
-	dLat := (lat2 - lat1) * math.Pi / 180
-	dLon := (lon2 - lon1) * math.Pi / 180 * math.Cos((lat1+lat2)/2*math.Pi/180)
-	return math.Sqrt(dLat*dLat + dLon*dLon)
-}
-
 func parsePathJSON(pathJSON string) []string {
 	if pathJSON == "" || pathJSON == "[]" {
 		return nil
@@ -6490,7 +6264,7 @@ func (s *PacketStore) computeAnalyticsTopology(ctx context.Context, region, area
 	// Read before taking s.mu: no DB access under the lock.
 	uniqueNodes := 0
 	if s.db != nil {
-		if stats, err := s.db.GetEntityCounts(ctx, time.Now().Add(-7*24*time.Hour)); err == nil {
+		if stats, err := s.db.GetEntityCounts(ctx, time.Now().Add(-s.config.ActiveWindow())); err == nil {
 			uniqueNodes = stats.ActiveNodes
 		}
 	}
@@ -7367,11 +7141,10 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(ctx context.Contex
 	s.mbCapSnapshot = mbEntries
 	s.mbCapIndex = mbIdx
 	s.cacheMu.Unlock()
-	// Publish snapshot to the on-disk handoff so the ingestor can
-	// persist it (#1289/#1324: server is read-only; persistence is the
-	// ingestor's job). Best-effort — a write failure here does not
-	// affect serving (the in-memory index above is the read path).
-	s.publishMultibyteCapSnapshot(s.config.SnapshotDir, mbEntries)
+	// Send the snapshot to analytics to persist (#1289/#1324: the server is
+	// read-only). Best-effort: a failure does not affect serving, because the
+	// in-memory index above is the read path.
+	s.publishMultibyteCapSnapshot(mbEntries)
 
 	return result
 }
@@ -8307,30 +8080,33 @@ func (s *PacketStore) loadMultibyteCapFromDB(ctx context.Context) {
 	log.Printf("[multibyte] loaded %d capability entries from DB", len(entries))
 }
 
-// publishMultibyteCapSnapshot writes the analytics-cycle output to the
-// on-disk handoff (internal/mbcapqueue). The ingestor's
-// RunMultibyteCapPersist consumes the file and writes confirmed /
-// suspected entries to the DB.
+// publishMultibyteCapSnapshot sends the analytics-cycle capabilities to the
+// analytics service, which stores them.
 //
 // INVARIANT (#1289/#1324): the server is the read path and its pool is
 // read-only (OpenReadOnly). It MUST NOT execute any UPDATE on
-// nodes.multibyte_* — see readonly_invariant_test.go. This helper is
-// the only side-effect path for capability data leaving the server.
-func (s *PacketStore) publishMultibyteCapSnapshot(path string, entries []MultiByteCapEntry) {
-	if s.db == nil {
+// nodes.multibyte_* — see readonly_invariant_test.go. This helper is the only
+// path for capability data leaving the server.
+//
+// The send is best-effort and runs in the background, so a slow or absent
+// analytics service never holds up serving. While one send is in flight the next
+// is skipped; the next cycle sends a fresh snapshot anyway.
+func (s *PacketStore) publishMultibyteCapSnapshot(entries []MultiByteCapEntry) {
+	if s.analytics == nil || !s.mbPublishing.CompareAndSwap(false, true) {
 		return
 	}
-	out := make([]mbcapqueue.Entry, 0, len(entries))
+	snap := make(multibyte.Snapshot, 0, len(entries))
 	for _, e := range entries {
-		out = append(out, mbcapqueue.Entry{
-			PublicKey: e.PublicKey,
-			Status:    e.Status,
-			Evidence:  e.Evidence,
-		})
+		snap = append(snap, multibyte.Entry{PublicKey: e.PublicKey, Status: e.Status, Evidence: e.Evidence})
 	}
-	if err := mbcapqueue.WriteSnapshot(path, mbcapqueue.Snapshot{Entries: out}); err != nil {
-		log.Printf("[multibyte] publish snapshot: %v", err)
-	}
+	go func() {
+		defer s.mbPublishing.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := s.analytics.SubmitMultibyte(ctx, snap); err != nil {
+			log.Printf("[multibyte] publish snapshot: %v", err)
+		}
+	}()
 }
 
 // --- Multi-Byte Capability Inference ---

@@ -1,17 +1,15 @@
 package main
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 func TestRankDeclaredRegionsPrefersWidelyDeclared(t *testing.T) {
@@ -73,39 +71,22 @@ func TestRankDeclaredRegionsDropsUnacceptableNames(t *testing.T) {
 	}
 }
 
-func TestSplitDeclaredRegionsCSV(t *testing.T) {
-	// Exact inverse of the strings.Join the ingestor writes the column with.
-	got := splitDeclaredRegionsCSV(" be , eu ,, nl ")
-	want := []string{"be", "eu", "nl"}
-	if len(got) != len(want) {
-		t.Fatalf("splitDeclaredRegionsCSV = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("splitDeclaredRegionsCSV = %v, want %v", got, want)
-		}
-	}
-	if n := len(splitDeclaredRegionsCSV("")); n != 0 {
-		t.Errorf("empty csv produced %d entries, want 0", n)
-	}
-}
-
-func TestRegionKeySetExplicitOnlyWhenDisabled(t *testing.T) {
-	// Derivation off: the snapshot must be exactly what loadRegionKeys built,
-	// and refreshDerived must be a no-op rather than a quiet opt-in.
+func TestRegionKeySetConfiguredOnlyWhenDisabled(t *testing.T) {
+	// Derivation off: the keys must be exactly what hashRegions configured, and
+	// refreshDerived must be a no-op rather than a quiet opt-in.
 	cfg := &Config{HashRegions: []string{"#be"}}
 	set := newRegionKeySet(cfg)
 	set.refreshDerived([]string{"behss", "fm-112"})
 
-	snap := set.snapshot()
-	if len(snap.all) != 1 {
-		t.Fatalf("len(all) = %d, want 1 — refreshDerived must not add keys when disabled", len(snap.all))
+	keys := set.snapshot()
+	if keys.Len() != 1 {
+		t.Fatalf("Len = %d, want 1 — refreshDerived must not add keys when disabled", keys.Len())
 	}
-	if _, ok := snap.all["#be"]; !ok {
-		t.Error("want the explicit #be key present")
+	if !keys.Has("#be") {
+		t.Error("want the configured #be key present")
 	}
-	if !snap.isExplicit("#be") {
-		t.Error("isExplicit(#be) = false, want true")
+	if !keys.Configured("#be") {
+		t.Error("Configured(#be) = false, want true")
 	}
 }
 
@@ -115,20 +96,20 @@ func TestRegionKeySetMergesDerivedWhenEnabled(t *testing.T) {
 		AutoRegionKeys: &AutoRegionKeysConfig{Enabled: true},
 	}
 	set := newRegionKeySet(cfg)
-	set.refreshDerived([]string{"behss", "be"}) // "be" duplicates the explicit key
+	set.refreshDerived([]string{"behss", "be"}) // "be" duplicates the configured key
 
-	snap := set.snapshot()
-	if len(snap.all) != 2 {
-		t.Fatalf("len(all) = %d, want 2 (#be explicit + #behss derived), got keys %v", len(snap.all), keyNames(snap))
+	keys := set.snapshot()
+	if keys.Len() != 2 {
+		t.Fatalf("Len = %d, want 2 (#be configured + #behss derived), got keys %v", keys.Len(), keys.Names())
 	}
-	if _, ok := snap.all["#behss"]; !ok {
-		t.Errorf("want the derived #behss key present, got %v", keyNames(snap))
+	if !keys.Has("#behss") {
+		t.Errorf("want the derived #behss key present, got %v", keys.Names())
 	}
-	if snap.isExplicit("#behss") {
-		t.Error("isExplicit(#behss) = true, want false — a derived key is not operator config")
+	if keys.Configured("#behss") {
+		t.Error("Configured(#behss) = true, want false — a derived key is not operator config")
 	}
-	if !snap.isExplicit("#be") {
-		t.Error("isExplicit(#be) = false, want true — an explicit key must not be demoted by a duplicate declaration")
+	if !keys.Configured("#be") {
+		t.Error("Configured(#be) = false, want true — a configured key must not be demoted by a duplicate declaration")
 	}
 }
 
@@ -140,155 +121,25 @@ func TestRegionKeySetRefreshReplacesRatherThanAccumulates(t *testing.T) {
 	set.refreshDerived([]string{"aa"})
 	set.refreshDerived([]string{"bb"})
 
-	snap := set.snapshot()
-	if _, ok := snap.all["#aa"]; ok {
+	keys := set.snapshot()
+	if keys.Has("#aa") {
 		t.Error("want #aa gone after a refresh that no longer lists it")
 	}
-	if _, ok := snap.all["#bb"]; !ok {
+	if !keys.Has("#bb") {
 		t.Error("want #bb present after the refresh that lists it")
 	}
 }
 
 func TestRegionKeySetSnapshotIsStable(t *testing.T) {
-	// A snapshot handed to a packet must not change under it mid-match.
+	// Keys handed to a packet must not change under it mid-match.
 	cfg := &Config{AutoRegionKeys: &AutoRegionKeysConfig{Enabled: true}}
 	set := newRegionKeySet(cfg)
 	set.refreshDerived([]string{"aa"})
 	held := set.snapshot()
 	set.refreshDerived([]string{"bb"})
 
-	if _, ok := held.all["#aa"]; !ok {
-		t.Error("the held snapshot lost #aa — snapshots must be immutable, not aliases of live state")
-	}
-}
-
-// keyNames is a test helper for readable failure messages.
-func keyNames(s *regionKeySnapshot) []string {
-	out := make([]string, 0, len(s.all))
-	for k := range s.all {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// codeFor derives the on-wire code1 a sender in region `name` would emit for
-// this payload - the same computation matchingRegions inverts. Used to build
-// packets that genuinely belong to a region rather than asserting on a
-// hardcoded string.
-func codeFor(name string, payloadType byte, payload []byte) string {
-	if !strings.HasPrefix(name, "#") {
-		name = "#" + name
-	}
-	sum := sha256.Sum256([]byte(name))
-	mac := hmac.New(sha256.New, sum[:16])
-	mac.Write([]byte{payloadType})
-	mac.Write(payload)
-	h := mac.Sum(nil)
-	code := uint16(h[0]) | uint16(h[1])<<8
-	switch code {
-	case 0:
-		code = 1
-	case 0xFFFF:
-		code = 0xFFFE
-	}
-	return strings.ToUpper(hex.EncodeToString([]byte{byte(code & 0xFF), byte(code >> 8)}))
-}
-
-func TestScopeMatchUniqueNamesTheRegion(t *testing.T) {
-	payload := []byte{0xDE, 0xAD, 0xBE, 0xEF}
-	cfg := &Config{HashRegions: []string{"#be"}}
-	set := newRegionKeySet(cfg)
-	code := codeFor("#be", 5, payload)
-
-	got := set.snapshot().match(5, payload, code)
-	if got.Name != "#be" {
-		t.Errorf("Name = %q, want %q", got.Name, "#be")
-	}
-	if got.Reason != scopeReasonUnique {
-		t.Errorf("Reason = %q, want %q", got.Reason, scopeReasonUnique)
-	}
-}
-
-func TestScopeMatchNoKeyMatches(t *testing.T) {
-	cfg := &Config{HashRegions: []string{"#be"}}
-	set := newRegionKeySet(cfg)
-
-	got := set.snapshot().match(5, []byte{1, 2, 3}, "0000")
-	if got.Name != "" || got.Reason != scopeReasonNone {
-		t.Errorf("got %+v, want an empty name with reason %q", got, scopeReasonNone)
-	}
-}
-
-func TestScopeMatchExplicitBeatsDerived(t *testing.T) {
-	// The ambiguity this feature introduces: a derived key collides with an
-	// operator-configured one on this payload. Operator config wins - it is
-	// intent, the derived name is hearsay picked up over RF.
-	payload := []byte{0x01, 0x02, 0x03, 0x04}
-	cfg := &Config{HashRegions: []string{"#be"}, AutoRegionKeys: &AutoRegionKeysConfig{Enabled: true}}
-	set := newRegionKeySet(cfg)
-	code := codeFor("#be", 5, payload)
-
-	// Force the collision rather than searching for a natural one: inject a
-	// derived key whose bytes are the explicit key's, so both match.
-	snap := set.snapshot()
-	collide := make(map[string][]byte, len(snap.all)+1)
-	for k, v := range snap.all {
-		collide[k] = v
-	}
-	collide["#collider"] = snap.all["#be"]
-	forced := &regionKeySnapshot{all: collide, explicit: snap.explicit}
-
-	got := forced.match(5, payload, code)
-	if got.Name != "#be" {
-		t.Errorf("Name = %q, want %q - the explicit key must win", got.Name, "#be")
-	}
-	if got.Reason != scopeReasonExplicitOverDerived {
-		t.Errorf("Reason = %q, want %q", got.Reason, scopeReasonExplicitOverDerived)
-	}
-	if len(got.Candidates) != 2 {
-		t.Errorf("Candidates = %v, want both names recorded for the log", got.Candidates)
-	}
-}
-
-func TestScopeMatchTwoExplicitKeysStayAmbiguous(t *testing.T) {
-	// Two equally-sourced candidates: naming either would be a guess, and
-	// naming wrongly is worse than not naming. This is #1609's rule, unchanged.
-	payload := []byte{0x09, 0x08, 0x07}
-	cfg := &Config{HashRegions: []string{"#be", "#eu"}}
-	set := newRegionKeySet(cfg)
-	code := codeFor("#be", 5, payload)
-
-	snap := set.snapshot()
-	collide := map[string][]byte{"#be": snap.all["#be"], "#eu": snap.all["#be"]}
-	forced := &regionKeySnapshot{all: collide, explicit: snap.explicit}
-
-	got := forced.match(5, payload, code)
-	if got.Name != "" {
-		t.Errorf("Name = %q, want empty - two explicit candidates must abstain", got.Name)
-	}
-	if got.Reason != scopeReasonAmbiguous {
-		t.Errorf("Reason = %q, want %q", got.Reason, scopeReasonAmbiguous)
-	}
-}
-
-func TestScopeMatchTwoDerivedKeysStayAmbiguous(t *testing.T) {
-	// The tier-3 case, deliberately NOT resolved in M2. It must abstain rather
-	// than pick, and the reason must say ambiguous so the log can measure how
-	// often this happens before tier 3 is built.
-	payload := []byte{0x11, 0x22}
-	cfg := &Config{AutoRegionKeys: &AutoRegionKeysConfig{Enabled: true}}
-	set := newRegionKeySet(cfg)
-	set.refreshDerived([]string{"aa", "bb"})
-
-	snap := set.snapshot()
-	collide := map[string][]byte{"#aa": snap.all["#aa"], "#bb": snap.all["#aa"]}
-	forced := &regionKeySnapshot{all: collide, explicit: snap.explicit}
-	code := codeFor("#aa", 5, payload)
-
-	got := forced.match(5, payload, code)
-	if got.Name != "" || got.Reason != scopeReasonAmbiguous {
-		t.Errorf("got %+v, want an empty name with reason %q", got, scopeReasonAmbiguous)
+	if !held.Has("#aa") {
+		t.Error("the held keys lost #aa — a snapshot must be immutable, not an alias of live state")
 	}
 }
 
@@ -349,8 +200,8 @@ func TestDeclaredRegionSourcesIgnoresWildcard(t *testing.T) {
 // to fill it.
 func insertDeclaredRegions(t *testing.T, s *Store, target, observedAt, regionsCSV string) {
 	t.Helper()
-	count := dbtest.Exec(t, s.db, `INSERT INTO node_declared_regions (target, rx_pubkey, observed_at, ingested_at, regions_csv, truncated)
-	 VALUES ($1, 'rx', $2, $3, $4, FALSE)`, target, observedAt, observedAt, regionsCSV)
+	count := dbtest.Exec(t, s.db, `INSERT INTO node_declared_regions (target, source, rx_pubkey, observed_at, ingested_at, regions, truncated)
+	 VALUES ($1, 'client', 'rx', $2, $3, string_to_array($4, ','), FALSE)`, target, observedAt, observedAt, regionsCSV)
 	if count != 1 {
 		t.Fatalf("expected 1 row to be inserted, got %d", count)
 	}
@@ -363,13 +214,13 @@ func TestRefreshFromStoreIsNoOpWhenDisabled(t *testing.T) {
 
 	cfg := &Config{HashRegions: []string{"#be"}} // autoRegionKeys absent
 	set := newRegionKeySet(cfg)
-	before := len(set.snapshot().all)
+	before := set.snapshot().Len()
 	set.refreshFromStore(ctx, store)
 
-	if got := len(set.snapshot().all); got != before {
+	if got := set.snapshot().Len(); got != before {
 		t.Errorf("key count %d -> %d with autoRegionKeys off, want unchanged", before, got)
 	}
-	if _, ok := set.snapshot().all["#behss"]; ok {
+	if set.snapshot().Has("#behss") {
 		t.Error("a declared name became a key with the feature disabled - this is the safety property the default-off promise rests on")
 	}
 }
@@ -383,13 +234,13 @@ func TestRefreshFromStoreDerivesWhenEnabled(t *testing.T) {
 	ctx := t.Context()
 	set.refreshFromStore(ctx, store)
 
-	snap := set.snapshot()
+	keys := set.snapshot()
 	for _, want := range []string{"#be", "#behss", "#fm-112"} {
-		if _, ok := snap.all[want]; !ok {
-			t.Errorf("want %s in force, got %v", want, keyNames(snap))
+		if !keys.Has(want) {
+			t.Errorf("want %s in force, got %v", want, keys.Names())
 		}
 	}
-	if !snap.isExplicit("#be") || snap.isExplicit("#behss") {
+	if !keys.Configured("#be") || keys.Configured("#behss") {
 		t.Error("tiers crossed: #be must stay explicit, #behss must be derived")
 	}
 }
@@ -405,42 +256,12 @@ func TestRefreshFromStoreHonoursTheCap(t *testing.T) {
 	ctx := t.Context()
 	set.refreshFromStore(ctx, store)
 
-	snap := set.snapshot()
-	if len(snap.all) != 1 {
-		t.Fatalf("keys = %v, want exactly 1 under maxDerived=1", keyNames(snap))
+	keys := set.snapshot()
+	if keys.Len() != 1 {
+		t.Fatalf("keys = %v, want exactly 1 under maxDerived=1", keys.Names())
 	}
-	if _, ok := snap.all["#wide"]; !ok {
-		t.Errorf("keys = %v, want the twice-declared name kept, not a one-off", keyNames(snap))
-	}
-}
-
-// BenchmarkScopeMatch sweeps key-set size because the cost is linear in it and
-// cannot be reduced: code1 is an HMAC over the packet payload, so there is no
-// payload-independent lookup key to index on. The sweep is the evidence for
-// choosing maxDerived, not a single before/after number - the explicit tier's
-// size is operator config and varies per deployment.
-func BenchmarkScopeMatch(b *testing.B) {
-	payload := make([]byte, 51) // a typical GRP_TXT payload
-	for i := range payload {
-		payload[i] = byte(i)
-	}
-	for _, n := range []int{16, 58, 180, 314} {
-		b.Run(fmt.Sprintf("keys=%d", n), func(b *testing.B) {
-			all := make(map[string][]byte, n)
-			explicit := make(map[string]bool, n)
-			for i := 0; i < n; i++ {
-				name := fmt.Sprintf("#r%04d", i)
-				sum := sha256.Sum256([]byte(name))
-				all[name] = sum[:16]
-				explicit[name] = true
-			}
-			snap := &regionKeySnapshot{all: all, explicit: explicit}
-			code := codeFor("#r0000", 5, payload)
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				_ = snap.match(5, payload, code)
-			}
-		})
+	if !keys.Has("#wide") {
+		t.Errorf("keys = %v, want the twice-declared name kept, not a one-off", keys.Names())
 	}
 }
 
@@ -461,12 +282,12 @@ func BenchmarkScopeMatch(b *testing.B) {
 // and #be is the only explicit key here, so there is no second explicit
 // candidate that could make the answer ambiguous.
 func TestRegionKeySetConcurrentRefreshAndMatch(t *testing.T) {
-	const explicitName = "#be"
+	const explicitName types.RegionName = "#be"
 	payload := []byte{0x11, 0x22, 0x33, 0x44}
-	code1 := codeFor(explicitName, 5, payload)
+	code1 := scopes.KeyFor(explicitName).Code(5, payload).String()
 
 	set := newRegionKeySet(&Config{
-		HashRegions:    []string{explicitName},
+		HashRegions:    []string{string(explicitName)},
 		AutoRegionKeys: &AutoRegionKeysConfig{Enabled: true},
 	})
 
@@ -485,10 +306,10 @@ func TestRegionKeySetConcurrentRefreshAndMatch(t *testing.T) {
 				}
 				// snapshot() then match() is exactly the ingest hot path:
 				// one atomic load, then reads of the maps it points at.
-				if got := set.snapshot().match(5, payload, code1); got.Name != explicitName && got.Reason != scopeReasonAmbiguous {
+				if got := set.snapshot().Decide(5, payload, code1); got.Name != "#"+explicitName.Key() && got.Reason != scopes.ReasonAmbiguous {
 					// Reported rather than fataled: t.Fatalf from a
 					// non-test goroutine is undefined behaviour.
-					t.Errorf("match during refresh returned %q (%s), want %q", got.Name, got.Reason, explicitName)
+					t.Errorf("match during refresh returned %q (%s), want %q", got.Name, got.Reason, explicitName.Key())
 					return
 				}
 			}
@@ -508,9 +329,9 @@ func TestRegionKeySetConcurrentRefreshAndMatch(t *testing.T) {
 
 	wg.Wait()
 
-	if got := set.snapshot().match(5, payload, code1); got.Name != explicitName {
+	if got := set.snapshot().Decide(5, payload, code1); got.Name != "#"+explicitName.Key() {
 		t.Errorf("after 200 refreshes match = %q (%s), want %q — the explicit tier must survive every swap",
-			got.Name, got.Reason, explicitName)
+			got.Name, got.Reason, "#"+explicitName.Key())
 	}
 }
 
@@ -584,7 +405,7 @@ func TestDeclaredRegionSourcesCountsSpellingsOfOneRegionOnce(t *testing.T) {
 func seedNodeWithConfiguredScope(t *testing.T, s *Store, pubkey string, scopes string, at time.Time) {
 	t.Helper()
 	dbtest.Node(t, s.db, pubkey, "", "", dbtest.Ago(0))
-	if err := s.db.UpdateNodeConfiguredScope(t.Context(), pubkey, scopes, &at); err != nil {
+	if err := s.db.UpsertNeighborsReportRegions(t.Context(), pubkey, "test-observer", normalizeScopeList(scopes), at, at); err != nil {
 		t.Fatalf("seed configured_scope: %v", err)
 	}
 }

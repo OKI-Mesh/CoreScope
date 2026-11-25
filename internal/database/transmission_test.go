@@ -11,6 +11,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -929,14 +930,14 @@ func TestListUnmatchedTransmissions_DB(t *testing.T) {
 	scopeTx(t, db, "um_none", types.RouteTransportFlood, nil, b.Add(3*time.Hour), nil)
 	scopeTx(t, db, "um_named", types.RouteTransportFlood, ptr("#cvg"), b.Add(4*time.Hour), nil)
 
-	ids := func(rows []database.UnmatchedTransmission) []int64 {
+	ids := func(rows []scopes.Candidate) []int64 {
 		out := make([]int64, len(rows))
 		for i, r := range rows {
 			out[i] = r.ID
 		}
 		return out
 	}
-	both := []int{int(types.RouteTransportFlood), int(types.RouteTransportDirect)}
+	both := []types.RouteType{types.RouteTransportFlood, types.RouteTransportDirect}
 
 	got, err := db.ListUnmatchedTransmissions(ctx, b, both, 10)
 	if err != nil {
@@ -949,7 +950,7 @@ func TestListUnmatchedTransmissions_DB(t *testing.T) {
 		t.Errorf("want raw hex AABB, got %q", got[0].RawHex)
 	}
 
-	got, err = db.ListUnmatchedTransmissions(ctx, b, []int{int(types.RouteTransportFlood)}, 10)
+	got, err = db.ListUnmatchedTransmissions(ctx, b, []types.RouteType{types.RouteTransportFlood}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -64,8 +64,8 @@ func TestLoadObservations(t *testing.T) {
 	src := newSnapshot(t,
 		`INSERT INTO nodes (public_key, name, role) VALUES ('aa01', 'Alpha', 'repeater'), ('bb02', 'Beta', 'repeater')`,
 		`INSERT INTO observers (rowid, id, name, iata, last_seen, first_seen) VALUES
-			(1, 'OBS1', 'One', 'CVG', '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z'),
-			(2, 'obs2', 'Two', 'DAY', '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+			(1, 'AB01', 'One', 'CVG', '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(2, 'ab02', 'Two', 'DAY', '2026-04-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type) VALUES
 			(1, '010099', 'h1', '2026-03-01T00:00:00Z', 1, 0),
 			(2, '010099', 'h2', '2026-03-01T00:00:01Z', 1, 0)`,
@@ -81,6 +81,7 @@ func TestLoadObservations(t *testing.T) {
 			(9, 2, 2, NULL, NULL, NULL, NULL, '["aa"]', 1773532807, '["bb02"]', NULL)`)
 	tx := beginTx(t, newTarget(t))
 	report := newReport()
+	rollups := newRollups()
 
 	nodes, err := loadNodes(ctx, src, tx, report)
 	if err != nil {
@@ -90,11 +91,11 @@ func TestLoadObservations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadObservers: %v", err)
 	}
-	transmissions, err := loadTransmissions(ctx, src, tx, nodes, report)
+	transmissions, err := loadTransmissions(ctx, src, tx, nodes, Cutoff{}, rollups, report)
 	if err != nil {
 		t.Fatalf("loadTransmissions: %v", err)
 	}
-	if err := loadObservations(ctx, src, tx, nodes, observers, transmissions, report); err != nil {
+	if err := loadObservations(ctx, src, tx, nodes, observers, transmissions, rollups, report); err != nil {
 		t.Fatalf("loadObservations: %v", err)
 	}
 

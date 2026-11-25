@@ -12,39 +12,12 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getScopeMatchTotals = `-- name: GetScopeMatchTotals :one
-SELECT counting_since, unique_matches, explicit_over_derived, ambiguous, none_matches
-FROM scope_match_totals
-WHERE id = 1
-`
-
-type GetScopeMatchTotalsRow struct {
-	CountingSince       time.Time
-	UniqueMatches       int64
-	ExplicitOverDerived int64
-	Ambiguous           int64
-	NoneMatches         int64
-}
-
-func (q *Queries) GetScopeMatchTotals(ctx context.Context) (GetScopeMatchTotalsRow, error) {
-	row := q.db.QueryRow(ctx, getScopeMatchTotals)
-	var i GetScopeMatchTotalsRow
-	err := row.Scan(
-		&i.CountingSince,
-		&i.UniqueMatches,
-		&i.ExplicitOverDerived,
-		&i.Ambiguous,
-		&i.NoneMatches,
-	)
-	return i, err
-}
-
 const getScopeSummary = `-- name: GetScopeSummary :one
 SELECT
     count(*) FILTER (WHERE route_type = ANY($1::int[])) AS transport_total,
-    count(scope_name) FILTER (WHERE route_type = ANY($1::int[])) AS scoped,
-    count(*) FILTER (WHERE route_type = ANY($1::int[]) AND scope_name IS NULL) AS unscoped,
-    count(*) FILTER (WHERE route_type = ANY($1::int[]) AND scope_name = '') AS unknown_scope,
+    count(scope_match) FILTER (WHERE route_type = ANY($1::int[])) AS scoped,
+    count(*) FILTER (WHERE route_type = ANY($1::int[]) AND scope_match IS NULL) AS unscoped,
+    count(*) FILTER (WHERE route_type = ANY($1::int[]) AND scope_match IN ('none', 'ambiguous')) AS unknown_scope,
     count(*) FILTER (WHERE route_type = ANY($2::int[])) AS non_transport
 FROM transmissions
 WHERE first_seen >= $3::timestamptz
@@ -79,64 +52,35 @@ func (q *Queries) GetScopeSummary(ctx context.Context, arg GetScopeSummaryParams
 	return i, err
 }
 
-const listConfiguredScopes = `-- name: ListConfiguredScopes :many
-SELECT public_key, configured_scope_at, configured_scope::text AS configured_scope
-FROM nodes
-WHERE configured_scope IS NOT NULL
-`
-
-type ListConfiguredScopesRow struct {
-	PublicKey         string
-	ConfiguredScopeAt pgtype.Timestamptz
-	ConfiguredScope   string
-}
-
-func (q *Queries) ListConfiguredScopes(ctx context.Context) ([]ListConfiguredScopesRow, error) {
-	rows, err := q.db.Query(ctx, listConfiguredScopes)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListConfiguredScopesRow{}
-	for rows.Next() {
-		var i ListConfiguredScopesRow
-		if err := rows.Scan(&i.PublicKey, &i.ConfiguredScopeAt, &i.ConfiguredScope); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listLatestDeclaredRegions = `-- name: ListLatestDeclaredRegions :many
-SELECT DISTINCT ON (target) target, observed_at, regions_csv, truncated
+const listCurrentDeclaredRegions = `-- name: ListCurrentDeclaredRegions :many
+SELECT DISTINCT ON (lower(target)) lower(target)::text AS target, observed_at, regions::text[] AS regions, truncated
 FROM node_declared_regions
-ORDER BY target, observed_at DESC
+ORDER BY lower(target), observed_at DESC, (source = 'neighbors_report') DESC
 `
 
-type ListLatestDeclaredRegionsRow struct {
+type ListCurrentDeclaredRegionsRow struct {
 	Target     string
 	ObservedAt time.Time
-	RegionsCsv string
+	Regions    []string
 	Truncated  bool
 }
 
-func (q *Queries) ListLatestDeclaredRegions(ctx context.Context) ([]ListLatestDeclaredRegionsRow, error) {
-	rows, err := q.db.Query(ctx, listLatestDeclaredRegions)
+// The newest answer for each target across both sources. Targets are compared in
+// lower case because client answers arrive with the casing the collector used.
+// When two answers are equally new, the neighbors report wins.
+func (q *Queries) ListCurrentDeclaredRegions(ctx context.Context) ([]ListCurrentDeclaredRegionsRow, error) {
+	rows, err := q.db.Query(ctx, listCurrentDeclaredRegions)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListLatestDeclaredRegionsRow{}
+	items := []ListCurrentDeclaredRegionsRow{}
 	for rows.Next() {
-		var i ListLatestDeclaredRegionsRow
+		var i ListCurrentDeclaredRegionsRow
 		if err := rows.Scan(
 			&i.Target,
 			&i.ObservedAt,
-			&i.RegionsCsv,
+			&i.Regions,
 			&i.Truncated,
 		); err != nil {
 			return nil, err
@@ -152,9 +96,9 @@ func (q *Queries) ListLatestDeclaredRegions(ctx context.Context) ([]ListLatestDe
 const listScopeAdvertsByRole = `-- name: ListScopeAdvertsByRole :many
 SELECT
     COALESCE(NULLIF(n.role, ''), 'unknown')::text AS role,
-    count(*) FILTER (WHERE t.scope_name IS NULL) AS unscoped,
-    count(*) FILTER (WHERE t.scope_name = '') AS unknown_scope,
-    count(*) FILTER (WHERE t.scope_name <> '') AS named
+    count(*) FILTER (WHERE t.scope_match IS NULL) AS unscoped,
+    count(*) FILTER (WHERE t.scope_match IN ('none', 'ambiguous')) AS unknown_scope,
+    count(*) FILTER (WHERE t.scope_name IS NOT NULL) AS named
 FROM transmissions t
 LEFT JOIN nodes n ON n.public_key = t.from_pubkey
 WHERE t.payload_type = $1::int
@@ -177,7 +121,7 @@ type ListScopeAdvertsByRoleRow struct {
 	Named        int64
 }
 
-// #1979: flood adverts by sender role, split by the three scope_name states.
+// #1979: flood adverts by sender role, split by the three scope states.
 func (q *Queries) ListScopeAdvertsByRole(ctx context.Context, arg ListScopeAdvertsByRoleParams) ([]ListScopeAdvertsByRoleRow, error) {
 	rows, err := q.db.Query(ctx, listScopeAdvertsByRole, arg.PayloadType, arg.FloodRoutes, arg.Since)
 	if err != nil {
@@ -207,6 +151,7 @@ const listScopeAuditHops = `-- name: ListScopeAuditHops :many
 SELECT DISTINCT t.id AS transmission_id,
        h.hop::text AS hop,
        t.scope_name,
+       t.scope_match,
        t.first_seen
 FROM transmissions t
 JOIN observations o ON o.transmission_id = t.id
@@ -230,6 +175,7 @@ type ListScopeAuditHopsRow struct {
 	TransmissionID int64
 	Hop            string
 	ScopeName      pgtype.Text
+	ScopeMatch     pgtype.Text
 	FirstSeen      time.Time
 }
 
@@ -251,6 +197,7 @@ func (q *Queries) ListScopeAuditHops(ctx context.Context, arg ListScopeAuditHops
 			&i.TransmissionID,
 			&i.Hop,
 			&i.ScopeName,
+			&i.ScopeMatch,
 			&i.FirstSeen,
 		); err != nil {
 			return nil, err
@@ -267,7 +214,7 @@ const listScopeRegionCounts = `-- name: ListScopeRegionCounts :many
 SELECT scope_name::text AS name, count(*) AS cnt
 FROM transmissions
 WHERE route_type = ANY($1::int[])
-  AND scope_name IS NOT NULL AND scope_name <> ''
+  AND scope_name IS NOT NULL
   AND first_seen >= $2::timestamptz
 GROUP BY scope_name
 ORDER BY cnt DESC, scope_name
@@ -306,8 +253,8 @@ func (q *Queries) ListScopeRegionCounts(ctx context.Context, arg ListScopeRegion
 const listScopeTimeSeries = `-- name: ListScopeTimeSeries :many
 SELECT
     date_bin($1::int * interval '1 second', first_seen, TIMESTAMPTZ '1970-01-01 00:00:00+00')::timestamptz AS bucket,
-    count(scope_name) AS scoped,
-    count(*) FILTER (WHERE scope_name IS NULL) AS unscoped
+    count(scope_match) AS scoped,
+    count(*) FILTER (WHERE scope_match IS NULL) AS unscoped
 FROM transmissions
 WHERE route_type = ANY($2::int[])
   AND first_seen >= $3::timestamptz
@@ -348,42 +295,58 @@ func (q *Queries) ListScopeTimeSeries(ctx context.Context, arg ListScopeTimeSeri
 	return items, nil
 }
 
-const upsertScopeMatchTotals = `-- name: UpsertScopeMatchTotals :exec
-INSERT INTO scope_match_totals
-    (id, counting_since, unique_matches, explicit_over_derived, ambiguous, none_matches, updated_at)
-VALUES (1,
-        $1::timestamptz,
-        $2::bigint,
-        $3::bigint,
-        $4::bigint,
-        $5::bigint,
-        $6::timestamptz)
-ON CONFLICT (id) DO UPDATE SET
-    counting_since        = EXCLUDED.counting_since,
-    unique_matches        = EXCLUDED.unique_matches,
-    explicit_over_derived = EXCLUDED.explicit_over_derived,
-    ambiguous             = EXCLUDED.ambiguous,
-    none_matches          = EXCLUDED.none_matches,
-    updated_at            = EXCLUDED.updated_at
+const upsertNeighborsReportRegions = `-- name: UpsertNeighborsReportRegions :exec
+INSERT INTO node_declared_regions (target, source, rx_pubkey, observed_at, ingested_at, regions)
+SELECT n.public_key, 'neighbors_report', $1::text, $2::timestamptz, $3::timestamptz,
+       $4::text[]
+FROM nodes n
+WHERE n.public_key = $5::text
+ON CONFLICT (target, rx_pubkey) WHERE source = 'neighbors_report' DO UPDATE SET
+    observed_at = EXCLUDED.observed_at,
+    ingested_at = EXCLUDED.ingested_at,
+    regions     = EXCLUDED.regions
+WHERE node_declared_regions.observed_at < EXCLUDED.observed_at
 `
 
-type UpsertScopeMatchTotalsParams struct {
-	CountingSince       time.Time
-	UniqueMatches       int64
-	ExplicitOverDerived int64
-	Ambiguous           int64
-	NoneMatches         int64
-	UpdatedAt           time.Time
+type UpsertNeighborsReportRegionsParams struct {
+	RxPubkey   string
+	ObservedAt time.Time
+	IngestedAt time.Time
+	Regions    []string
+	Target     string
 }
 
-func (q *Queries) UpsertScopeMatchTotals(ctx context.Context, arg UpsertScopeMatchTotalsParams) error {
-	_, err := q.db.Exec(ctx, upsertScopeMatchTotals,
-		arg.CountingSince,
-		arg.UniqueMatches,
-		arg.ExplicitOverDerived,
-		arg.Ambiguous,
-		arg.NoneMatches,
-		arg.UpdatedAt,
+// What an observer's neighbors report said a node forwards. Nothing is stored
+// for a node this instance has not seen. An answer older than the one on file
+// from the same observer, or one at the same instant, changes nothing.
+func (q *Queries) UpsertNeighborsReportRegions(ctx context.Context, arg UpsertNeighborsReportRegionsParams) error {
+	_, err := q.db.Exec(ctx, upsertNeighborsReportRegions,
+		arg.RxPubkey,
+		arg.ObservedAt,
+		arg.IngestedAt,
+		arg.Regions,
+		arg.Target,
 	)
+	return err
+}
+
+const upsertScope = `-- name: UpsertScope :exec
+INSERT INTO scopes (scope_name, first_seen, last_seen)
+VALUES ($1::text, $2::timestamptz, $2::timestamptz)
+ON CONFLICT (scope_name) DO UPDATE SET
+    first_seen = LEAST(scopes.first_seen, EXCLUDED.first_seen),
+    last_seen  = GREATEST(scopes.last_seen, EXCLUDED.last_seen)
+WHERE scopes.first_seen > EXCLUDED.first_seen OR scopes.last_seen < EXCLUDED.last_seen
+`
+
+type UpsertScopeParams struct {
+	ScopeName string
+	SeenAt    time.Time
+}
+
+// Widens a scope's first_seen and last_seen, so repeated and out-of-order calls
+// change nothing they should not.
+func (q *Queries) UpsertScope(ctx context.Context, arg UpsertScopeParams) error {
+	_, err := q.db.Exec(ctx, upsertScope, arg.ScopeName, arg.SeenAt)
 	return err
 }

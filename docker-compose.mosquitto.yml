@@ -1,7 +1,21 @@
-# Adds the bundled Mosquitto MQTT broker.
+# Adds Mosquitto as its own container. Point the ingestor at it from config.json:
+#   "mqttSources": [{ "name": "local", "broker": "mqtt://mosquitto:1883", "topics": ["meshcore/#"] }]
+# ("localhost:1883" only worked when the broker ran inside the app container.)
 services:
-  prod:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: corescope-mosquitto
+    restart: unless-stopped
     ports:
       - "${PROD_MQTT_PORT:-1883}:1883"
-    environment:
-      DISABLE_MOSQUITTO: "false"
+    volumes:
+      - ./docker/mosquitto.compose.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+
+  ingestor:
+    depends_on:
+      mosquitto:
+        condition: service_started
+
+volumes:
+  mosquitto-data:

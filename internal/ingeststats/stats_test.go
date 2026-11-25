@@ -75,17 +75,17 @@ func TestStats_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Marshal(): %v", err)
 	}
-	got, err := ingeststats.Decode(b)
-	if err != nil {
-		t.Fatalf("Decode(): %v", err)
+	var got ingeststats.Stats
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("Unmarshal(): %v", err)
 	}
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("round trip changed the stats\n got: %+v\nwant: %+v", *got, want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("round trip changed the stats\n got: %+v\nwant: %+v", got, want)
 	}
 }
 
-// The keys are what the ingestor has always written. Renaming one breaks the
-// server reading an older file during an upgrade, so this list is the contract.
+// The keys are the wire contract between the ingestor and the server. Renaming
+// one breaks a server talking to an ingestor from the other side of an upgrade.
 func TestStats_WireKeysAreStable(t *testing.T) {
 	want := []string{
 		"backfillUpdates", "groupCommitFlushes", "node_upserts", "obs_inserted",
@@ -121,16 +121,6 @@ func TestStats_WireKeysAreStable(t *testing.T) {
 	}
 }
 
-func TestIOView_KeysAreASubsetOfStats(t *testing.T) {
-	stats := keysOf(t, fullStats())
-	view := keysOf(t, ingeststats.IOView{SampledAt: wireTime(time.Now()), ProcIO: fullStats().ProcIO})
-	for _, k := range view {
-		if !slices.Contains(stats, k) {
-			t.Errorf("IOView key %q is not a Stats key", k)
-		}
-	}
-}
-
 func TestStats_SampledAtIsWholeSecondUTC(t *testing.T) {
 	s := fullStats()
 	s.SampledAt = wireTime(time.Date(2026, 7, 18, 14, 30, 0, 900_000_000, time.FixedZone("UTC+2", 2*60*60)))
@@ -143,7 +133,7 @@ func TestStats_SampledAtIsWholeSecondUTC(t *testing.T) {
 	}
 }
 
-func TestDecode_SampledAt(t *testing.T) {
+func TestStats_SampledAtDecoding(t *testing.T) {
 	cases := []struct {
 		name    string
 		json    string
@@ -160,9 +150,10 @@ func TestDecode_SampledAt(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := ingeststats.Decode([]byte(c.json))
+			var got ingeststats.Stats
+			err := json.Unmarshal([]byte(c.json), &got)
 			if (err != nil) != c.wantErr {
-				t.Fatalf("Decode(%s) error = %v, want error %v", c.json, err, c.wantErr)
+				t.Fatalf("Unmarshal(%s) error = %v, want error %v", c.json, err, c.wantErr)
 			}
 			if err == nil && (got.SampledAt == nil) != c.wantNil {
 				t.Errorf("SampledAt = %v, want nil %v", got.SampledAt, c.wantNil)
@@ -171,50 +162,25 @@ func TestDecode_SampledAt(t *testing.T) {
 	}
 }
 
-func TestIOView_SampleTime(t *testing.T) {
+func TestStats_SampleTime(t *testing.T) {
 	top := time.Date(2026, 7, 18, 12, 30, 0, 0, time.UTC)
 	inner := time.Date(2026, 7, 18, 12, 29, 0, 0, time.UTC)
 
 	cases := []struct {
 		name   string
-		view   ingeststats.IOView
+		stats  ingeststats.Stats
 		want   time.Time
 		wantOK bool
 	}{
-		{"file stamp wins", ingeststats.IOView{SampledAt: wireTime(top), ProcIO: &ingeststats.IOSample{SampledAt: wireTime(inner)}}, top, true},
-		{"falls back to procIO", ingeststats.IOView{ProcIO: &ingeststats.IOSample{SampledAt: wireTime(inner)}}, inner, true},
-		{"procIO without a stamp", ingeststats.IOView{ProcIO: &ingeststats.IOSample{}}, time.Time{}, false},
-		{"nothing", ingeststats.IOView{}, time.Time{}, false},
+		{"top-level stamp wins", ingeststats.Stats{SampledAt: wireTime(top), ProcIO: &ingeststats.IOSample{SampledAt: wireTime(inner)}}, top, true},
+		{"falls back to procIO", ingeststats.Stats{ProcIO: &ingeststats.IOSample{SampledAt: wireTime(inner)}}, inner, true},
+		{"procIO without a stamp", ingeststats.Stats{ProcIO: &ingeststats.IOSample{}}, time.Time{}, false},
+		{"nothing", ingeststats.Stats{}, time.Time{}, false},
 	}
 	for _, c := range cases {
-		got, ok := c.view.SampleTime()
+		got, ok := c.stats.SampleTime()
 		if ok != c.wantOK || !got.Equal(c.want) {
 			t.Errorf("%s: SampleTime() = %v, %v; want %v, %v", c.name, got, ok, c.want, c.wantOK)
 		}
-	}
-}
-
-func TestDecodeIO_SkipsTheRest(t *testing.T) {
-	b, err := json.Marshal(fullStats())
-	if err != nil {
-		t.Fatalf("Marshal(): %v", err)
-	}
-	v, err := ingeststats.DecodeIO(b)
-	if err != nil {
-		t.Fatalf("DecodeIO(): %v", err)
-	}
-	if v.SampledAt == nil || v.ProcIO == nil || v.ProcIO.ReadBytesPerSec != 1.5 {
-		t.Errorf("DecodeIO() = %+v, want the sample time and procIO", v)
-	}
-}
-
-func TestPath(t *testing.T) {
-	t.Setenv(ingeststats.PathEnv, "")
-	if got := ingeststats.Path(); got != ingeststats.DefaultPath {
-		t.Errorf("Path() with no override = %q, want %q", got, ingeststats.DefaultPath)
-	}
-	t.Setenv(ingeststats.PathEnv, "/var/lib/corescope/stats.json")
-	if got := ingeststats.Path(); got != "/var/lib/corescope/stats.json" {
-		t.Errorf("Path() with override = %q", got)
 	}
 }

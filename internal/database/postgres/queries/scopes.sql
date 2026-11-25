@@ -1,44 +1,44 @@
--- name: GetScopeMatchTotals :one
-SELECT counting_since, unique_matches, explicit_over_derived, ambiguous, none_matches
-FROM scope_match_totals
-WHERE id = 1;
-
--- name: UpsertScopeMatchTotals :exec
-INSERT INTO scope_match_totals
-    (id, counting_since, unique_matches, explicit_over_derived, ambiguous, none_matches, updated_at)
-VALUES (1,
-        sqlc.arg(counting_since)::timestamptz,
-        sqlc.arg(unique_matches)::bigint,
-        sqlc.arg(explicit_over_derived)::bigint,
-        sqlc.arg(ambiguous)::bigint,
-        sqlc.arg(none_matches)::bigint,
-        sqlc.arg(updated_at)::timestamptz)
-ON CONFLICT (id) DO UPDATE SET
-    counting_since        = EXCLUDED.counting_since,
-    unique_matches        = EXCLUDED.unique_matches,
-    explicit_over_derived = EXCLUDED.explicit_over_derived,
-    ambiguous             = EXCLUDED.ambiguous,
-    none_matches          = EXCLUDED.none_matches,
-    updated_at            = EXCLUDED.updated_at;
-
--- name: ListLatestDeclaredRegions :many
-SELECT DISTINCT ON (target) target, observed_at, regions_csv, truncated
+-- name: ListCurrentDeclaredRegions :many
+-- The newest answer for each target across both sources. Targets are compared in
+-- lower case because client answers arrive with the casing the collector used.
+-- When two answers are equally new, the neighbors report wins.
+SELECT DISTINCT ON (lower(target)) lower(target)::text AS target, observed_at, regions::text[] AS regions, truncated
 FROM node_declared_regions
-ORDER BY target, observed_at DESC;
+ORDER BY lower(target), observed_at DESC, (source = 'neighbors_report') DESC;
 
--- name: ListConfiguredScopes :many
-SELECT public_key, configured_scope_at, configured_scope::text AS configured_scope
-FROM nodes
-WHERE configured_scope IS NOT NULL;
+-- name: UpsertNeighborsReportRegions :exec
+-- What an observer's neighbors report said a node forwards. Nothing is stored
+-- for a node this instance has not seen. An answer older than the one on file
+-- from the same observer, or one at the same instant, changes nothing.
+INSERT INTO node_declared_regions (target, source, rx_pubkey, observed_at, ingested_at, regions)
+SELECT n.public_key, 'neighbors_report', sqlc.arg(rx_pubkey)::text, sqlc.arg(observed_at)::timestamptz, sqlc.arg(ingested_at)::timestamptz,
+       sqlc.arg(regions)::text[]
+FROM nodes n
+WHERE n.public_key = sqlc.arg(target)::text
+ON CONFLICT (target, rx_pubkey) WHERE source = 'neighbors_report' DO UPDATE SET
+    observed_at = EXCLUDED.observed_at,
+    ingested_at = EXCLUDED.ingested_at,
+    regions     = EXCLUDED.regions
+WHERE node_declared_regions.observed_at < EXCLUDED.observed_at;
+
+-- name: UpsertScope :exec
+-- Widens a scope's first_seen and last_seen, so repeated and out-of-order calls
+-- change nothing they should not.
+INSERT INTO scopes (scope_name, first_seen, last_seen)
+VALUES (sqlc.arg(scope_name)::text, sqlc.arg(seen_at)::timestamptz, sqlc.arg(seen_at)::timestamptz)
+ON CONFLICT (scope_name) DO UPDATE SET
+    first_seen = LEAST(scopes.first_seen, EXCLUDED.first_seen),
+    last_seen  = GREATEST(scopes.last_seen, EXCLUDED.last_seen)
+WHERE scopes.first_seen > EXCLUDED.first_seen OR scopes.last_seen < EXCLUDED.last_seen;
 
 -- name: GetScopeSummary :one
 -- One scan of the window. Non-transport routes never carry transport_code_1, so
 -- they are inherently unscoped (#1838); the DB layer folds them into Unscoped.
 SELECT
     count(*) FILTER (WHERE route_type = ANY(sqlc.arg(transport_routes)::int[])) AS transport_total,
-    count(scope_name) FILTER (WHERE route_type = ANY(sqlc.arg(transport_routes)::int[])) AS scoped,
-    count(*) FILTER (WHERE route_type = ANY(sqlc.arg(transport_routes)::int[]) AND scope_name IS NULL) AS unscoped,
-    count(*) FILTER (WHERE route_type = ANY(sqlc.arg(transport_routes)::int[]) AND scope_name = '') AS unknown_scope,
+    count(scope_match) FILTER (WHERE route_type = ANY(sqlc.arg(transport_routes)::int[])) AS scoped,
+    count(*) FILTER (WHERE route_type = ANY(sqlc.arg(transport_routes)::int[]) AND scope_match IS NULL) AS unscoped,
+    count(*) FILTER (WHERE route_type = ANY(sqlc.arg(transport_routes)::int[]) AND scope_match IN ('none', 'ambiguous')) AS unknown_scope,
     count(*) FILTER (WHERE route_type = ANY(sqlc.arg(non_transport_routes)::int[])) AS non_transport
 FROM transmissions
 WHERE first_seen >= sqlc.arg(since)::timestamptz;
@@ -47,7 +47,7 @@ WHERE first_seen >= sqlc.arg(since)::timestamptz;
 SELECT scope_name::text AS name, count(*) AS cnt
 FROM transmissions
 WHERE route_type = ANY(sqlc.arg(transport_routes)::int[])
-  AND scope_name IS NOT NULL AND scope_name <> ''
+  AND scope_name IS NOT NULL
   AND first_seen >= sqlc.arg(since)::timestamptz
 GROUP BY scope_name
 ORDER BY cnt DESC, scope_name;
@@ -56,8 +56,8 @@ ORDER BY cnt DESC, scope_name;
 -- Buckets are aligned to the Unix epoch in UTC, whatever the session time zone.
 SELECT
     date_bin(sqlc.arg(bucket_secs)::int * interval '1 second', first_seen, TIMESTAMPTZ '1970-01-01 00:00:00+00')::timestamptz AS bucket,
-    count(scope_name) AS scoped,
-    count(*) FILTER (WHERE scope_name IS NULL) AS unscoped
+    count(scope_match) AS scoped,
+    count(*) FILTER (WHERE scope_match IS NULL) AS unscoped
 FROM transmissions
 WHERE route_type = ANY(sqlc.arg(transport_routes)::int[])
   AND first_seen >= sqlc.arg(since)::timestamptz
@@ -65,12 +65,12 @@ GROUP BY 1
 ORDER BY 1;
 
 -- name: ListScopeAdvertsByRole :many
--- #1979: flood adverts by sender role, split by the three scope_name states.
+-- #1979: flood adverts by sender role, split by the three scope states.
 SELECT
     COALESCE(NULLIF(n.role, ''), 'unknown')::text AS role,
-    count(*) FILTER (WHERE t.scope_name IS NULL) AS unscoped,
-    count(*) FILTER (WHERE t.scope_name = '') AS unknown_scope,
-    count(*) FILTER (WHERE t.scope_name <> '') AS named
+    count(*) FILTER (WHERE t.scope_match IS NULL) AS unscoped,
+    count(*) FILTER (WHERE t.scope_match IN ('none', 'ambiguous')) AS unknown_scope,
+    count(*) FILTER (WHERE t.scope_name IS NOT NULL) AS named
 FROM transmissions t
 LEFT JOIN nodes n ON n.public_key = t.from_pubkey
 WHERE t.payload_type = sqlc.arg(payload_type)::int
@@ -83,6 +83,7 @@ ORDER BY count(*) DESC, 1;
 SELECT DISTINCT t.id AS transmission_id,
        h.hop::text AS hop,
        t.scope_name,
+       t.scope_match,
        t.first_seen
 FROM transmissions t
 JOIN observations o ON o.transmission_id = t.id

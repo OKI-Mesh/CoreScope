@@ -46,7 +46,7 @@ Topic: `meshcore/client/{PUBLIC_KEY}/regions` — `{PUBLIC_KEY}` is the reportin
   drops the whole message.
 - `regions` is the CSV-decoded list the repeater returned. **An empty list is a valid, deliberate
   answer** — the repeater declared nothing flood-allowed — and is stored as a row with an empty
-  `regions_csv`, not dropped or treated as absence. A missing or malformed `regions` field (not an
+  `regions` array, not dropped or treated as absence. A missing or malformed `regions` field (not an
   array, or containing a non-string entry) is a different thing entirely — a malformed payload, not an
   answer — and the whole message is dropped and logged rather than half-stored.
 - `truncated` is a hint the app forwards as reported, not something the ingestor re-derives: the
@@ -99,10 +99,16 @@ companion's trustworthiness.
 
 ```
 node_declared_regions(
-  id, target, rx_pubkey, observed_at, ingested_at, regions_csv, truncated, lat, lon,
+  id, target, source, rx_pubkey, observed_at, ingested_at, regions text[], truncated, lat, lon,
   pos_acc_m, repeater_clock,
-  UNIQUE(target, rx_pubkey, observed_at))   -- idempotent re-ingest; different reporters both persist
+  UNIQUE(target, rx_pubkey, observed_at) WHERE source = 'client',    -- idempotent re-ingest; different reporters both persist
+  UNIQUE(target, rx_pubkey)              WHERE source = 'neighbors_report')
 ```
+
+`source` is `client` for the answers this document describes, and `neighbors_report` for what an
+observer's `/neighbors` report says a node forwards. Reports are kept up to date in place, one row
+per target and observer, and are stored only for nodes this instance has seen; client answers are
+history and are pruned by age.
 
 Every answer is stored as an **observation**, never as replacing state — this table accumulates a
 history of answers rather than holding one row per target. `observed_at` is stored at **millisecond**

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -135,14 +137,21 @@ type TransmissionSummary struct {
 }
 
 type TransmissionInput struct {
-	RawHex           string
-	Hash             string
-	RouteType        types.RouteType
-	PayloadType      types.PayloadType
-	PayloadVersion   int
-	DecodedJSON      string
-	ChannelHash      string
+	RawHex         string
+	Hash           string
+	RouteType      types.RouteType
+	PayloadType    types.PayloadType
+	PayloadVersion int
+	DecodedJSON    string
+	ChannelHash    string
+	// ScopeName is nil for a packet that carries no scope, the region it named,
+	// or a pointer to "" when it is transport-scoped but the region could not be
+	// named. ScopeMatch says how the code was decided. Left empty it follows
+	// ScopeName: a named region is 'unique' and "" is 'none'. A caller that knows
+	// the outcome, such as the ingestor, sets it, so 'explicit-over-derived' and
+	// 'ambiguous' are stored as such.
 	ScopeName        *string
+	ScopeMatch       scopes.Reason
 	Code1            string
 	Code2            string
 	Advert           *NodeInput
@@ -190,16 +199,30 @@ func (db *DB) CreateOrUpdateTransmission(ctx context.Context, data TransmissionI
 	var isNew bool
 	err = db.inTx(ctx, func(tx *DB) error {
 		var from pgtype.Text
+		var baseline *nodes.Baseline
+		var advert nodes.Advert
 		if data.Advert != nil {
 			n := *data.Advert
 			n.PublicKey = normalizeKey(n.PublicKey)
 			if n.IngestNow.IsZero() {
 				n.IngestNow = time.Now().UTC()
 			}
+			var err error
+			baseline, err = tx.NodeHistoryBaseline(ctx, n.PublicKey)
+			if err != nil {
+				return err
+			}
 			if err := tx.CreateOrUpdateNode(ctx, n); err != nil {
 				return fmt.Errorf("upsert advert node: %w", err)
 			}
+			advert = n.advert(rxTime)
 			from = pgtype.Text{String: n.PublicKey, Valid: true}
+		}
+		scopeName, scopeMatch := data.scope()
+		if scopeName != "" {
+			if err := tx.q.UpsertScope(ctx, pgdb.UpsertScopeParams{ScopeName: scopeName, SeenAt: rxTime}); err != nil {
+				return fmt.Errorf("upsert scope: %w", err)
+			}
 		}
 		row, err := tx.q.InsertTransmission(ctx, pgdb.InsertTransmissionParams{
 			RawHex:           frame,
@@ -210,7 +233,8 @@ func (db *DB) CreateOrUpdateTransmission(ctx context.Context, data TransmissionI
 			PayloadVersion:   int32(data.PayloadVersion),
 			DecodedJson:      toPgText(data.DecodedJSON),
 			ChannelHash:      toPgTextIfNotEmpty(data.ChannelHash),
-			ScopeName:        toPgTextPtr(data.ScopeName),
+			ScopeName:        toPgTextIfNotEmpty(scopeName),
+			ScopeMatch:       toPgTextIfNotEmpty(string(scopeMatch)),
 			FromPubkey:       from,
 			LastSeen:         rxTime,
 			Code1:            toPgTextIfNotEmpty(data.Code1),
@@ -221,12 +245,33 @@ func (db *DB) CreateOrUpdateTransmission(ctx context.Context, data TransmissionI
 			return fmt.Errorf("insert transmission: %w", err)
 		}
 		txID, isNew = row.ID, row.Inserted
+		if isNew && data.Advert != nil {
+			if entry, record := advert.Entry(baseline); record {
+				if err := tx.InsertNodeHistory(ctx, entry); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return 0, false, err
 	}
 	return txID, isNew, nil
+}
+
+// scope returns the region name and the match outcome to store.
+func (in TransmissionInput) scope() (string, scopes.Reason) {
+	if in.ScopeName == nil {
+		return "", in.ScopeMatch
+	}
+	if in.ScopeMatch != "" {
+		return *in.ScopeName, in.ScopeMatch
+	}
+	if *in.ScopeName == "" {
+		return "", scopes.ReasonNone
+	}
+	return *in.ScopeName, scopes.ReasonUnique
 }
 
 // BumpTransmissionLastSeen records that the transmission was heard again at rxTime.
@@ -370,7 +415,7 @@ func (db *DB) listPacketsByIDs(ctx context.Context, ids []int64) ([]Packet, erro
 			RouteType:        r.RouteType,
 			PayloadType:      r.PayloadType,
 			DecodedJSON:      r.DecodedJson,
-			ScopeName:        fromPgText(r.ScopeName),
+			ScopeName:        scopeNameOf(r.ScopeName, r.ScopeMatch),
 			FromPubkey:       fromPgText(r.FromPubkey),
 			ObservationCount: int(r.ObservationCount),
 			ObserverPubkey:   fromPgText(r.ObserverID),
@@ -602,16 +647,9 @@ func (db *DB) GetRecentTransmissionsForNode(ctx context.Context, pubkey string, 
 	return rows, err
 }
 
-// UnmatchedTransmission is a transport-scoped transmission that no configured
-// region key matched. RawHex is empty when the column is NULL.
-type UnmatchedTransmission struct {
-	ID     int64
-	RawHex string
-}
-
 // ListUnmatchedTransmissions returns up to limit transmissions with an empty
 // scope_name at or after since, on the given route types, newest first.
-func (db *DB) ListUnmatchedTransmissions(ctx context.Context, since time.Time, routeTypes []int, limit int) ([]UnmatchedTransmission, error) {
+func (db *DB) ListUnmatchedTransmissions(ctx context.Context, since time.Time, routeTypes []types.RouteType, limit int) ([]scopes.Candidate, error) {
 	if limit < 0 || limit > math.MaxInt32 {
 		return nil, fmt.Errorf("unmatched transmissions limit %d out of range", limit)
 	}
@@ -627,9 +665,9 @@ func (db *DB) ListUnmatchedTransmissions(ctx context.Context, since time.Time, r
 	if err != nil {
 		return nil, fmt.Errorf("list unmatched transmissions: %w", err)
 	}
-	out := make([]UnmatchedTransmission, 0, len(rows))
+	out := make([]scopes.Candidate, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, UnmatchedTransmission{ID: r.ID, RawHex: types.RawFrame(r.RawHex).Hex()})
+		out = append(out, scopes.Candidate{ID: r.ID, RawHex: types.RawFrame(r.RawHex).Hex()})
 	}
 	return out, nil
 }

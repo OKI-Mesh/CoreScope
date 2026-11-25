@@ -13,27 +13,17 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 // ─── Unit tests for path inspector (issue #944) ────────────────────────────────
 
 func TestScoreHop_EdgeWeight(t *testing.T) {
 	store := &PacketStore{}
-	graph := NewNeighborGraph()
 	now := time.Now()
 
-	// Add an edge between A and B.
-	graph.mu.Lock()
-	edge := &NeighborEdge{
-		NodeA: "aaaa", NodeB: "bbbb",
-		Count: 50, LastSeen: now.Add(-1 * time.Hour),
-		Observers: map[string]bool{"obs1": true},
-	}
-	key := edgeKey{"aaaa", "bbbb"}
-	graph.edges[key] = edge
-	graph.byNode["aaaa"] = append(graph.byNode["aaaa"], edge)
-	graph.byNode["bbbb"] = append(graph.byNode["bbbb"], edge)
-	graph.mu.Unlock()
+	// An edge between A and B.
+	graph := graphFrom(nil, heardLink("aaaa", "bbbb", 50, now.Add(-1*time.Hour)))
 
 	entry := beamEntry{pubkeys: []string{"aaaa"}, names: []string{"NodeA"}}
 	cand := nodeInfo{PublicKey: "bbbb", Name: "NodeB", Role: "repeater"}
@@ -56,7 +46,7 @@ func TestScoreHop_EdgeWeight(t *testing.T) {
 
 func TestScoreHop_FirstHop(t *testing.T) {
 	store := &PacketStore{}
-	graph := NewNeighborGraph()
+	graph := graphBuiltAt(time.Now())
 	now := time.Now()
 
 	entry := beamEntry{pubkeys: nil, names: nil}
@@ -81,7 +71,7 @@ func TestScoreHop_GeoPlausibility(t *testing.T) {
 	store.nodePM = buildPrefixMap(store.nodeCache)
 	store.nodeCacheTime = time.Now()
 
-	graph := NewNeighborGraph()
+	graph := graphBuiltAt(time.Now())
 	now := time.Now()
 
 	nodeByPK := map[string]*nodeInfo{
@@ -102,8 +92,7 @@ func TestScoreHop_GeoPlausibility(t *testing.T) {
 
 func TestBeamSearch_WidthCap(t *testing.T) {
 	store := &PacketStore{}
-	graph := NewNeighborGraph()
-	graph.builtAt = time.Now()
+	graph := graphBuiltAt(time.Now())
 	now := time.Now()
 
 	// Create 25 nodes that all match prefix "aa".
@@ -126,8 +115,7 @@ func TestBeamSearch_WidthCap(t *testing.T) {
 
 func TestBeamSearch_Speculative(t *testing.T) {
 	store := &PacketStore{}
-	graph := NewNeighborGraph()
-	graph.builtAt = time.Now()
+	graph := graphBuiltAt(time.Now())
 	now := time.Now()
 
 	// Create nodes with no edges and multiple candidates — should result in low scores (speculative).
@@ -228,8 +216,7 @@ func TestHandlePathInspect_ValidRequest(t *testing.T) {
 	}
 	srv.store.RefreshNodeCache(ctx)
 
-	g := NewNeighborGraph()
-	g.builtAt = time.Now()
+	g := graphBuiltAt(time.Now())
 	srv.store.graph.Store(g)
 
 	body := `{"prefixes":["aa","cc"]}`
@@ -259,8 +246,7 @@ func TestHandlePathInspect_PathTrustMarksShortPrefixSpeculative(t *testing.T) {
 		{PublicKey: inspectKey("aabb1234"), Name: "NodeA", Role: "repeater", RxTime: now, IngestNow: now},
 	})
 
-	g := NewNeighborGraph()
-	g.builtAt = time.Now()
+	g := graphBuiltAt(time.Now())
 	srv.store.graph.Store(g)
 
 	rr := doInspectRequest(srv, `{"prefixes":["aa"]}`)
@@ -308,8 +294,7 @@ func newTestServerForInspect(t *testing.T) *Server {
 	db := setupTestDB(t)
 	store := newPacketStoreForTest(t, db)
 	store.inspectCache = make(map[string]*inspectCachedResult)
-	g := NewNeighborGraph()
-	g.builtAt = time.Now()
+	g := graphBuiltAt(time.Now())
 	store.graph.Store(g)
 	return &Server{db: db, store: store}
 }
@@ -333,7 +318,7 @@ func BenchmarkBeamSearch(b *testing.B) {
 	// Anti-tautology: removing beam pruning makes this ~625x slower.
 	store := &PacketStore{}
 	pm := &prefixMap{m: make(map[string][]nodeInfo)}
-	graph := NewNeighborGraph()
+	var links []neighbors.Link
 	nodes := make([]nodeInfo, 100)
 
 	now := time.Now()
@@ -346,13 +331,10 @@ func BenchmarkBeamSearch(b *testing.B) {
 		// Add neighbor edges to create a connected graph.
 		if i > 0 {
 			prevPK := fmt.Sprintf("%064x", i-1)
-			key := makeEdgeKey(prevPK, pk)
-			edge := &NeighborEdge{NodeA: prevPK, NodeB: pk, LastSeen: now, Count: 10}
-			graph.edges[key] = edge
-			graph.byNode[prevPK] = append(graph.byNode[prevPK], edge)
-			graph.byNode[pk] = append(graph.byNode[pk], edge)
+			links = append(links, heardLink(prevPK, pk, 10, now))
 		}
 	}
+	graph := graphFrom(nil, links...)
 
 	// 10-hop input using prefixes that map to multiple candidates.
 	prefixes := make([]string, 10)

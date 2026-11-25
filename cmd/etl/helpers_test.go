@@ -127,15 +127,6 @@ CREATE TABLE dropped_packets (
 	node_name TEXT,
 	dropped_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
-CREATE TABLE scope_match_totals (
-	id INTEGER PRIMARY KEY CHECK (id = 1),
-	since_unix INTEGER NOT NULL,
-	unique_matches INTEGER NOT NULL,
-	explicit_over_derived INTEGER NOT NULL,
-	ambiguous INTEGER NOT NULL,
-	none_matches INTEGER NOT NULL,
-	updated_unix INTEGER NOT NULL
-);
 CREATE TABLE client_receptions (id INTEGER PRIMARY KEY, rx_pubkey TEXT);
 CREATE TABLE client_observers (pubkey TEXT PRIMARY KEY, name TEXT);
 CREATE TABLE client_rx_observations (id INTEGER PRIMARY KEY, rx_pubkey TEXT);

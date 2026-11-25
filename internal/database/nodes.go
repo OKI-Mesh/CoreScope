@@ -9,6 +9,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 	"github.com/OKI-Mesh/CoreScope/internal/geofilter"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -35,12 +36,14 @@ type NodeListParams struct {
 }
 
 type NodeInput struct {
-	PublicKey string
-	Name      string
-	Role      types.NodeRole
-	Lat, Lon  *float64
-	RxTime    time.Time // envelope/receive time
-	IngestNow time.Time // wall clock; caps how far last_seen may advance
+	PublicKey    string
+	Name         string
+	Role         types.NodeRole
+	Lat, Lon     *float64
+	BatteryMv    *int      // telemetry the advert carried; recorded in node_history, not on the node
+	TemperatureC *float64  // same
+	RxTime       time.Time // envelope/receive time
+	IngestNow    time.Time // wall clock; caps how far last_seen may advance
 }
 
 type NodeLocation struct {
@@ -53,24 +56,6 @@ type RoleCounts struct {
 	Rooms      int
 	Companions int
 	Sensors    int
-}
-
-// Node is a row from the nodes table.
-type Node struct {
-	PublicKey         string
-	Name              *string
-	Role              *types.NodeRole
-	Lat               *float64
-	Lon               *float64
-	LastSeen          time.Time
-	FirstSeen         time.Time
-	AdvertCount       int
-	BatteryMv         *int
-	TemperatureC      *float64
-	Foreign           bool // foreign_advert: ingestor's geo_filter rejected the advert (#730)
-	DefaultScope      *string
-	ConfiguredScope   *string
-	ConfiguredScopeAt *time.Time // configured_scope_at (TIMESTAMPTZ)
 }
 
 type MultibyteCapNode struct {
@@ -163,33 +148,8 @@ func (db *DB) TouchNodeLastSeen(ctx context.Context, pubkey string, rxTime time.
 	})
 }
 
-// database — pure persistence, plain-Go in, pgtype internal
-func (db *DB) MarkStaleNodesInactive(ctx context.Context, cutoff time.Time) (int64, error) {
-	return db.q.MarkStaleNodesInactive(ctx, cutoff)
-}
-
-func (db *DB) UpdateBatteryVoltageAndTempC(ctx context.Context, pubKey string, bv *int, tc *float64) error {
-	return db.q.UpdateBatteryVoltageAndTempC(ctx, pgdb.UpdateBatteryVoltageAndTempCParams{
-		BatteryMv:    toPgInt4Ptr(bv),
-		TemperatureC: toPgFloat8Ptr(tc),
-		PublicKey:    normalizeKey(pubKey),
-	})
-}
-
 func (db *DB) SetForeignAdvert(ctx context.Context, pubKey string) error {
 	return db.q.SetForeignAdvert(ctx, normalizeKey(pubKey))
-}
-
-func (db *DB) UpdateNodeConfiguredScope(ctx context.Context, pubkey, scope string, reportedAt *time.Time) error {
-	var at pgtype.Timestamptz
-	if reportedAt != nil {
-		at = pgtype.Timestamptz{Time: *reportedAt, Valid: true}
-	}
-	return db.q.UpdateNodeConfiguredScope(ctx, pgdb.UpdateNodeConfiguredScopeParams{
-		PublicKey:  normalizeKey(pubkey),
-		Scope:      scope,
-		ReportedAt: at,
-	})
 }
 
 func (db *DB) UpdateNodeDefaultScope(ctx context.Context, pubkey, scope string) error {
@@ -300,12 +260,10 @@ func (db *DB) GetNodeLocationsByKeys(ctx context.Context, keys []string) (map[st
 	return result, nil
 }
 
-// GetRoleCounts returns the node count per role. With since == nil it counts
-// every node (matching Node.js /api/nodes); otherwise only nodes with
-// last_seen after *since (the 7-day active window used by /api/stats).
-// GetRoleCounts counts nodes seen in the 7 days before now (matches /api/stats).
-func (d *DB) GetRoleCounts(ctx context.Context, now time.Time) (RoleCounts, error) {
-	since := now.Add(-7 * 24 * time.Hour)
+// GetRoleCounts counts the nodes heard within activeWindow before now, by role
+// (matches /api/stats).
+func (d *DB) GetRoleCounts(ctx context.Context, now time.Time, activeWindow time.Duration) (RoleCounts, error) {
+	since := now.Add(-activeWindow)
 	return d.roleCounts(ctx, &since)
 }
 
@@ -341,7 +299,7 @@ func (d *DB) roleCounts(ctx context.Context, activeSince *time.Time) (RoleCounts
 
 // ListNodes returns a filtered, sorted page of nodes and the total number of
 // nodes matching the filters (ignoring Limit and Offset).
-func (db *DB) ListNodes(ctx context.Context, p NodeListParams) ([]Node, int64, error) {
+func (db *DB) ListNodes(ctx context.Context, p NodeListParams) ([]nodes.Node, int64, error) {
 	if p.Limit <= 0 {
 		p.Limit = 50
 	}
@@ -399,15 +357,15 @@ func (db *DB) ListNodes(ctx context.Context, p NodeListParams) ([]Node, int64, e
 		return nil, 0, fmt.Errorf("list nodes: %w", err)
 	}
 
-	nodes := make([]Node, 0, len(rows))
+	list := make([]nodes.Node, 0, len(rows))
 	for _, r := range rows {
-		nodes = append(nodes, nodeFromRow(r))
+		list = append(list, nodeFromRow(r))
 	}
-	return nodes, total, nil
+	return list, total, nil
 }
 
-func nodeFromRow(r pgdb.Node) Node {
-	return Node{
+func nodeFromRow(r pgdb.NodesWithTelemetry) nodes.Node {
+	return nodes.Node{
 		PublicKey:         r.PublicKey,
 		Name:              fromPgText(r.Name),
 		Role:              r.Role,
@@ -420,8 +378,8 @@ func nodeFromRow(r pgdb.Node) Node {
 		TemperatureC:      fromPgFloat8(r.TemperatureC),
 		Foreign:           r.ForeignAdvert, // adjust to the column type
 		DefaultScope:      fromPgText(r.DefaultScope),
-		ConfiguredScope:   fromPgText(r.ConfiguredScope),
-		ConfiguredScopeAt: utcPtr(fromPgTimestamptz(r.ConfiguredScopeAt)),
+		ConfiguredScope:   r.ConfiguredScope,
+		ConfiguredScopeAt: utcPtr(r.ConfiguredScopeAt),
 	}
 }
 
@@ -465,7 +423,7 @@ func (d *DB) GetNodePubkeysInArea(ctx context.Context, gf *geofilter.Config) ([]
 
 // SearchNodes searches nodes by name substring or public-key prefix,
 // most recently seen first. limit <= 0 means 10.
-func (db *DB) SearchNodes(ctx context.Context, query string, limit int) ([]Node, error) {
+func (db *DB) SearchNodes(ctx context.Context, query string, limit int) ([]nodes.Node, error) {
 	if limit <= 0 {
 		limit = 10
 	}
@@ -476,11 +434,11 @@ func (db *DB) SearchNodes(ctx context.Context, query string, limit int) ([]Node,
 	if err != nil {
 		return nil, fmt.Errorf("search nodes: %w", err)
 	}
-	nodes := make([]Node, 0, len(rows))
+	list := make([]nodes.Node, 0, len(rows))
 	for _, r := range rows {
-		nodes = append(nodes, nodeFromRow(r))
+		list = append(list, nodeFromRow(r))
 	}
-	return nodes, nil
+	return list, nil
 }
 
 // GetNodeByPrefix resolves a hex prefix (>= 8 chars) to a unique node.
@@ -493,7 +451,7 @@ func (db *DB) SearchNodes(ctx context.Context, query string, limit int) ([]Node,
 // authoritative pubkey on the server. Cost: ambiguity grows with the node
 // directory; we mitigate with a hard 8-hex-char (32-bit) minimum and surface
 // 409 Conflict when collisions occur.
-func (db *DB) GetNodeByPrefix(ctx context.Context, prefix string, minHexLen int) (*Node, bool, error) {
+func (db *DB) GetNodeByPrefix(ctx context.Context, prefix string, minHexLen int) (*nodes.Node, bool, error) {
 	if len(prefix) < minHexLen {
 		return nil, false, nil
 	}
@@ -519,7 +477,7 @@ func (db *DB) GetNodeByPrefix(ctx context.Context, prefix string, minHexLen int)
 }
 
 // GetNodeByPubkey returns a single node, or ErrNotFound when there is none.
-func (db *DB) GetNodeByPubkey(ctx context.Context, pubkey string) (*Node, error) {
+func (db *DB) GetNodeByPubkey(ctx context.Context, pubkey string) (*nodes.Node, error) {
 	row, err := db.q.GetNodeByPublicKey(ctx, normalizeKey(pubkey))
 	if err != nil {
 		if err = notFound(err); errors.Is(err, ErrNotFound) {
@@ -646,14 +604,14 @@ func (db *DB) ResolveNodePubkey(ctx context.Context, input string) (string, erro
 }
 
 // ListAllNodes returns every node, ordered by public key.
-func (db *DB) ListAllNodes(ctx context.Context) ([]Node, error) {
+func (db *DB) ListAllNodes(ctx context.Context) ([]nodes.Node, error) {
 	rows, err := db.q.ListAllNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	nodes := make([]Node, 0, len(rows))
+	list := make([]nodes.Node, 0, len(rows))
 	for _, r := range rows {
-		nodes = append(nodes, nodeFromRow(r))
+		list = append(list, nodeFromRow(r))
 	}
-	return nodes, nil
+	return list, nil
 }

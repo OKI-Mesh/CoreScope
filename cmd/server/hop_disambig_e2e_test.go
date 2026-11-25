@@ -132,21 +132,21 @@ func TestTopHopsRespectsContextAcrossAllCallSites(t *testing.T) {
 	// Build store and seed graph BEFORE Load() — Load calls buildDistanceIndex
 	// which reads s.graph; if it's nil, tier 1 is skipped.
 	store := newPacketStoreForTest(t, db)
-	g := NewNeighborGraph()
+	g := &fixtureLinks{}
 	// Strong sender↔72aa and sender↔8aaa edges (count well above
 	// affinityMinObservations, recent timestamp).
 	now := time.Now()
 	for i := 0; i < 100; i++ {
-		g.upsertEdge(t1201Sender, t1201_72aa, "72", t1201Observer, nil, now.Add(-time.Duration(i)*time.Minute))
-		g.upsertEdge(t1201Sender, t1201_8aaa, "8a", t1201Observer, nil, now.Add(-time.Duration(i)*time.Minute))
+		g.upsertEdge(t1201Sender, t1201_72aa, now.Add(-time.Duration(i)*time.Minute), nil)
+		g.upsertEdge(t1201Sender, t1201_8aaa, now.Add(-time.Duration(i)*time.Minute), nil)
 	}
 	// Weaker sender↔Berlin edges so even if someone weakens the ratio guard,
 	// the CA candidates still dominate by 100× — and the Berlin counts in
 	// node table don't bleed through.
 	for i := 0; i < 2; i++ {
-		g.upsertEdge(t1201Sender, t1201_72dd, "72", t1201Observer, nil, now.Add(-time.Duration(i)*time.Hour))
+		g.upsertEdge(t1201Sender, t1201_72dd, now.Add(-time.Duration(i)*time.Hour), nil)
 	}
-	store.graph.Store(g)
+	store.graph.Store(g.build())
 
 	if err := store.LoadChunked(ctx, 1000); err != nil {
 		t.Fatalf("LoadChunked(): %v", err)

@@ -307,16 +307,16 @@ func (s *PacketStore) LoadChunked(ctx context.Context, chunkSize int) error {
 	// failed load.
 	defer s.signalFirstChunk()
 
-	// Startup-ordering invariant (PR #1643 R1 munger #2). Mirror the
-	// guard in Load() so the production async path also fast-fails when
-	// neighbor_edges has rows but the graph is missing. See Load() for
-	// the full rationale.
-	hasEdges, err := s.db.HasNeighborEdges(ctx)
-	if err != nil {
-		return fmt.Errorf("check neighbor_edges: %w", err)
-	}
-	if hasEdges && s.graph.Load() == nil {
-		panic("packet store LoadChunked(): neighbor_edges table has rows but s.graph is nil — graph must be loaded before packet load (see main.go #1643 invariant)")
+	// Startup-ordering invariant (PR #1643 R1 munger #2): the neighbor graph
+	// must exist before the packets load, because the loader resolves relay
+	// hops through it. main.go loads it first; a caller that did not gets it
+	// loaded here rather than a history built without relays.
+	if s.graph.Load() == nil {
+		g, err := s.loadNeighborGraph(ctx)
+		if err != nil {
+			return fmt.Errorf("load neighbor graph: %w", err)
+		}
+		s.graph.Store(g)
 	}
 
 	t0 := time.Now()

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/config"
 	"log"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/dbconfig"
 	"github.com/OKI-Mesh/CoreScope/internal/geofilter"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -39,11 +41,13 @@ type ListLimitsConfig struct {
 
 // Config mirrors the Node.js config.json structure (read-only fields).
 type Config struct {
-	Port           int               `json:"port"`
-	APIKey         string            `json:"apiKey"`
-	ListLimits     *ListLimitsConfig `json:"listLimits"`
-	PruneQueuePath string            `json:"pruneQueuePath"`
-	SnapshotDir    string            `json:"snapshotDir"`
+	Port        int                 `json:"port"`
+	APIKey      string              `json:"apiKey"`
+	ListLimits  *ListLimitsConfig   `json:"listLimits"`
+	InternalAPI *config.InternalAPI `json:"internalApi,omitempty"`
+	Telemetry   *config.Telemetry   `json:"telemetry,omitempty"`
+	IngestorAPI *config.IngestorAPI `json:"ingestorApi,omitempty"`
+	Nodes       *config.Nodes       `json:"nodes,omitempty"`
 
 	// NodeBlacklist is a list of public keys to exclude from all API responses.
 	// Blacklisted nodes are hidden from node lists, search, detail, map, and stats.
@@ -287,9 +291,9 @@ type ResolvedPathConfig struct {
 	BackfillHours int `json:"backfillHours"` // how far back (hours) to scan for NULL resolved_path (default 24)
 }
 
-// NeighborGraphConfig controls neighbor edge pruning.
+// NeighborGraphConfig controls the in-memory neighbor graph.
 type NeighborGraphConfig struct {
-	MaxAgeDays int     `json:"maxAgeDays"` // edges older than this are pruned (default 5)
+	MaxAgeDays int     `json:"maxAgeDays"` // days of stored links the graph covers, today included (default 7)
 	MaxEdgeKm  float64 `json:"maxEdgeKm"`  // geo-implausibility threshold (km); 0 = default 500; negative disables (#1228)
 
 	// CacheRecomputeIntervalSeconds: cadence for the background
@@ -331,7 +335,6 @@ type RuntimeConfig struct {
 }
 
 type RetentionConfig struct {
-	NodeDays     int `json:"nodeDays"`
 	ObserverDays int `json:"observerDays"`
 	PacketDays   int `json:"packetDays"`
 	MetricsDays  int `json:"metricsDays"`
@@ -340,6 +343,14 @@ type RetentionConfig struct {
 // DBConfig is the shared database config: the connection string and the
 // chunked startup-load settings (#919, #921).
 type DBConfig = dbconfig.DBConfig
+
+// ActiveWindow is how recently a node must have been heard to count as active.
+func (c *Config) ActiveWindow() time.Duration {
+	if c == nil {
+		return config.DefaultActiveWindowHours * time.Hour
+	}
+	return c.Nodes.ActiveWindow()
+}
 
 // MetricsRetentionDays returns configured metrics retention or 30 days default.
 func (c *Config) MetricsRetentionDays() int {
@@ -357,12 +368,13 @@ func (c *Config) BackfillHours() int {
 	return 24
 }
 
-// NeighborMaxAgeDays returns configured max edge age or 30 days default.
+// NeighborMaxAgeDays returns the number of days of stored links the neighbor
+// graph covers, 7 unless configured.
 func (c *Config) NeighborMaxAgeDays() int {
 	if c.NeighborGraph != nil && c.NeighborGraph.MaxAgeDays > 0 {
 		return c.NeighborGraph.MaxAgeDays
 	}
-	return 5
+	return 7
 }
 
 // NeighborMaxEdgeKm returns the geo-implausibility threshold in km.
@@ -370,7 +382,7 @@ func (c *Config) NeighborMaxAgeDays() int {
 // See issue #1228.
 func (c *Config) NeighborMaxEdgeKm() float64 {
 	if c == nil || c.NeighborGraph == nil || c.NeighborGraph.MaxEdgeKm == 0 {
-		return DefaultMaxEdgeKm
+		return neighbors.DefaultMaxEdgeKm
 	}
 	if c.NeighborGraph.MaxEdgeKm < 0 {
 		return 0
@@ -394,14 +406,6 @@ func defaultTimestampConfig() TimestampConfig {
 		CustomFormat:      "",
 		AllowCustomFormat: false,
 	}
-}
-
-// NodeDaysOrDefault returns the configured retention.nodeDays or 7 if not set.
-func (c *Config) NodeDaysOrDefault() int {
-	if c.Retention != nil && c.Retention.NodeDays > 0 {
-		return c.Retention.NodeDays
-	}
-	return 7
 }
 
 // ObserverDaysOrDefault returns the configured retention.observerDays or 14 if not set.

@@ -8,7 +8,6 @@
   "observerIATAWhitelist": [],
   "_comment_observerIATAWhitelist": "Global IATA region whitelist. When non-empty, only observers whose IATA code (from MQTT topic) matches are processed. Case-insensitive. Empty = allow all. Unlike per-source iataFilter, this applies across all MQTT sources.",
   "retention": {
-    "nodeDays": 7,
     "observerDays": 14,
     "observerPurgeDays": 0,
     "packetDays": 30,
@@ -16,7 +15,7 @@
     "clientRxObsDays": 30,
     "clientRfDays": 30,
     "clientRegionsDays": 30,
-    "_comment": "nodeDays: nodes not seen in N days moved to inactive_nodes (default 7). observerDays: observers not sending data in N days are removed (-1 = keep forever, default 14). observerPurgeDays: observers already marked inactive AND not seen in N days are hard-deleted, but only when no observation, observer_metrics or dropped_packets row still references them (0 = disabled, the default). Set it above both observerDays and packetDays — below those the reference guards keep every row anyway. packetDays: transmissions older than N days are deleted (0 = disabled). clientRxDays: mobile client-RX coverage rows (client_receptions/client_observers) older than N days are deleted (0 = disabled) — bounds the opt-in coverage tables (#1727). clientRxObsDays: diagnostic client_rx_observations rows (by rx_at) older than N days are deleted (0 = disabled) — bounds the opt-in clientRxObservations table. clientRfDays: RF environment sample rows (client_rf_samples, by sampled_at) older than N days are deleted (0 = disabled) — bounds the opt-in clientRfSamples table; unset means unbounded growth at roughly 240 rows/hour per driver. clientRegionsDays: region-discovery answer rows (node_declared_regions, by observed_at) older than N days are deleted (0 = disabled) — bounds the opt-in clientRegions table. NOTE (#1283): all retention fields are consumed by the INGESTOR process. The server is read-only and never prunes."
+    "_comment": "observerDays: observers not sending data in N days are removed (-1 = keep forever, default 14). observerPurgeDays: observers already marked inactive AND not seen in N days are hard-deleted, but only when no observation, observer_metrics or dropped_packets row still references them (0 = disabled, the default). Set it above both observerDays and packetDays — below those the reference guards keep every row anyway. packetDays: transmissions older than N days are deleted (0 = disabled). clientRxDays: mobile client-RX coverage rows (client_receptions/client_observers) older than N days are deleted (0 = disabled) — bounds the opt-in coverage tables (#1727). clientRxObsDays: diagnostic client_rx_observations rows (by rx_at) older than N days are deleted (0 = disabled) — bounds the opt-in clientRxObservations table. clientRfDays: RF environment sample rows (client_rf_samples, by sampled_at) older than N days are deleted (0 = disabled) — bounds the opt-in clientRfSamples table; unset means unbounded growth at roughly 240 rows/hour per driver. clientRegionsDays: region-discovery answer rows (node_declared_regions, by observed_at) older than N days are deleted (0 = disabled) — bounds the opt-in clientRegions table. NOTE (#1283): all retention fields are consumed by the INGESTOR process. The server is read-only and never prunes."
   },
   "db": {
     "connectionString": "",
@@ -350,10 +349,10 @@
   "ingestBufferSize": 50000,
   "_comment_ingestBufferSize": "Number of MQTT messages held in memory while startup maintenance (prunes) holds the write path (#1608). Drained once the write path is ready; bounded memory (small closure per item). 0 / omit / negative => default 50000 (applied by IngestBufferSizeOrDefault before NewIngestBuffer). A positive value below the default is honored as-is; sub-1 values reaching NewIngestBuffer directly clamp to 1 with a WARN log.",
   "neighborGraph": {
-    "maxAgeDays": 5,
+    "maxAgeDays": 7,
     "maxEdgeKm": 500,
     "cacheRecomputeIntervalSeconds": 300,
-    "_comment": "maxAgeDays: neighbor edges older than this many days are pruned on startup and daily. Default 5. maxEdgeKm: geo-implausibility filter — when both endpoints have GPS, edges with haversine distance > maxEdgeKm are rejected at build time to prevent disambiguator self-reinforcement on wide-geo MQTT deployments. Default 500 km (well above any plausible terrestrial LoRa hop). 0 ⇒ use default; set negative to disable the filter. Rejected count surfaces in /api/analytics/neighbor-graph stats. Issue #1228. cacheRecomputeIntervalSeconds: how often the background recomputer rebuilds the default-shape /api/analytics/neighbor-graph response (#1481 P0-1). Default 300 (5 min). Lower = fresher data, more CPU per minute. Issue #1483."
+    "_comment": "maxAgeDays: how many UTC days of stored neighbor links the in-memory graph covers, today included. Default 7. maxEdgeKm: geo-implausibility filter — when both endpoints have GPS, edges with haversine distance > maxEdgeKm are rejected at build time to prevent disambiguator self-reinforcement on wide-geo MQTT deployments. Default 500 km (well above any plausible terrestrial LoRa hop). 0 ⇒ use default; set negative to disable the filter. Rejected count surfaces in /api/analytics/neighbor-graph stats. Issue #1228. cacheRecomputeIntervalSeconds: how often the background recomputer rebuilds the default-shape /api/analytics/neighbor-graph response (#1481 P0-1). Default 300 (5 min). Lower = fresher data, more CPU per minute. Issue #1483."
   },
   "observersCache": {
     "ttlSeconds": 30,
@@ -404,10 +403,45 @@
   ],
   "_comment_hashRegions": "Region names for scope matching on transport-route packets. Key = SHA256('#name')[:16]. Add any region names used by nodes in your network.",
   "autoRegionKeys": { "enabled": false, "maxDerived": 256, "refreshMinutes": 15 },
-  "_comment_autoRegionKeys": "Opt-in: derive region keys from the region names nodes are CONFIRMED to be configured for, on top of the explicit hashRegions list above. Default OFF, and an absent block leaves behaviour unchanged. Sources: nodes.configured_scope (written by the observer /neighbors ingestion) and, where a deployment fills it, the optional node_declared_regions table. Solves the case where a repeater forwards a region this instance holds no key for: its traffic is stored unmatched, and anything comparing declared against observed reports the region as absent rather than unnameable. TOP-LEVEL FLAG, a sibling of hashRegions: config loading is plain json.Unmarshal with no DisallowUnknownFields, so nesting it elsewhere is silently ignored and the feature stays off with no error. maxDerived caps the derived tier (default 256): each key costs one HMAC per transport-scoped packet and raises the random 2-byte collision rate by 1/65536, and the match cannot be indexed because the code is an HMAC over the payload. Over the cap, names are kept by how many distinct nodes declare them, so a one-off local name is dropped before a region half the network uses. refreshMinutes is how often the derived tier is rebuilt (default 15).",
+  "_comment_autoRegionKeys": "Opt-in: derive region keys from the region names nodes are CONFIRMED to be configured for, on top of the explicit hashRegions list above. Default OFF, and an absent block leaves behaviour unchanged. Source: the node_declared_regions table, which holds both the observer /neighbors reports and the answers mobile companions relay. Solves the case where a repeater forwards a region this instance holds no key for: its traffic is stored unmatched, and anything comparing declared against observed reports the region as absent rather than unnameable. TOP-LEVEL FLAG, a sibling of hashRegions: config loading is plain json.Unmarshal with no DisallowUnknownFields, so nesting it elsewhere is silently ignored and the feature stays off with no error. maxDerived caps the derived tier (default 256): each key costs one HMAC per transport-scoped packet and raises the random 2-byte collision rate by 1/65536, and the match cannot be indexed because the code is an HMAC over the payload. Over the cap, names are kept by how many distinct nodes declare them, so a one-off local name is dropped before a region half the network uses. refreshMinutes is how often the derived tier is rebuilt (default 15).",
   "_comment_defaultRegion": "IATA code shown by default in region filters.",
   "_comment_mapDefaults": "Initial map center [lat, lon] and zoom level.",
   "_comment_regions": "IATA code → display name mapping for the region filter UI. Each key is a 3-letter IATA code that an observer is tagged with (resolved priority: MQTT payload `region` field > topic-derived region > mqttSources.region). Observers without an IATA tag will not appear under any region filter — only under 'All Regions'. The region filter dropdown shows one entry per code listed here PLUS any extra IATA codes the server discovers from observers at runtime (so you can omit codes here and they will still be selectable, just labelled with the bare IATA code instead of a friendly name). Selecting 'All Regions' (or no region) returns results from every observer including those with no IATA tag; selecting one or more codes restricts results to packets observed by observers tagged with those codes. The reserved value 'All' (case-insensitive) is treated as 'no filter' on the server, so the URL ?region=All behaves identically to omitting the param. Issue #770.",
+
+  "internalApi": {
+    "listen": "127.0.0.1:8081",
+    "url": "http://127.0.0.1:8081",
+    "token": "",
+    "_comment": "How the server reaches the analytics service. Analytics listens on 'listen' and the server calls 'url'. The geo-prune confirm sends the admin-approved pubkeys here because the server's database handle is read-only. Each value can also come from INTERNAL_API_LISTEN, INTERNAL_API_URL and INTERNAL_API_TOKEN, which win over the file; analytics refuses to start with 'listen' set and no token, and the server answers 503 to a confirm when 'url' or the token is missing. Replaces pruneQueuePath."
+  },
+
+  "nodes": {
+    "activeWindowHours": 141,
+    "_comment": "How recently a node must have been heard to count as active, in hours. It drives the active node counts in /api/stats and the daily network snapshots. Set it to a few advert intervals of your mesh: with adverts every 47 hours, 141 is three missed adverts. 0 or unset means 141; the minimum is 1."
+  },
+
+  "ingestorApi": {
+    "listen": "127.0.0.1:8082",
+    "url": "http://127.0.0.1:8082",
+    "token": "",
+    "_comment": "How the server reads the ingestor's live stats (the data behind /api/perf/io, /api/perf/write-sources, /api/mqtt/status and the ingest liveness in /api/healthz). The ingestor listens on 'listen' and the server calls 'url'. The token is shared with internalApi: INTERNAL_API_TOKEN. Each value can also come from INGESTOR_API_LISTEN, INGESTOR_API_URL and INTERNAL_API_TOKEN, which win over the file; the ingestor refuses to start with 'listen' set and no token, and without 'url' the server leaves those fields empty. Replaces the ingestor stats file and snapshotDir.",
+    "_note": "Keep this port off any public network."
+  },
+
+  "telemetry": {
+    "listen": "",
+    "token": "",
+    "_comment": "Prometheus metrics for this service, on a port of its own (the server, ingestor and analytics each serve their own; compose sets TELEMETRY_LISTEN per service). Empty listen means no metrics. Never use the public API port, and keep this port off cloudflared and any public route. The token is the bearer token Prometheus sends; TELEMETRY_LISTEN and TELEMETRY_TOKEN win over these keys, and a listen address without a token refuses to start."
+  },
+
+  "jobs": {
+    "rollupInterval": "1h",
+    "neighborInterval": "15m",
+    "nodeRegionsInterval": "1m",
+    "scopeAuditInterval": "5m",
+    "scopeAuditWeekInterval": "1h",
+    "_comment": "Schedules for cmd/analytics, the service that runs the rollups. rollupInterval rebuilds the whole rollup window; neighborInterval rebuilds today's neighbor links so they are at most that old; nodeRegionsInterval refreshes node_regions; scopeAuditInterval recomputes the one hour and 24 hour scope audits and scopeAuditWeekInterval the seven day one. Values are duration strings such as \"15m\"; missing or zero values use these defaults. The old ...IntervalSec keys still work but log a deprecation warning. Not to be confused with the 'analytics' block below, which sets the server's in-memory analytics recompute intervals."
+  },
 
   "analytics": {
     "defaultIntervalSeconds": 300,

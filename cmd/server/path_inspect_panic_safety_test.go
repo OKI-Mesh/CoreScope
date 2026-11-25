@@ -4,6 +4,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 // TestEnsureNeighborGraph_PanicSafeCleanup (PR #1208 kent #2) asserts
@@ -26,7 +28,7 @@ func TestEnsureNeighborGraph_PanicSafeCleanup(t *testing.T) {
 
 	origBuild := buildGraphFn
 	defer func() { buildGraphFn = origBuild }()
-	buildGraphFn = func(s *PacketStore) *NeighborGraph {
+	buildGraphFn = func(s *PacketStore) *neighbors.Graph {
 		panic("synthetic build failure")
 	}
 
@@ -45,10 +47,9 @@ func TestEnsureNeighborGraph_PanicSafeCleanup(t *testing.T) {
 	// the next call can proceed. Swap in a working build so we can verify
 	// the next call completes (not just deadlocks).
 	var built int32
-	buildGraphFn = func(s *PacketStore) *NeighborGraph {
+	buildGraphFn = func(s *PacketStore) *neighbors.Graph {
 		built = 1
-		g := NewNeighborGraph()
-		g.builtAt = time.Now()
+		g := graphBuiltAt(time.Now())
 		return g
 	}
 

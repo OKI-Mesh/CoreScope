@@ -81,6 +81,7 @@ SELECT t.id AS transmission_id,
        t.decoded_json::text AS decoded_json,
        t.first_seen,
        t.scope_name,
+       t.scope_match,
        p.latest_seen,
        c.repeats,
        f.snr,
@@ -124,6 +125,7 @@ type ListChannelMessagesRow struct {
 	DecodedJson    string
 	FirstSeen      time.Time
 	ScopeName      pgtype.Text
+	ScopeMatch     pgtype.Text
 	LatestSeen     time.Time
 	Repeats        int32
 	Snr            pgtype.Float8
@@ -155,6 +157,7 @@ func (q *Queries) ListChannelMessages(ctx context.Context, arg ListChannelMessag
 			&i.DecodedJson,
 			&i.FirstSeen,
 			&i.ScopeName,
+			&i.ScopeMatch,
 			&i.LatestSeen,
 			&i.Repeats,
 			&i.Snr,

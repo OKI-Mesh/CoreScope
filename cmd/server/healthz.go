@@ -53,7 +53,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	// from "everything stalled" (both stale). Additive — older
 	// ingestor builds simply produce no entry and the field is
 	// omitted. Schema-compatible with prior /healthz consumers.
-	if liveness := readIngestorSourceLiveness(); len(liveness) > 0 {
+	if liveness := s.ingestorSourceLiveness(r.Context()); len(liveness) > 0 {
 		sources := make(map[string]api.SourceLiveness, len(liveness))
 		for name, l := range liveness {
 			sources[name] = api.SourceLiveness{LastReceiptUnix: l.LastReceiptUnix, LastMessageUnix: l.LastMessageUnix}

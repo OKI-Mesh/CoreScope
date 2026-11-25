@@ -14,11 +14,11 @@ import (
 )
 
 const countActiveNodes = `-- name: CountActiveNodes :one
-SELECT COUNT(*) FROM nodes WHERE NOT inactive
+SELECT COUNT(*) FROM nodes WHERE last_seen >= $1::timestamptz
 `
 
-func (q *Queries) CountActiveNodes(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countActiveNodes)
+func (q *Queries) CountActiveNodes(ctx context.Context, activeSince time.Time) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveNodes, activeSince)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -156,14 +156,24 @@ func (q *Queries) CreateOrUpdateNode(ctx context.Context, arg CreateOrUpdateNode
 }
 
 const deleteNodesByPubkeys = `-- name: DeleteNodesByPubkeys :execrows
-WITH gone AS (
+WITH edges AS (
     DELETE FROM neighbor_edges
     WHERE node_a = ANY($1::text[])
        OR node_b = ANY($1::text[])
+), regions AS (
+    DELETE FROM node_declared_regions
+    WHERE target = ANY($1::text[])
+), gone AS (
+    DELETE FROM nodes
+    WHERE public_key = ANY($1::text[])
+    RETURNING public_key, name, role, lat, lon, first_seen, last_seen, advert_count
 )
-DELETE FROM nodes WHERE public_key = ANY($1::text[])
+INSERT INTO removed_nodes (public_key, removed_at, name, role, lat, lon, first_seen, last_seen, advert_count)
+SELECT public_key, now(), name, role, lat, lon, first_seen, last_seen, advert_count FROM gone
 `
 
+// The deleted nodes are written to removed_nodes in the same statement, and the
+// count returned is the number logged.
 func (q *Queries) DeleteNodesByPubkeys(ctx context.Context, pubkeys []string) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteNodesByPubkeys, pubkeys)
 	if err != nil {
@@ -173,8 +183,8 @@ func (q *Queries) DeleteNodesByPubkeys(ctx context.Context, pubkeys []string) (i
 }
 
 const findNodesByKeyPrefix = `-- name: FindNodesByKeyPrefix :many
-SELECT id, public_key, name, role, lat, lon, last_seen, first_seen, advert_count, battery_mv, temperature_c, foreign_advert, default_scope, multibyte_sup, multibyte_evidence, configured_scope, configured_scope_at, inactive
-FROM nodes
+SELECT id, public_key, name, role, lat, lon, last_seen, first_seen, advert_count, foreign_advert, default_scope, multibyte_sup, multibyte_evidence, configured_scope, configured_scope_at, battery_mv, temperature_c
+FROM nodes_with_telemetry
 WHERE public_key LIKE $1::text || '%'
 ORDER BY public_key
 LIMIT 2
@@ -183,15 +193,15 @@ LIMIT 2
 // At most two nodes whose public key starts with the prefix; two is enough to
 // tell "unique" from "ambiguous". The prefix is validated as hex by the
 // caller, so LIKE has no wildcard characters to worry about.
-func (q *Queries) FindNodesByKeyPrefix(ctx context.Context, prefix string) ([]Node, error) {
+func (q *Queries) FindNodesByKeyPrefix(ctx context.Context, prefix string) ([]NodesWithTelemetry, error) {
 	rows, err := q.db.Query(ctx, findNodesByKeyPrefix, prefix)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Node{}
+	items := []NodesWithTelemetry{}
 	for rows.Next() {
-		var i Node
+		var i NodesWithTelemetry
 		if err := rows.Scan(
 			&i.ID,
 			&i.PublicKey,
@@ -202,15 +212,14 @@ func (q *Queries) FindNodesByKeyPrefix(ctx context.Context, prefix string) ([]No
 			&i.LastSeen,
 			&i.FirstSeen,
 			&i.AdvertCount,
-			&i.BatteryMv,
-			&i.TemperatureC,
 			&i.ForeignAdvert,
 			&i.DefaultScope,
 			&i.MultibyteSup,
 			&i.MultibyteEvidence,
 			&i.ConfiguredScope,
 			&i.ConfiguredScopeAt,
-			&i.Inactive,
+			&i.BatteryMv,
+			&i.TemperatureC,
 		); err != nil {
 			return nil, err
 		}
@@ -223,14 +232,14 @@ func (q *Queries) FindNodesByKeyPrefix(ctx context.Context, prefix string) ([]No
 }
 
 const getNodeByPublicKey = `-- name: GetNodeByPublicKey :one
-SELECT id, public_key, name, role, lat, lon, last_seen, first_seen, advert_count, battery_mv, temperature_c, foreign_advert, default_scope, multibyte_sup, multibyte_evidence, configured_scope, configured_scope_at, inactive
-FROM nodes
+SELECT id, public_key, name, role, lat, lon, last_seen, first_seen, advert_count, foreign_advert, default_scope, multibyte_sup, multibyte_evidence, configured_scope, configured_scope_at, battery_mv, temperature_c
+FROM nodes_with_telemetry
 WHERE public_key = $1::text
 `
 
-func (q *Queries) GetNodeByPublicKey(ctx context.Context, publicKey string) (Node, error) {
+func (q *Queries) GetNodeByPublicKey(ctx context.Context, publicKey string) (NodesWithTelemetry, error) {
 	row := q.db.QueryRow(ctx, getNodeByPublicKey, publicKey)
-	var i Node
+	var i NodesWithTelemetry
 	err := row.Scan(
 		&i.ID,
 		&i.PublicKey,
@@ -241,16 +250,52 @@ func (q *Queries) GetNodeByPublicKey(ctx context.Context, publicKey string) (Nod
 		&i.LastSeen,
 		&i.FirstSeen,
 		&i.AdvertCount,
-		&i.BatteryMv,
-		&i.TemperatureC,
 		&i.ForeignAdvert,
 		&i.DefaultScope,
 		&i.MultibyteSup,
 		&i.MultibyteEvidence,
 		&i.ConfiguredScope,
 		&i.ConfiguredScopeAt,
-		&i.Inactive,
+		&i.BatteryMv,
+		&i.TemperatureC,
 	)
+	return i, err
+}
+
+const getNodeHistoryBaseline = `-- name: GetNodeHistoryBaseline :one
+SELECT
+    COALESCE(
+        (SELECT h.name FROM node_history h
+          WHERE h.node_pubkey = n.public_key AND h.name IS NOT NULL
+          ORDER BY h.reported_at DESC LIMIT 1),
+        n.name) AS name,
+    COALESCE(
+        (SELECT h.lat FROM node_history h
+          WHERE h.node_pubkey = n.public_key AND h.lat IS NOT NULL
+          ORDER BY h.reported_at DESC LIMIT 1),
+        n.lat) AS lat,
+    COALESCE(
+        (SELECT h.lon FROM node_history h
+          WHERE h.node_pubkey = n.public_key AND h.lon IS NOT NULL
+          ORDER BY h.reported_at DESC LIMIT 1),
+        n.lon) AS lon
+FROM nodes n
+WHERE n.public_key = $1::text
+`
+
+type GetNodeHistoryBaselineRow struct {
+	Name pgtype.Text
+	Lat  pgtype.Float8
+	Lon  pgtype.Float8
+}
+
+// What a new advert is compared with: the node's newest history row that carries
+// a name, and the newest that carries a position, falling back to the nodes row
+// when it has none. A node with no row at all returns no rows.
+func (q *Queries) GetNodeHistoryBaseline(ctx context.Context, publicKey string) (GetNodeHistoryBaselineRow, error) {
+	row := q.db.QueryRow(ctx, getNodeHistoryBaseline, publicKey)
+	var i GetNodeHistoryBaselineRow
+	err := row.Scan(&i.Name, &i.Lat, &i.Lon)
 	return i, err
 }
 
@@ -263,20 +308,57 @@ func (q *Queries) IncrementNodeAdvertCount(ctx context.Context, publicKey string
 	return err
 }
 
+const insertNodeHistory = `-- name: InsertNodeHistory :exec
+INSERT INTO node_history (node_pubkey, reported_at, name, lat, lon, battery_mv, temperature_c)
+VALUES (
+    $1::text,
+    $2::timestamptz,
+    $3::text,
+    $4::float8,
+    $5::float8,
+    $6::int,
+    $7::float8
+)
+ON CONFLICT (node_pubkey, reported_at) DO NOTHING
+`
+
+type InsertNodeHistoryParams struct {
+	NodePubkey   string
+	ReportedAt   time.Time
+	Name         pgtype.Text
+	Lat          pgtype.Float8
+	Lon          pgtype.Float8
+	BatteryMv    pgtype.Int4
+	TemperatureC pgtype.Float8
+}
+
+func (q *Queries) InsertNodeHistory(ctx context.Context, arg InsertNodeHistoryParams) error {
+	_, err := q.db.Exec(ctx, insertNodeHistory,
+		arg.NodePubkey,
+		arg.ReportedAt,
+		arg.Name,
+		arg.Lat,
+		arg.Lon,
+		arg.BatteryMv,
+		arg.TemperatureC,
+	)
+	return err
+}
+
 const listAllNodes = `-- name: ListAllNodes :many
-SELECT id, public_key, name, role, lat, lon, last_seen, first_seen, advert_count, battery_mv, temperature_c, foreign_advert, default_scope, multibyte_sup, multibyte_evidence, configured_scope, configured_scope_at, inactive FROM nodes ORDER BY public_key
+SELECT id, public_key, name, role, lat, lon, last_seen, first_seen, advert_count, foreign_advert, default_scope, multibyte_sup, multibyte_evidence, configured_scope, configured_scope_at, battery_mv, temperature_c FROM nodes_with_telemetry ORDER BY public_key
 `
 
 // Every node, for the resolver cache. No filters or paging.
-func (q *Queries) ListAllNodes(ctx context.Context) ([]Node, error) {
+func (q *Queries) ListAllNodes(ctx context.Context) ([]NodesWithTelemetry, error) {
 	rows, err := q.db.Query(ctx, listAllNodes)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Node{}
+	items := []NodesWithTelemetry{}
 	for rows.Next() {
-		var i Node
+		var i NodesWithTelemetry
 		if err := rows.Scan(
 			&i.ID,
 			&i.PublicKey,
@@ -287,15 +369,14 @@ func (q *Queries) ListAllNodes(ctx context.Context) ([]Node, error) {
 			&i.LastSeen,
 			&i.FirstSeen,
 			&i.AdvertCount,
-			&i.BatteryMv,
-			&i.TemperatureC,
 			&i.ForeignAdvert,
 			&i.DefaultScope,
 			&i.MultibyteSup,
 			&i.MultibyteEvidence,
 			&i.ConfiguredScope,
 			&i.ConfiguredScopeAt,
-			&i.Inactive,
+			&i.BatteryMv,
+			&i.TemperatureC,
 		); err != nil {
 			return nil, err
 		}
@@ -450,6 +531,48 @@ func (q *Queries) ListNodeHealth(ctx context.Context) ([]ListNodeHealthRow, erro
 	return items, nil
 }
 
+const listNodeHistory = `-- name: ListNodeHistory :many
+SELECT node_pubkey, reported_at, name, lat, lon, battery_mv, temperature_c
+FROM node_history
+WHERE node_pubkey = $1::text
+  AND ($2::timestamptz IS NULL OR reported_at >= $2::timestamptz)
+ORDER BY reported_at
+`
+
+type ListNodeHistoryParams struct {
+	NodePubkey string
+	Since      pgtype.Timestamptz
+}
+
+// A node's history, oldest first. since NULL = all of it.
+func (q *Queries) ListNodeHistory(ctx context.Context, arg ListNodeHistoryParams) ([]NodeHistory, error) {
+	rows, err := q.db.Query(ctx, listNodeHistory, arg.NodePubkey, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []NodeHistory{}
+	for rows.Next() {
+		var i NodeHistory
+		if err := rows.Scan(
+			&i.NodePubkey,
+			&i.ReportedAt,
+			&i.Name,
+			&i.Lat,
+			&i.Lon,
+			&i.BatteryMv,
+			&i.TemperatureC,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listNodeIdentities = `-- name: ListNodeIdentities :many
 SELECT public_key, name, role
 FROM nodes
@@ -545,8 +668,8 @@ func (q *Queries) ListNodePublicKeys(ctx context.Context) ([]string, error) {
 }
 
 const listNodes = `-- name: ListNodes :many
-SELECT n.id, n.public_key, n.name, n.role, n.lat, n.lon, n.last_seen, n.first_seen, n.advert_count, n.battery_mv, n.temperature_c, n.foreign_advert, n.default_scope, n.multibyte_sup, n.multibyte_evidence, n.configured_scope, n.configured_scope_at, n.inactive
-FROM nodes n
+SELECT n.id, n.public_key, n.name, n.role, n.lat, n.lon, n.last_seen, n.first_seen, n.advert_count, n.foreign_advert, n.default_scope, n.multibyte_sup, n.multibyte_evidence, n.configured_scope, n.configured_scope_at, n.battery_mv, n.temperature_c
+FROM nodes_with_telemetry n
 WHERE ($1::text IS NULL OR n.role = $1::text)
   AND ($2::text IS NULL
        OR strpos(lower(n.name), lower($2::text)) > 0)
@@ -593,7 +716,7 @@ type ListNodesParams struct {
 // Filtered, sorted, paged node list. NULL filter = not applied.
 // sort: 'name', 'packetCount', anything else = last_seen.
 // NULLS clauses keep the long-standing ordering (NULLs smallest).
-func (q *Queries) ListNodes(ctx context.Context, arg ListNodesParams) ([]Node, error) {
+func (q *Queries) ListNodes(ctx context.Context, arg ListNodesParams) ([]NodesWithTelemetry, error) {
 	rows, err := q.db.Query(ctx, listNodes,
 		arg.Role,
 		arg.Search,
@@ -610,9 +733,9 @@ func (q *Queries) ListNodes(ctx context.Context, arg ListNodesParams) ([]Node, e
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Node{}
+	items := []NodesWithTelemetry{}
 	for rows.Next() {
-		var i Node
+		var i NodesWithTelemetry
 		if err := rows.Scan(
 			&i.ID,
 			&i.PublicKey,
@@ -623,15 +746,14 @@ func (q *Queries) ListNodes(ctx context.Context, arg ListNodesParams) ([]Node, e
 			&i.LastSeen,
 			&i.FirstSeen,
 			&i.AdvertCount,
-			&i.BatteryMv,
-			&i.TemperatureC,
 			&i.ForeignAdvert,
 			&i.DefaultScope,
 			&i.MultibyteSup,
 			&i.MultibyteEvidence,
 			&i.ConfiguredScope,
 			&i.ConfiguredScopeAt,
-			&i.Inactive,
+			&i.BatteryMv,
+			&i.TemperatureC,
 		); err != nil {
 			return nil, err
 		}
@@ -700,18 +822,6 @@ func (q *Queries) LookupNode(ctx context.Context, arg LookupNodeParams) (string,
 	var public_key string
 	err := row.Scan(&public_key)
 	return public_key, err
-}
-
-const markStaleNodesInactive = `-- name: MarkStaleNodesInactive :execrows
-UPDATE nodes SET inactive = true WHERE last_seen < $1 AND inactive = false
-`
-
-func (q *Queries) MarkStaleNodesInactive(ctx context.Context, lastSeen time.Time) (int64, error) {
-	result, err := q.db.Exec(ctx, markStaleNodesInactive, lastSeen)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const matchNodesByPrefix = `-- name: MatchNodesByPrefix :many
@@ -793,8 +903,8 @@ func (q *Queries) ResolveNodePubkeys(ctx context.Context, inputs []string) ([]Re
 }
 
 const searchNodes = `-- name: SearchNodes :many
-SELECT id, public_key, name, role, lat, lon, last_seen, first_seen, advert_count, battery_mv, temperature_c, foreign_advert, default_scope, multibyte_sup, multibyte_evidence, configured_scope, configured_scope_at, inactive
-FROM nodes
+SELECT id, public_key, name, role, lat, lon, last_seen, first_seen, advert_count, foreign_advert, default_scope, multibyte_sup, multibyte_evidence, configured_scope, configured_scope_at, battery_mv, temperature_c
+FROM nodes_with_telemetry
 WHERE strpos(lower(name), lower($1::text)) > 0
    OR starts_with(public_key, lower($1::text))
 ORDER BY last_seen DESC, public_key ASC
@@ -808,15 +918,15 @@ type SearchNodesParams struct {
 
 // Nodes whose name contains the query (case-insensitive) or whose public key
 // starts with it. The query is a literal: % and _ have no special meaning.
-func (q *Queries) SearchNodes(ctx context.Context, arg SearchNodesParams) ([]Node, error) {
+func (q *Queries) SearchNodes(ctx context.Context, arg SearchNodesParams) ([]NodesWithTelemetry, error) {
 	rows, err := q.db.Query(ctx, searchNodes, arg.Query, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Node{}
+	items := []NodesWithTelemetry{}
 	for rows.Next() {
-		var i Node
+		var i NodesWithTelemetry
 		if err := rows.Scan(
 			&i.ID,
 			&i.PublicKey,
@@ -827,15 +937,14 @@ func (q *Queries) SearchNodes(ctx context.Context, arg SearchNodesParams) ([]Nod
 			&i.LastSeen,
 			&i.FirstSeen,
 			&i.AdvertCount,
-			&i.BatteryMv,
-			&i.TemperatureC,
 			&i.ForeignAdvert,
 			&i.DefaultScope,
 			&i.MultibyteSup,
 			&i.MultibyteEvidence,
 			&i.ConfiguredScope,
 			&i.ConfiguredScopeAt,
-			&i.Inactive,
+			&i.BatteryMv,
+			&i.TemperatureC,
 		); err != nil {
 			return nil, err
 		}
@@ -853,44 +962,6 @@ UPDATE nodes SET foreign_advert = true WHERE public_key = $1
 
 func (q *Queries) SetForeignAdvert(ctx context.Context, publicKey string) error {
 	_, err := q.db.Exec(ctx, setForeignAdvert, publicKey)
-	return err
-}
-
-const updateBatteryVoltageAndTempC = `-- name: UpdateBatteryVoltageAndTempC :exec
-UPDATE nodes SET battery_mv = COALESCE($1, battery_mv),
-			temperature_c = COALESCE($2, temperature_c)
-		WHERE public_key = $3
-`
-
-type UpdateBatteryVoltageAndTempCParams struct {
-	BatteryMv    pgtype.Int4
-	TemperatureC pgtype.Float8
-	PublicKey    string
-}
-
-func (q *Queries) UpdateBatteryVoltageAndTempC(ctx context.Context, arg UpdateBatteryVoltageAndTempCParams) error {
-	_, err := q.db.Exec(ctx, updateBatteryVoltageAndTempC, arg.BatteryMv, arg.TemperatureC, arg.PublicKey)
-	return err
-}
-
-const updateNodeConfiguredScope = `-- name: UpdateNodeConfiguredScope :exec
-UPDATE nodes
-SET configured_scope = $1::text,
-    configured_scope_at = $2::timestamptz
-WHERE public_key = $3
-  AND ($2::timestamptz IS NULL
-       OR configured_scope_at IS NULL
-       OR configured_scope_at < $2::timestamptz)
-`
-
-type UpdateNodeConfiguredScopeParams struct {
-	Scope      string
-	ReportedAt pgtype.Timestamptz
-	PublicKey  string
-}
-
-func (q *Queries) UpdateNodeConfiguredScope(ctx context.Context, arg UpdateNodeConfiguredScopeParams) error {
-	_, err := q.db.Exec(ctx, updateNodeConfiguredScope, arg.Scope, arg.ReportedAt, arg.PublicKey)
 	return err
 }
 

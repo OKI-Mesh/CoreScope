@@ -11,6 +11,35 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AckStatsDaily struct {
+	Day         time.Time
+	PayloadType int32
+	AckLen      pgtype.Int4
+	Attempt     pgtype.Int4
+	Acks        int64
+}
+
+type Channel struct {
+	HashHex   string
+	Name      string
+	FirstSeen time.Time
+	LastSeen  time.Time
+}
+
+type ChannelSendersDaily struct {
+	Day         time.Time
+	ChannelHash string
+	Sender      string
+	Messages    int64
+}
+
+type ChannelStatsHourly struct {
+	Hour             time.Time
+	ChannelHash      string
+	ChannelEncrypted bool
+	Messages         int64
+}
+
 type ClientObserver struct {
 	Pubkey   string
 	Name     pgtype.Text
@@ -81,6 +110,53 @@ type ClientRxObservation struct {
 	PosAccM     pgtype.Float8
 }
 
+type DecodeErrorsDaily struct {
+	Day         time.Time
+	PayloadType int32
+	Error       string
+	Packets     int64
+}
+
+type DiscoveryRespondersDaily struct {
+	ID         int64
+	Day        time.Time
+	Tag        int64
+	NodePubkey pgtype.Text
+	NodeType   pgtype.Int4
+	Responses  int64
+	SnrX4Count int64
+	SnrX4Sum   pgtype.Int8
+	SnrX4Min   pgtype.Int4
+	SnrX4Max   pgtype.Int4
+}
+
+type DiscoveryScansDaily struct {
+	ID                   int64
+	Day                  time.Time
+	Tag                  int64
+	Requests             int64
+	ObserversHeard       int32
+	Filter               pgtype.Int4
+	PrefixOnly           pgtype.Bool
+	Since                pgtype.Int8
+	RequesterObserverIdx pgtype.Int8
+	Responses            int64
+}
+
+type DiscoveryStatsDaily struct {
+	ID             int64
+	Day            time.Time
+	Subtype        string
+	NodePubkey     pgtype.Text
+	NodeType       pgtype.Int4
+	Transmissions  int64
+	Observations   int64
+	CtrlSnrX4Count int64
+	CtrlSnrX4Sum   pgtype.Int8
+	CtrlSnrX4Min   pgtype.Int4
+	CtrlSnrX4Max   pgtype.Int4
+}
+
 type DroppedPacket struct {
 	ID           int64
 	Hash         pgtype.Text
@@ -91,6 +167,29 @@ type DroppedPacket struct {
 	NodePubkey   pgtype.Text
 	NodeName     pgtype.Text
 	DroppedAt    time.Time
+}
+
+type ForeignHeardHourly struct {
+	Hour        time.Time
+	NodePubkey  string
+	ObserverIdx int64
+	Source      string
+	Adverts     int64
+	SnrCount    int64
+	SnrSum      pgtype.Float8
+	SnrMax      pgtype.Float8
+	RssiCount   int64
+	RssiSum     pgtype.Float8
+	RssiMax     pgtype.Float8
+}
+
+type HopStatsHourly struct {
+	Hour         time.Time
+	PayloadType  int32
+	HopCount     int16
+	Observations int64
+	DelaySumMs   int64
+	DelayMaxMs   int64
 }
 
 type IataBoundary struct {
@@ -106,6 +205,46 @@ type NeighborEdge struct {
 	LastSeen time.Time
 }
 
+type NeighborLinksDaily struct {
+	ID                 int64
+	Day                time.Time
+	Kind               string
+	Sender             pgtype.Text
+	Receiver           pgtype.Text
+	SenderPrefix       pgtype.Text
+	ReceiverPrefix     pgtype.Text
+	SenderCandidates   []string
+	ReceiverCandidates []string
+	Transmissions      int64
+	Observations       int64
+	SnrCount           int64
+	SnrSum             pgtype.Float8
+	SnrMin             pgtype.Float8
+	SnrMax             pgtype.Float8
+	RssiCount          int64
+	RssiSum            pgtype.Float8
+	RssiMin            pgtype.Float8
+	RssiMax            pgtype.Float8
+	FirstSeen          time.Time
+	LastSeen           time.Time
+}
+
+type NetworkNodesDaily struct {
+	Day              time.Time
+	Role             string
+	ActiveNodes      int32
+	AllNodes         int32
+	ActiveWindowSecs int32
+}
+
+type NetworkRegionNodesDaily struct {
+	Day              time.Time
+	Iata             string
+	Role             string
+	ActiveNodes      int32
+	ActiveWindowSecs int32
+}
+
 type Node struct {
 	ID                pgtype.Int4
 	PublicKey         string
@@ -116,29 +255,103 @@ type Node struct {
 	LastSeen          time.Time
 	FirstSeen         time.Time
 	AdvertCount       int32
-	BatteryMv         pgtype.Int4
-	TemperatureC      pgtype.Float8
 	ForeignAdvert     bool
 	DefaultScope      pgtype.Text
 	MultibyteSup      types.MultibyteSupport
 	MultibyteEvidence *types.MultibyteEvidence
-	ConfiguredScope   pgtype.Text
-	ConfiguredScopeAt pgtype.Timestamptz
-	Inactive          bool
+	Geom              interface{}
+}
+
+type NodeChangesDaily struct {
+	Day     time.Time
+	Role    string
+	Added   int32
+	Removed int32
 }
 
 type NodeDeclaredRegion struct {
 	ID            int64
 	Target        string
+	Source        string
 	RxPubkey      string
 	ObservedAt    time.Time
 	IngestedAt    time.Time
-	RegionsCsv    string
+	Regions       []string
 	Truncated     bool
 	Lat           pgtype.Float8
 	Lon           pgtype.Float8
 	PosAccM       pgtype.Float8
 	RepeaterClock pgtype.Int8
+}
+
+type NodeHistory struct {
+	NodePubkey   string
+	ReportedAt   time.Time
+	Name         pgtype.Text
+	Lat          pgtype.Float8
+	Lon          pgtype.Float8
+	BatteryMv    pgtype.Int4
+	TemperatureC pgtype.Float8
+}
+
+type NodePairStatsDaily struct {
+	Day           time.Time
+	PayloadType   int32
+	SrcHash       pgtype.Text
+	SrcPubkey     pgtype.Text
+	DestHash      string
+	Transmissions int64
+}
+
+type NodeRegion struct {
+	NodePubkey string
+	Iata       string
+	FirstSeen  time.Time
+	LastSeen   time.Time
+}
+
+type NodeStatsDaily struct {
+	ID                int64
+	Day               time.Time
+	NodePubkey        string
+	PayloadType       int32
+	ScopeName         pgtype.Text
+	Transmissions     int64
+	Observations      int64
+	SnrCount          int64
+	SnrSum            pgtype.Float8
+	SnrMin            pgtype.Float8
+	SnrMax            pgtype.Float8
+	RssiCount         int64
+	RssiSum           pgtype.Float8
+	RssiMin           pgtype.Float8
+	RssiMax           pgtype.Float8
+	ClockCount        int64
+	ClockOffCount     int64
+	ClockSkewSumS     pgtype.Int8
+	ClockSkewMinS     pgtype.Int8
+	ClockSkewMaxS     pgtype.Int8
+	InvalidSignatures int64
+}
+
+type NodesWithTelemetry struct {
+	ID                pgtype.Int4
+	PublicKey         string
+	Name              pgtype.Text
+	Role              *types.NodeRole
+	Lat               pgtype.Float8
+	Lon               pgtype.Float8
+	LastSeen          time.Time
+	FirstSeen         time.Time
+	AdvertCount       int32
+	ForeignAdvert     bool
+	DefaultScope      pgtype.Text
+	MultibyteSup      types.MultibyteSupport
+	MultibyteEvidence *types.MultibyteEvidence
+	ConfiguredScope   *string
+	ConfiguredScopeAt *time.Time
+	BatteryMv         pgtype.Int4
+	TemperatureC      pgtype.Float8
 }
 
 type Observation struct {
@@ -185,6 +398,13 @@ type Observer struct {
 	CanRelaySeen      bool
 }
 
+type ObserverHeardDaily struct {
+	Day         time.Time
+	ObserverIdx int64
+	NodePubkey  string
+	Adverts     int64
+}
+
 type ObserverMetric struct {
 	ObserverID  string
 	Timestamp   time.Time
@@ -197,14 +417,182 @@ type ObserverMetric struct {
 	PacketsRecv pgtype.Int4
 }
 
-type ScopeMatchTotal struct {
-	ID                  int32
-	CountingSince       time.Time
+type ObserverMetricsHourly struct {
+	Hour             time.Time
+	ObserverID       string
+	Samples          int32
+	NoiseFloorCount  int32
+	NoiseFloorSum    pgtype.Float8
+	NoiseFloorMin    pgtype.Float8
+	NoiseFloorMax    pgtype.Float8
+	BatteryMvCount   int32
+	BatteryMvSum     pgtype.Int8
+	BatteryMvMin     pgtype.Int4
+	BatteryMvMax     pgtype.Int4
+	TxAirFirst       pgtype.Int4
+	TxAirLast        pgtype.Int4
+	RxAirFirst       pgtype.Int4
+	RxAirLast        pgtype.Int4
+	RecvErrorsFirst  pgtype.Int4
+	RecvErrorsLast   pgtype.Int4
+	PacketsSentFirst pgtype.Int4
+	PacketsSentLast  pgtype.Int4
+	PacketsRecvFirst pgtype.Int4
+	PacketsRecvLast  pgtype.Int4
+}
+
+type ObserverStatsHourly struct {
+	Hour         time.Time
+	ObserverIdx  int64
+	Observations int64
+	SnrCount     int64
+	SnrSum       pgtype.Float8
+	SnrMin       pgtype.Float8
+	SnrMax       pgtype.Float8
+	RssiCount    int64
+	RssiSum      pgtype.Float8
+	RssiMin      pgtype.Float8
+	RssiMax      pgtype.Float8
+	ScoreCount   int64
+	ScoreSum     pgtype.Float8
+}
+
+type ObserverTypeStatsDaily struct {
+	ID           int64
+	Day          time.Time
+	ObserverIdx  int64
+	PayloadType  int32
+	ScopeName    pgtype.Text
+	Direction    pgtype.Text
+	Observations int64
+	SnrCount     int64
+	SnrSum       pgtype.Float8
+	SnrMin       pgtype.Float8
+	SnrMax       pgtype.Float8
+	RssiCount    int64
+	RssiSum      pgtype.Float8
+	RssiMin      pgtype.Float8
+	RssiMax      pgtype.Float8
+}
+
+type PacketStatsHourly struct {
+	ID             int64
+	Hour           time.Time
+	PayloadType    int32
+	RouteType      int32
+	ScopeName      pgtype.Text
+	HashSize       pgtype.Int2
+	PayloadVersion int32
+	Transmissions  int64
+	Observations   int64
+	Bytes          int64
+}
+
+type Region struct {
+	ID       int64
+	Key      string
+	Name     string
+	Kind     string
+	Boundary interface{}
+	Source   string
+	LoadedAt time.Time
+}
+
+type RelayStatsDaily struct {
+	ID           int64
+	Day          time.Time
+	NodePubkey   string
+	PayloadType  int32
+	ScopeName    pgtype.Text
+	Observations int64
+}
+
+type RemovedNode struct {
+	PublicKey   string
+	RemovedAt   time.Time
+	Name        pgtype.Text
+	Role        pgtype.Text
+	Lat         pgtype.Float8
+	Lon         pgtype.Float8
+	FirstSeen   time.Time
+	LastSeen    time.Time
+	AdvertCount int32
+}
+
+type RollupState struct {
+	Name          string
+	RolledThrough time.Time
+	UpdatedAt     time.Time
+}
+
+type Scope struct {
+	ScopeName string
+	FirstSeen time.Time
+	LastSeen  time.Time
+}
+
+type ScopeAudit struct {
+	Lookback              string
+	ComputedAt            time.Time
+	Since                 time.Time
+	VerificationTruncated bool
+	VerificationFailed    bool
+}
+
+type ScopeAuditEvidence struct {
+	Lookback string
+	Target   string
+	Region   string
+	Packets  int64
+}
+
+type ScopeAuditRepeater struct {
+	Lookback          string
+	Target            string
+	DeclaredAt        time.Time
+	Regions           []string
+	DeclaredTruncated bool
+	NotObserved       []string
+	UnscopedPackets   int64
+	AmbiguousHops     int64
+	UnmatchedPackets  int64
+	UnmatchedSampled  int64
+}
+
+type ScopeAuditUndeclared struct {
+	Lookback  string
+	Target    string
+	Scope     string
+	Packets   int64
+	FirstSeen time.Time
+	LastSeen  time.Time
+}
+
+type ScopeCodeStatsHourly struct {
+	ID            int64
+	Hour          time.Time
+	RouteType     int32
+	Code1         pgtype.Text
+	Code2         pgtype.Text
+	ScopeName     pgtype.Text
+	Transmissions int64
+	Observations  int64
+}
+
+type ScopeMatchDaily struct {
+	Day                 time.Time
 	UniqueMatches       int64
 	ExplicitOverDerived int64
 	Ambiguous           int64
 	NoneMatches         int64
-	UpdatedAt           time.Time
+}
+
+type TraceStatsDaily struct {
+	Day           time.Time
+	HashBytes     int16
+	RouteHops     int32
+	HopsCompleted int32
+	Traces        int64
 }
 
 type Transmission struct {
@@ -221,7 +609,14 @@ type Transmission struct {
 	ChannelHash      pgtype.Text
 	ChannelEncrypted bool
 	ScopeName        pgtype.Text
+	ScopeMatch       pgtype.Text
 	LastSeen         time.Time
 	Code1            pgtype.Text
 	Code2            pgtype.Text
+	HashSize         pgtype.Int2
+}
+
+type TransmissionNode struct {
+	TransmissionID int64
+	Pubkey         string
 }

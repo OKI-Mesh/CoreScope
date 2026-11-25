@@ -1,51 +1,26 @@
-// Package ingeststats is the contract of the ingestor's stats file: the JSON
-// document the ingestor rewrites about once a second and the server reads for
-// /api/perf/write-sources, /api/perf/io, /api/mqtt/status and /api/healthz.
+// Package ingeststats is the contract of the ingestor's live stats: the JSON
+// document the ingestor serves at GET /stats (package ingestorapi) and the
+// server reads for /api/perf/write-sources, /api/perf/io, /api/mqtt/status and
+// /api/healthz.
 //
 // Both binaries import these types, so a field added, renamed or retyped on one
-// side cannot drift from the other. The wire format is unchanged: every key
-// below is the key the ingestor has always written.
+// side cannot drift from the other.
 //
-// Times in the file are whole-second UTC (types.WireTimeSeconds), the one
-// parser and formatter for them. The generated API types in package api are
-// separate from this contract: they describe what the server sends to clients,
-// this describes what the ingestor leaves on disk.
+// Times are whole-second UTC (types.WireTimeSeconds), the one parser and
+// formatter for them. The generated API types in package api are separate from
+// this contract: they describe what the server sends to clients, this describes
+// what the ingestor sends to the server.
 package ingeststats
 
 import (
-	"encoding/json"
-	"os"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
-const (
-	// PathEnv names the environment variable that moves the stats file, for
-	// tests and non-default deployments.
-	PathEnv = "CORESCOPE_INGESTOR_STATS"
-
-	// DefaultPath is where the stats file lives when PathEnv is not set.
-	//
-	// SECURITY: this is under /tmp, which is world-writable. The ingestor writes
-	// with O_NOFOLLOW and mode 0o600 so a pre-planted symlink cannot be used to
-	// clobber another file. Operators who want a stronger guarantee should point
-	// PathEnv at a private directory such as /var/lib/corescope/.
-	DefaultPath = "/tmp/corescope-ingestor-stats.json"
-)
-
-// Path returns the stats file path: PathEnv if set, otherwise DefaultPath. The
-// ingestor and the server both call it, so they cannot disagree.
-func Path() string {
-	if p := os.Getenv(PathEnv); p != "" {
-		return p
-	}
-	return DefaultPath
-}
-
 // IOSample is the per-process I/O rate sample the ingestor publishes under
 // "procIO" and the server surfaces under /api/perf/io's ingestor block. Field
-// names and JSON tags are the on-disk contract: adding or renaming one is a
+// names and JSON tags are the wire contract: adding or renaming one is a
 // breaking change.
 type IOSample struct {
 	ReadBytesPerSec           float64                `json:"readBytesPerSec"`
@@ -83,7 +58,7 @@ type SourceStatus struct {
 	LastError          string `json:"lastError,omitempty"`
 }
 
-// Stats is the whole stats file.
+// Stats is the whole stats document.
 //
 // Each counter is read with its own atomic load, so a Stats is eventually
 // consistent: invariants such as walCommits >= tx_inserted may be briefly
@@ -138,41 +113,14 @@ type Stats struct {
 	WatchdogLogDropCount int64 `json:"watchdogLogDropCount,omitempty"`
 }
 
-// IOView is the part of Stats that /api/perf/io needs. Decoding into it instead
-// of Stats avoids allocating BackfillUpdates and the other unused fields on
-// every request. Its keys must stay a subset of Stats' keys; a test enforces it.
-type IOView struct {
-	SampledAt *types.WireTimeSeconds `json:"sampledAt"`
-	ProcIO    *IOSample              `json:"procIO,omitempty"`
-}
-
-// SampleTime returns when the sample was taken: the file's own sampledAt, or the
-// procIO block's when the file has none. ok is false when neither is present.
-func (v IOView) SampleTime() (at time.Time, ok bool) {
+// SampleTime returns when the sample was taken: the stats' own sampledAt, or the
+// procIO block's when it has none. ok is false when neither is present.
+func (s Stats) SampleTime() (at time.Time, ok bool) {
 	switch {
-	case v.SampledAt != nil:
-		return v.SampledAt.Time, true
-	case v.ProcIO != nil && v.ProcIO.SampledAt != nil:
-		return v.ProcIO.SampledAt.Time, true
+	case s.SampledAt != nil:
+		return s.SampledAt.Time, true
+	case s.ProcIO != nil && s.ProcIO.SampledAt != nil:
+		return s.ProcIO.SampledAt.Time, true
 	}
 	return time.Time{}, false
-}
-
-// Decode parses the stats file. A sampledAt that is not whole-second UTC makes
-// the whole file unreadable, as any other malformed JSON does.
-func Decode(data []byte) (*Stats, error) {
-	var s Stats
-	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, err
-	}
-	return &s, nil
-}
-
-// DecodeIO parses only the I/O part of the stats file.
-func DecodeIO(data []byte) (*IOView, error) {
-	var v IOView
-	if err := json.Unmarshal(data, &v); err != nil {
-		return nil, err
-	}
-	return &v, nil
 }

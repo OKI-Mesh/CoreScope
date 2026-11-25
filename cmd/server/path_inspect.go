@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"math"
 	"net/http"
 	"sort"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 )
 
@@ -139,7 +142,7 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(api.PathInspectColdStart{Retry: true})
 		return
 	}
-	if graph.IsStale() {
+	if neighborGraphIsStale(graph) {
 		stale = true
 		if !s.store.rebuildInFlight() {
 			go s.store.ensureNeighborGraph()
@@ -273,7 +276,7 @@ func (s *PacketStore) inspectCacheKey(req api.PathInspectRequest) string {
 	return key
 }
 
-func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *NeighborGraph, nodeByPK map[string]*nodeInfo, now time.Time) []beamEntry {
+func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *neighbors.Graph, nodeByPK map[string]*nodeInfo, now time.Time) []beamEntry {
 	// Start with empty beam.
 	beam := []beamEntry{{pubkeys: nil, names: nil, evidence: nil, score: 1.0}}
 
@@ -327,7 +330,7 @@ func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *Neighb
 	return beam
 }
 
-func (s *PacketStore) scoreHop(entry beamEntry, cand nodeInfo, candidateCount int, graph *NeighborGraph, nodeByPK map[string]*nodeInfo, now time.Time, hopIdx int) float64 {
+func (s *PacketStore) scoreHop(entry beamEntry, cand nodeInfo, candidateCount int, graph *neighbors.Graph, nodeByPK map[string]*nodeInfo, now time.Time, hopIdx int) float64 {
 	var edgeScore float64
 	var geoScore float64 = 1.0
 	var recencyScore float64 = 1.0
@@ -339,14 +342,10 @@ func (s *PacketStore) scoreHop(entry beamEntry, cand nodeInfo, candidateCount in
 		lastPK := entry.pubkeys[len(entry.pubkeys)-1]
 
 		// Single scan over neighbors for both edge weight and recency.
-		edges := graph.Neighbors(lastPK)
-		var foundEdge *NeighborEdge
-		for _, e := range edges {
-			peer := e.NodeA
-			if strings.EqualFold(peer, lastPK) {
-				peer = e.NodeB
-			}
-			if strings.EqualFold(peer, cand.PublicKey) {
+		lastKey, candKey := strings.ToLower(lastPK), strings.ToLower(cand.PublicKey)
+		var foundEdge *neighbors.Edge
+		for _, e := range graph.Neighbors(lastKey) {
+			if e.Other(lastKey) == candKey {
 				foundEdge = e
 				break
 			}
@@ -389,8 +388,18 @@ func sortBeam(beam []beamEntry) {
 
 // buildGraphFn is the function used by ensureNeighborGraph to rebuild the
 // neighbor graph. It's a package-level var so tests can swap it for a counter
-// wrapper. Default is BuildFromStore.
-var buildGraphFn = func(s *PacketStore) *NeighborGraph { return BuildFromStore(s) }
+// wrapper. Default is loading the stored links; a failed load returns no graph,
+// so the caller keeps the one it has.
+var buildGraphFn = func(s *PacketStore) *neighbors.Graph {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	g, err := s.loadNeighborGraph(ctx)
+	if err != nil {
+		log.Printf("[neighbor] graph load failed: %v", err)
+		return nil
+	}
+	return g
+}
 
 // Singleflight state for ensureNeighborGraph lives on *PacketStore
 // (see store.go: rebuildMu, rebuildInFlt). It moved off package globals in
@@ -401,12 +410,12 @@ var buildGraphFn = func(s *PacketStore) *NeighborGraph { return BuildFromStore(s
 // callers share a single in-flight build (singleflight) so the store doesn't
 // churn N parallel BuildFromStore goroutines under load.
 func (s *PacketStore) ensureNeighborGraph() {
-	if g := s.graph.Load(); g != nil && !g.IsStale() {
+	if g := s.graph.Load(); !neighborGraphIsStale(g) {
 		return
 	}
 	s.rebuildMu.Lock()
 	// Re-check under lock to avoid racing two callers past the cheap check.
-	if g := s.graph.Load(); g != nil && !g.IsStale() {
+	if g := s.graph.Load(); !neighborGraphIsStale(g) {
 		s.rebuildMu.Unlock()
 		return
 	}
@@ -425,7 +434,7 @@ func (s *PacketStore) ensureNeighborGraph() {
 
 	// Defer cleanup so a panic in buildGraphFn doesn't leak the in-flight
 	// channel (which would deadlock every future waiter).
-	var g *NeighborGraph
+	var g *neighbors.Graph
 	defer func() {
 		if g != nil {
 			s.graph.Store(g)

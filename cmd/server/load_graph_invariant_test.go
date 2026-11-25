@@ -5,54 +5,42 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
-	"github.com/OKI-Mesh/CoreScope/internal/database/pgtest"
 )
 
-// TestLoad_PanicsWhenGraphNotLoadedAndEdgesExist pins the startup-ordering
-// invariant (munger R1 #2). Graph-load-before-packet-load is the entire
-// premise of PR #1643's fix: without an in-memory neighbor graph, the
-// path_json relay-hop fallback cannot resolve hops, so relay-node analytics
-// history collapses. main.go currently does the right thing — but nothing
-// asserts the ordering, so a future refactor could silently regress.
-//
-// Load() must panic when neighbor_edges has rows but s.graph.Load() returns
-// nil. Fast-fail at startup beats silently-wrong attribution.
-func TestLoad_PanicsWhenGraphNotLoadedAndEdgesExist(t *testing.T) {
+// TestLoadChunked_LoadsTheNeighborGraphWhenNoneIsLoaded pins the startup-ordering
+// invariant (munger R1 #2). Graph-load-before-packet-load is the entire premise
+// of PR #1643's fix: without an in-memory neighbor graph, the path_json relay-hop
+// fallback cannot resolve hops, so relay-node analytics history collapses.
+// main.go loads the graph first; a caller that did not gets it loaded by
+// LoadChunked rather than a history built without relays.
+func TestLoadChunked_LoadsTheNeighborGraphWhenNoneIsLoaded(t *testing.T) {
 	ctx := t.Context()
+	db := setupTestDB(t)
 
-	dsn := pgtest.NewDatabase(t)
-	rw, err := database.OpenReadWrite(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
+	nodeA, nodeB := paddedKey("aaaa0001"), paddedKey("bbbb0002")
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: nodeA, Name: "A", Role: "repeater", RxTime: at, IngestNow: at}); err != nil {
+		t.Fatalf("seed node: %v", err)
+	}
+	observer := mustCreateTestObserver(t, ctx, db, nodeB, "B", "", at)
+	seedZeroHopAdverts(t, db, nodeA, observer, 4, at)
+	if _, err := db.RunNeighborRollup(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("rollup: %v", err)
 	}
 
-	// neighbor_edges already exists via migration 26 — just seed a row so
-	// the panic condition (rows exist, graph not loaded) is triggered.
-	if _, err := rw.UpsertNeighborEdges(ctx, []database.NeighborEdgeInput{{
-		NodeA: "aaa", NodeB: "bbb", Hits: 5, LastSeen: time.Now().UTC(),
-	}}); err != nil {
-		rw.Close()
-		t.Fatalf("insert neighbor edge: %v", err)
+	// Deliberately DO NOT call store.graph.Store(...).
+	store := NewPacketStore(db, &PacketStoreConfig{RetentionHours: 72})
+	if store.graph.Load() != nil {
+		t.Fatal("a new store already has a graph")
 	}
-	rw.Close()
-
-	d, err := OpenDB(ctx, dsn)
-	if err != nil {
-		t.Fatalf("OpenDB: %v", err)
-	}
-	defer d.Close()
-
-	// Deliberately DO NOT call store.graph.Store(...). s.graph.Load() returns
-	// nil → the bug condition the invariant guard must catch.
-	store := NewPacketStore(d, &PacketStoreConfig{RetentionHours: 72})
-
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatalf("Load() must panic when neighbor_edges has rows but graph is nil; got no panic")
-		}
-	}()
 	if err := store.LoadChunked(ctx, 1000); err != nil {
 		t.Fatalf("LoadChunked(): %v", err)
+	}
+	g := store.graph.Load()
+	if g == nil {
+		t.Fatal("LoadChunked left the store without a neighbor graph")
+	}
+	if edges := g.Edges(); len(edges) != 1 || edges[0].Transmissions != 4 {
+		t.Fatalf("edges = %+v, want the one stored link with 4 transmissions", edges)
 	}
 }

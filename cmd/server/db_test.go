@@ -100,7 +100,7 @@ func TestGetStats(t *testing.T) {
 	db := setupTestDB(t)
 	seedTestData(t, db)
 
-	stats, err := db.GetStats(ctx, time.Now().UTC())
+	stats, err := db.GetStats(ctx, time.Now().UTC(), (&Config{}).ActiveWindow())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,26 +116,6 @@ func TestGetStats(t *testing.T) {
 	}
 	if stats.TotalObservations != 4 {
 		t.Errorf("expected 4 observations, got %d", stats.TotalObservations)
-	}
-}
-
-func TestGetRoleCounts(t *testing.T) {
-	ctx := t.Context()
-	db := setupTestDB(t)
-	seedTestData(t, db)
-
-	counts, err := db.GetRoleCounts(ctx, time.Now().UTC())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if counts.Repeaters != 1 {
-		t.Errorf("expected 1 repeater, got %d", counts.Repeaters)
-	}
-	if counts.Companions != 1 {
-		t.Errorf("expected 1 companion, got %d", counts.Companions)
-	}
-	if counts.Rooms != 1 {
-		t.Errorf("expected 1 room, got %d", counts.Rooms)
 	}
 }
 
@@ -226,48 +206,6 @@ func TestQueryGroupedPackets(t *testing.T) {
 	}
 	if count != 3 {
 		t.Errorf("expected 3 grouped packets (unique hashes), got %d", count)
-	}
-}
-
-func TestGetNodeByPubkey(t *testing.T) {
-	ctx := t.Context()
-	db := setupTestDB(t)
-	seedTestData(t, db)
-
-	node, err := db.GetNodeByPubkey(ctx, "aabbccdd11223344")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if node == nil {
-		t.Fatal("expected node, got nil")
-	}
-	if node.Name == nil || *node.Name != "TestRepeater" {
-		t.Errorf("expected TestRepeater, got %v", node.Name)
-	}
-}
-
-func TestGetNodeByPubkeyNotFound(t *testing.T) {
-	ctx := t.Context()
-	db := setupTestDB(t)
-	seedTestData(t, db)
-
-	node, _ := db.GetNodeByPubkey(ctx, "nonexistent")
-	if node != nil {
-		t.Error("expected nil for nonexistent node")
-	}
-}
-
-func TestSearchNodes(t *testing.T) {
-	ctx := t.Context()
-	db := setupTestDB(t)
-	seedTestData(t, db)
-
-	nodes, err := db.SearchNodes(ctx, "Test", 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(nodes) != 3 {
-		t.Errorf("expected 3 nodes matching 'Test', got %d", len(nodes))
 	}
 }
 
@@ -677,194 +615,6 @@ func TestGetChannelMessagesRegionFiltering(t *testing.T) {
 	}
 }
 
-func TestResolveNodePubkey(t *testing.T) {
-	db := setupTestDB(t)
-	seedTestData(t, db)
-
-	t.Run("by pubkey", func(t *testing.T) {
-		pk, err := db.ResolveNodePubkey(t.Context(), "aabbccdd11223344")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if pk != "aabbccdd11223344" {
-			t.Errorf("expected aabbccdd11223344, got %s", pk)
-		}
-	})
-
-	t.Run("by name", func(t *testing.T) {
-		pk, err := db.ResolveNodePubkey(t.Context(), "TestRepeater")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if pk != "aabbccdd11223344" {
-			t.Errorf("expected aabbccdd11223344, got %s", pk)
-		}
-	})
-
-	t.Run("not found returns input", func(t *testing.T) {
-		pk, err := db.ResolveNodePubkey(t.Context(), "nonexistent")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if pk != "nonexistent" {
-			t.Errorf("expected 'nonexistent' back, got %s", pk)
-		}
-	})
-}
-
-func TestGetNodesFiltering(t *testing.T) {
-	db := setupTestDB(t)
-	seedTestData(t, db)
-
-	t.Run("role filter", func(t *testing.T) {
-		nodes, total, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, Role: "repeater"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if total != 1 {
-			t.Errorf("expected 1 repeater, got %d", total)
-		}
-		if len(nodes) != 1 {
-			t.Errorf("expected 1 node, got %d", len(nodes))
-		}
-	})
-
-	t.Run("search filter", func(t *testing.T) {
-		nodes, _, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, Search: "Companion"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(nodes) != 1 {
-			t.Errorf("expected 1 companion, got %d", len(nodes))
-		}
-	})
-
-	t.Run("sort by name", func(t *testing.T) {
-		nodes, _, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, Sort: database.NodeSortName})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(nodes) == 0 {
-			t.Error("expected nodes")
-		}
-	})
-
-	t.Run("sort by packetCount", func(t *testing.T) {
-		nodes, _, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, Sort: database.NodeSortPacketCount})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(nodes) == 0 {
-			t.Error("expected nodes")
-		}
-	})
-
-	t.Run("sort by lastSeen", func(t *testing.T) {
-		nodes, _, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, Sort: database.NodeSortLastSeen})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(nodes) == 0 {
-			t.Error("expected nodes")
-		}
-	})
-
-	t.Run("lastHeard filter 30d", func(t *testing.T) {
-		since := time.Now().UTC().Add(-30 * 24 * time.Hour)
-		_, _, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, HeardSince: &since})
-		if err != nil {
-			t.Fatal(err)
-		}
-	})
-
-	t.Run("lastHeard filter various", func(t *testing.T) {
-		since := time.Now().UTC().Add(-24 * time.Hour)
-		if _, _, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, HeardSince: &since}); err != nil {
-			t.Fatal(err)
-		}
-	})
-
-	t.Run("default limit", func(t *testing.T) {
-		nodes, _, err := db.ListNodes(t.Context(), database.NodeListParams{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(nodes) == 0 {
-			t.Error("expected nodes with default limit")
-		}
-	})
-
-	t.Run("before filter", func(t *testing.T) {
-		before := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
-		_, total, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, Before: &before})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if total != 3 {
-			t.Errorf("expected 3 nodes with first_seen <= 2026-01-02, got %d", total)
-		}
-	})
-
-	t.Run("offset", func(t *testing.T) {
-		nodes, total, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 1, Offset: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if total != 3 {
-			t.Errorf("expected 3 total, got %d", total)
-		}
-		if len(nodes) != 1 {
-			t.Errorf("expected 1 node with offset, got %d", len(nodes))
-		}
-	})
-
-	t.Run("region filter SJC", func(t *testing.T) {
-		nodes, total, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, Regions: []string{"SJC"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if total != 1 {
-			t.Errorf("expected 1 node for SJC region, got %d", total)
-		}
-		if len(nodes) != 1 {
-			t.Fatalf("expected 1 node, got %d", len(nodes))
-		}
-		if nodes[0].PublicKey != "aabbccdd11223344" {
-			t.Errorf("expected TestRepeater, got %v", nodes[0].PublicKey)
-		}
-	})
-
-	t.Run("region filter SFO", func(t *testing.T) {
-		_, total, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, Regions: []string{"SFO"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if total != 1 {
-			t.Errorf("expected 1 node for SFO region, got %d", total)
-		}
-	})
-
-	t.Run("region filter multi", func(t *testing.T) {
-		_, total, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, Regions: []string{"SJC", "SFO"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if total != 1 {
-			t.Errorf("expected 1 node for SJC,SFO region, got %d", total)
-		}
-	})
-
-	t.Run("region filter unknown", func(t *testing.T) {
-		_, total, err := db.ListNodes(t.Context(), database.NodeListParams{Limit: 50, Regions: []string{"AMS"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if total != 0 {
-			t.Errorf("expected 0 nodes for unknown region, got %d", total)
-		}
-	})
-}
-
 func TestOpenDBValid(t *testing.T) {
 	ctx := t.Context()
 	dsn := pgtest.NewDatabase(t)
@@ -903,62 +653,6 @@ func TestQueryGroupedPacketsWithFilters(t *testing.T) {
 	}
 	if total == 0 {
 		t.Error("expected results for grouped with route filter")
-	}
-}
-
-func TestNodeTelemetryFields(t *testing.T) {
-	ctx := t.Context()
-	db := setupTestDB(t)
-
-	now := time.Now().UTC()
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
-		PublicKey: "pk_telem1", Name: "SensorNode", Role: "sensor", RxTime: now, IngestNow: now,
-	})
-	battery, temperature := 3700, 28.5
-	if err := db.UpdateBatteryVoltageAndTempC(ctx, "pk_telem1", &battery, &temperature); err != nil {
-		t.Fatalf("UpdateBatteryVoltageAndTempC(): %v", err)
-	}
-
-	// Test via GetNodeByPubkey
-	node, err := db.GetNodeByPubkey(ctx, "pk_telem1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if node == nil {
-		t.Fatal("expected node, got nil")
-	}
-	if node.BatteryMv == nil || *node.BatteryMv != battery {
-		t.Errorf("battery_mv=%v, want %d", node.BatteryMv, battery)
-	}
-	if node.TemperatureC == nil || *node.TemperatureC != temperature {
-		t.Errorf("temperature_c=%v, want %v", node.TemperatureC, temperature)
-	}
-
-	// Test via the typed node list API.
-	nodes, _, err := db.ListNodes(ctx, database.NodeListParams{Limit: 50, Role: "sensor"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(nodes) != 1 {
-		t.Fatalf("expected 1 sensor node, got %d", len(nodes))
-	}
-	if nodes[0].BatteryMv == nil || *nodes[0].BatteryMv != battery {
-		t.Errorf("ListNodes battery_mv=%v, want %d", nodes[0].BatteryMv, battery)
-	}
-
-	// Test node without telemetry — fields should be nil
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
-		PublicKey: "pk_notelem", Name: "PlainNode", Role: "repeater", RxTime: now, IngestNow: now,
-	})
-	node2, err := db.GetNodeByPubkey(ctx, "pk_notelem")
-	if err != nil {
-		t.Fatalf("GetNodeByPubkey(pk_notelem): %v", err)
-	}
-	if node2.BatteryMv != nil {
-		t.Errorf("expected nil battery_mv for node without telemetry, got %v", node2.BatteryMv)
-	}
-	if node2.TemperatureC != nil {
-		t.Errorf("expected nil temperature_c for node without telemetry, got %v", node2.TemperatureC)
 	}
 }
 

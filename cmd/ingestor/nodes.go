@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"time"
 
@@ -29,16 +28,6 @@ func (s *Store) MarkNodeForeign(ctx context.Context, pubKey string) error {
 		s.Stats.WriteErrors.Add(1)
 	}
 	return err
-}
-
-// UpdateNodeTelemetry updates battery and temperature for a node.
-func (s *Store) UpdateNodeTelemetry(ctx context.Context, pubKey string, batteryMv *int, temperatureC *float64) error {
-	if err := s.db.UpdateBatteryVoltageAndTempC(ctx, pubKey, batteryMv, temperatureC); err != nil {
-		s.Stats.WriteErrors.Add(1)
-		return err
-	}
-	return nil
-
 }
 
 // touchRelayNodes refreshes nodes.last_seen for nodes observed as
@@ -91,25 +80,9 @@ func (s *Store) touchRelayNodes(ctx context.Context, pubkeys []string, rxTime ti
 	}
 }
 
-// MoveStaleNodes moves nodes not seen in nodeDays to the inactive_nodes table.
-// Returns the number of nodes moved.
-func (s *Store) MoveStaleNodes(ctx context.Context, nodeDays int) (int64, error) {
-	cutoff := time.Now().UTC().AddDate(0, 0, -nodeDays)
-	moved, err := s.db.MarkStaleNodesInactive(ctx, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("mark stale nodes inactive: %w", err)
-	}
-	if moved > 0 {
-		log.Printf("Marked %d node(s) inactive (not seen in %d days)", moved, nodeDays)
-	}
-	return moved, nil
-}
-
 // UpdateNodeDefaultScope records the most-recently observed region scope for a
 // node. Skips the UPDATE when the stored value already matches to avoid
-// redundant writes on the hot MQTT ingest path. Updates both nodes and
-// inactive_nodes to stay consistent.
-//
+// redundant writes on the hot MQTT ingest path. //
 // Defense-in-depth (#1534): an empty scope is treated as a no-op. The call
 // site at handleMessage is the primary guard (shouldUpdateDefaultScope),
 // but this layer refuses the invalid write so a future caller cannot
@@ -129,21 +102,13 @@ func (s *Store) UpdateNodeDefaultScope(ctx context.Context, pubkey, scope string
 // gates on status. An empty scope IS a valid "responded, no scopes configured"
 // statement and is stored; a timeout must simply not reach this method.
 //
-// reportedAt is the report envelope timestamp (ISO-8601). It is stored in
-// configured_scope_at and used for last-write-wins: an out-of-order older
-// report must not clobber a newer confirmed value. A blank reportedAt skips
-// the ordering guard (always writes).
-func (s *Store) UpdateNodeConfiguredScope(ctx context.Context, pubkey, scope string, reportedAt time.Time) error {
-	if pubkey == "" {
+// reportedAt is the report envelope timestamp (ISO-8601). An out-of-order older
+// report from the same observer must not clobber a newer confirmed value.
+func (s *Store) UpdateNodeConfiguredScope(ctx context.Context, pubkey, observer, scope string, reportedAt time.Time) error {
+	if pubkey == "" || observer == "" {
 		return nil
 	}
-	scope = normalizeScopeList(scope)
-
-	var at *time.Time
-	if !reportedAt.IsZero() {
-		at = &reportedAt
-	}
-	return s.db.UpdateNodeConfiguredScope(ctx, pubkey, scope, at)
+	return s.db.UpsertNeighborsReportRegions(ctx, pubkey, observer, normalizeScopeList(scope), reportedAt, time.Now().UTC())
 }
 
 func advertNode(payload *decoder.Payload, at time.Time) *database.NodeInput {
@@ -152,11 +117,13 @@ func advertNode(payload *decoder.Payload, at time.Time) *database.NodeInput {
 		return nil
 	}
 	return &database.NodeInput{
-		PublicKey: payload.PubKey,
-		Name:      payload.Name,
-		Role:      role,
-		Lat:       payload.Lat,
-		Lon:       payload.Lon,
-		RxTime:    at,
+		PublicKey:    payload.PubKey,
+		Name:         payload.Name,
+		Role:         role,
+		Lat:          payload.Lat,
+		Lon:          payload.Lon,
+		BatteryMv:    payload.BatteryMv,
+		TemperatureC: payload.TemperatureC,
+		RxTime:       at,
 	}
 }

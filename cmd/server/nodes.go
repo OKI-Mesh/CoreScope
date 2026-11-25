@@ -14,6 +14,8 @@ import (
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/geofilter"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
@@ -118,7 +120,7 @@ func (e AreaEntry) geoFilter() *geofilter.Config {
 	}
 }
 
-func nodeToResponse(n *database.Node) api.Node {
+func nodeToResponse(n *nodes.Node) api.Node {
 	out := api.Node{
 		PublicKey:         n.PublicKey,
 		Name:              n.Name,
@@ -281,8 +283,8 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 				node.TransportedScopes = info.TransportedScopes
 			}
 			// #2001: same field, same rules as handleNodes.
-			if declaredCSV, ok := s.declaredRegionsCSV(ctx); ok {
-				answer, has := declaredCSV[strings.ToLower(pubkey)]
+			if declared, ok := s.declaredRegions(ctx); ok {
+				answer, has := declared[strings.ToLower(pubkey)]
 				enrichNodeWithDeclaredScope(&node, answer, has, info.TransportedScopes)
 			}
 
@@ -391,11 +393,11 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		// node, so the map can colour every repeater by its scope-config
 		// state. Two small queries (232 rows on a live instance) and no
 		// window scan — the state is a pure function of the declared list,
-		// see nodeScopeConfigState.
-		var declaredCSV map[string]declaredAnswer
+		// see scopes.Declaration.State.
+		var declared map[string]scopes.Declaration
 		declaredOK := false
 		if needsRelay {
-			declaredCSV, declaredOK = s.declaredRegionsCSV(ctx)
+			declared, declaredOK = s.declaredRegions(ctx)
 		}
 		// Bridge axis (#672 axis 2 of 4). Snapshot is an atomic load
 		// — safe to call regardless of needsRelay, and we want the
@@ -427,9 +429,9 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			enrichNodeWithRelayInfo(node, &info)
 
 			// #2001: how this repeater's region config reads. Omitted entirely
-			// when the declared lookup failed; see declaredRegionsCSV.
+			// when the declared lookup failed; see declaredRegions.
 			if declaredOK {
-				answer, has := declaredCSV[strings.ToLower(pk)]
+				answer, has := declared[strings.ToLower(pk)]
 				enrichNodeWithDeclaredScope(node, answer, has, info.TransportedScopes)
 			}
 			// #672 4-axis usefulness. traffic_share_score keeps the raw

@@ -14,10 +14,8 @@ import (
 
 // Store wraps the database for packet ingestion.
 type Store struct {
-	db             *database.DB
-	snapshotDir    string
-	pruneQueuePath string
-	Stats          IngestStats
+	db    *database.DB
+	Stats IngestStats
 
 	sampleIntervalSec int
 	backfillWg        sync.WaitGroup
@@ -53,14 +51,13 @@ const relayTouchedMaxEntries = 50000
 
 // OpenStore connects to Postgres with the default sample interval. The schema
 // must already be migrated (cmd/migrate).
-func OpenStore(ctx context.Context, connStr string, pruneQueuePath string) (*Store, error) {
-	return OpenStoreWithInterval(ctx, connStr, 300, pruneQueuePath)
+func OpenStore(ctx context.Context, connStr string) (*Store, error) {
+	return OpenStoreWithInterval(ctx, connStr, 300)
 }
 
 // OpenStoreWithInterval connects to Postgres with a configurable sample
-// interval. pruneQueuePath is the shared prune-queue anchor (see
-// prunequeue); only its parent directory is used.
-func OpenStoreWithInterval(ctx context.Context, connStr string, sampleIntervalSec int, pruneQueuePath string) (*Store, error) {
+// interval.
+func OpenStoreWithInterval(ctx context.Context, connStr string, sampleIntervalSec int) (*Store, error) {
 	db, err := database.OpenReadWrite(ctx, connStr)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
@@ -69,14 +66,7 @@ func OpenStoreWithInterval(ctx context.Context, connStr string, sampleIntervalSe
 	s := &Store{
 		db:                db,
 		sampleIntervalSec: sampleIntervalSec,
-		pruneQueuePath:    pruneQueuePath,
 	}
-	// Seed the in-process scope-match counters from the persisted running
-	// total so a restart doesn't zero the ratio. Synchronous: it's one row.
-	if err := s.LoadScopeMatchTotals(ctx); err != nil {
-		log.Printf("[scope-match] failed to restore totals: %v", err)
-	}
-
 	return s, nil
 }
 
@@ -136,7 +126,7 @@ func (s *Store) compactRelayTouched(now time.Time) {
 
 // scopeNameForDB encodes PacketData scope semantics for DB storage:
 // non-transport-scoped → nil (SQL NULL); transport-scoped → pointer to ScopeName
-// (may be "" for unknown region, "#name" for matched region).
+// ("" when no region was named, "#name" for a matched one).
 func scopeNameForDB(data *PacketData) *string {
 	if !data.IsTransportScoped {
 		return nil
@@ -164,12 +154,9 @@ func scopeNameForDB(data *PacketData) *string {
 // interpret here. Case is left alone: region keys are derived as
 // sha256("#name"), so folding case would silently retarget a scope.
 //
-// An empty or all-empty input returns "", which UpdateNodeConfiguredScope
-// stores as a valid "responded, no scopes configured" statement.
-func normalizeScopeList(raw string) string {
-	if strings.TrimSpace(raw) == "" {
-		return ""
-	}
+// An empty or all-empty input returns an empty slice, which is stored as a valid
+// "responded, no scopes configured" statement.
+func normalizeScopeList(raw string) []string {
 	parts := strings.Split(raw, ",")
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
@@ -182,7 +169,7 @@ func normalizeScopeList(raw string) string {
 		}
 		out = append(out, p)
 	}
-	return strings.Join(out, ",")
+	return out
 }
 
 // MQTTPacketMessage is the JSON payload from an MQTT raw packet message.

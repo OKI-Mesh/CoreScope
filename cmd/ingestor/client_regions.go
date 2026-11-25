@@ -96,7 +96,7 @@ func handleClientRegions(ctx context.Context, store *Store, cfg *Config, tag, rx
 		RxPubkey:      rxPubkey,
 		ObservedAt:    observedAt,
 		IngestedAt:    time.Now().UTC(),
-		RegionsCSV:    strings.Join(regions, ","),
+		Regions:       regions,
 		Truncated:     truncated,
 		Lat:           latPtr,
 		Lon:           lonPtr,

@@ -63,6 +63,17 @@ func toPgTextIfNotEmpty(s string) pgtype.Text {
 	return pgtype.Text{String: s, Valid: true}
 }
 
+// scopeNameOf is the scope of a stored transmission as callers see it: nil for a
+// packet that carries no scope, the region name for a matched one, and a pointer
+// to "" for a transport-scoped packet whose region could not be named.
+func scopeNameOf(name, match pgtype.Text) *string {
+	if !match.Valid {
+		return nil
+	}
+	s := name.String
+	return &s
+}
+
 func fromPgFloat8(v pgtype.Float8) *float64 {
 	if !v.Valid {
 		return nil
@@ -116,4 +127,13 @@ func toPgTimestamptzPtr(p *time.Time) pgtype.Timestamptz {
 		return pgtype.Timestamptz{}
 	}
 	return pgtype.Timestamptz{Time: *p, Valid: true}
+}
+
+// nonNilStrings returns s, or an empty slice when s is nil, so it is stored as an
+// empty array and not as NULL.
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
