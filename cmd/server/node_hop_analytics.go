@@ -85,7 +85,7 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, from time.Time, pm *pr
 	onlyCandidate := map[string]bool{}
 
 	for _, tx := range txs {
-		if tx.RouteType == nil || !tx.RouteType.IsFlood() || (!from.IsZero() && !tx.FirstSeen.After(from)) {
+		if !tx.RouteType.IsFlood() || (!from.IsZero() && !tx.FirstSeen.After(from)) {
 			continue
 		}
 
@@ -126,7 +126,7 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, from time.Time, pm *pr
 			continue
 		}
 
-		advert := tx.PayloadType != nil && *tx.PayloadType == types.PayloadADVERT
+		advert := tx.PayloadType == types.PayloadADVERT
 		only, known := onlyCandidate[prefix]
 		if !known {
 			cands := attr.Candidates(prefix)
@@ -140,9 +140,9 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, from time.Time, pm *pr
 
 		tags := hopTagsUnscoped
 		switch {
-		case *tx.RouteType == types.RouteTransportFlood && advert:
+		case tx.RouteType == types.RouteTransportFlood && advert:
 			tags = hopTagsScopedAdvert
-		case *tx.RouteType == types.RouteTransportFlood:
+		case tx.RouteType == types.RouteTransportFlood:
 			tags = hopTagsScoped
 		case advert:
 			tags = hopTagsUnscopedAdvert

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -39,7 +40,7 @@ var hopTimestamp = time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 
 func hopTx(id int, hash string, routeType types.RouteType, payloadType types.PayloadType, paths ...string) *StoreTx {
 	rt, pt := routeType, payloadType
-	tx := &StoreTx{ID: id, Hash: hash, FirstSeen: hopTimestamp, RouteType: &rt, PayloadType: &pt}
+	tx := &StoreTx{Transmission: transmissions.Transmission{ID: int64(id), Hash: hash, FirstSeen: hopTimestamp, RouteType: rt, PayloadType: pt}}
 	for i, p := range paths {
 		tx.Observations = append(tx.Observations, &StoreObs{ID: id*10 + i, TransmissionID: id, PathJSON: p})
 	}
@@ -586,7 +587,7 @@ func BenchmarkNodeHopPackets(b *testing.B) {
 	rt, pt := types.RouteFlood, types.PayloadGRP_TXT
 	txs := make([]*StoreTx, 73782)
 	for i := range txs {
-		txs[i] = &StoreTx{ID: i, Hash: "h", FirstSeen: hopTimestamp, RouteType: &rt, PayloadType: &pt, Observations: elsewhere}
+		txs[i] = &StoreTx{Transmission: transmissions.Transmission{ID: int64(i), Hash: "h", FirstSeen: hopTimestamp, RouteType: rt, PayloadType: pt}, Observations: elsewhere}
 		switch i % 6 {
 		case 0, 1:
 			txs[i].Observations = unique

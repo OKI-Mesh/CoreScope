@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -21,10 +22,7 @@ func TestAdvertPubkeyTracking(t *testing.T) {
 		d := map[string]interface{}{"pubKey": pubkey}
 		j, _ := json.Marshal(d)
 		return &StoreTx{
-			ID:          id,
-			Hash:        fmt.Sprintf("hash%d", id),
-			PayloadType: &pt4,
-			DecodedJSON: string(j),
+			Transmission: transmissions.Transmission{ID: int64(id), Hash: fmt.Sprintf("hash%d", id), PayloadType: pt4, DecodedJSON: string(j)},
 		}
 	}
 
@@ -36,7 +34,7 @@ func TestAdvertPubkeyTracking(t *testing.T) {
 	for _, tx := range []*StoreTx{tx1, tx2, tx3} {
 		ps.packets = append(ps.packets, tx)
 		ps.byHash[tx.Hash] = tx
-		ps.byTxID[tx.ID] = tx
+		ps.byTxID[tx.Key()] = tx
 		ps.byPayloadType[4] = append(ps.byPayloadType[4], tx)
 		ps.trackAdvertPubkey(tx)
 	}
@@ -96,7 +94,7 @@ func TestAdvertPubkeyPublicKeyField(t *testing.T) {
 	ps.mu.Lock()
 	pt4 := types.PayloadType(4)
 	d, _ := json.Marshal(map[string]interface{}{"public_key": "pk_legacy"})
-	tx := &StoreTx{ID: 1, Hash: "h1", PayloadType: &pt4, DecodedJSON: string(d)}
+	tx := &StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "h1", PayloadType: pt4, DecodedJSON: string(d)}}
 	ps.trackAdvertPubkey(tx)
 	ps.mu.Unlock()
 
@@ -113,7 +111,7 @@ func TestAdvertPubkeyNonAdvert(t *testing.T) {
 	ps.mu.Lock()
 	pt2 := types.PayloadType(2)
 	d, _ := json.Marshal(map[string]interface{}{"pubKey": "pk_text"})
-	tx := &StoreTx{ID: 1, Hash: "h1", PayloadType: &pt2, DecodedJSON: string(d)}
+	tx := &StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "h1", PayloadType: pt2, DecodedJSON: string(d)}}
 	ps.trackAdvertPubkey(tx)
 	ps.mu.Unlock()
 
@@ -135,14 +133,11 @@ func BenchmarkGetPerfStoreStats(b *testing.B) {
 		pk := fmt.Sprintf("pk_%04d", i%200) // 200 distinct pubkeys
 		d, _ := json.Marshal(map[string]interface{}{"pubKey": pk})
 		tx := &StoreTx{
-			ID:          i + 1,
-			Hash:        fmt.Sprintf("hash%d", i+1),
-			PayloadType: &pt4,
-			DecodedJSON: string(d),
+			Transmission: transmissions.Transmission{ID: int64(i + 1), Hash: fmt.Sprintf("hash%d", i+1), PayloadType: pt4, DecodedJSON: string(d)},
 		}
 		ps.packets = append(ps.packets, tx)
 		ps.byHash[tx.Hash] = tx
-		ps.byTxID[tx.ID] = tx
+		ps.byTxID[tx.Key()] = tx
 		ps.byPayloadType[4] = append(ps.byPayloadType[4], tx)
 		ps.trackAdvertPubkey(tx)
 	}
@@ -162,14 +157,11 @@ func BenchmarkGetPerfStoreStatsTyped(b *testing.B) {
 		pk := fmt.Sprintf("pk_%04d", i%200)
 		d, _ := json.Marshal(map[string]interface{}{"pubKey": pk})
 		tx := &StoreTx{
-			ID:          i + 1,
-			Hash:        fmt.Sprintf("hash%d", i+1),
-			PayloadType: &pt4,
-			DecodedJSON: string(d),
+			Transmission: transmissions.Transmission{ID: int64(i + 1), Hash: fmt.Sprintf("hash%d", i+1), PayloadType: pt4, DecodedJSON: string(d)},
 		}
 		ps.packets = append(ps.packets, tx)
 		ps.byHash[tx.Hash] = tx
-		ps.byTxID[tx.ID] = tx
+		ps.byTxID[tx.Key()] = tx
 		ps.byPayloadType[4] = append(ps.byPayloadType[4], tx)
 		ps.trackAdvertPubkey(tx)
 	}

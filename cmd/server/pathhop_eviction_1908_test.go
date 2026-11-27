@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"reflect"
 	"strings"
 	"testing"
@@ -35,7 +36,7 @@ func TestPathHopEviction1908(t *testing.T) {
 			expiredScope, retainedScope := "expired-scope", "retained-scope"
 			hopsSeen := make(map[string]bool)
 			for i, tx := range store.packets {
-				*tx.PayloadType = 5 // Non-advert traffic contributes to relay stats.
+				tx.PayloadType = 5 // Non-advert traffic contributes to relay stats.
 				pk := retainedOnly
 				tx.ScopeName = &retainedScope
 				if i < 2 {
@@ -90,7 +91,7 @@ func TestPathHopEviction1908(t *testing.T) {
 			for key, want := range expected {
 				var ids []int
 				for _, tx := range store.byPathHop[key] {
-					ids = append(ids, tx.ID)
+					ids = append(ids, tx.Key())
 				}
 				if !reflect.DeepEqual(ids, want) {
 					t.Errorf("path-hop bucket %q = %v, want %v", key, ids, want)
@@ -156,7 +157,7 @@ func BenchmarkPathHopEviction1908(b *testing.B) {
 					}
 					hopsSeen := make(map[string]bool, hops*2)
 					for j := range store.packets {
-						tx := &StoreTx{ID: j + 1, FirstSeen: recent, parsedPath: make([]string, hops), pathParsed: true}
+						tx := &StoreTx{Transmission: transmissions.Transmission{ID: int64(j + 1), FirstSeen: recent}, parsedPath: make([]string, hops), pathParsed: true}
 						if j < evictCount {
 							tx.FirstSeen = old
 						}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -148,9 +149,8 @@ func TestComputeDistancesForTx_CompanionNeverInResolvedChain(t *testing.T) {
 	decoded, _ := json.Marshal(map[string]interface{}{"pubKey": senderPK})
 
 	tx := &StoreTx{
-		PathJSON:    string(pathJSON),
-		DecodedJSON: string(decoded),
-		FirstSeen:   time.Date(2026, 4, 30, 12, 0, 0, 0, time.UTC),
+		PathJSON:     string(pathJSON),
+		Transmission: transmissions.Transmission{DecodedJSON: string(decoded), FirstSeen: time.Date(2026, 4, 30, 12, 0, 0, 0, time.UTC)},
 	}
 
 	resolveHop := func(hop string) *nodeInfo {
@@ -224,9 +224,9 @@ func TestBuildHopContextPubkeys_IncludesSenderAndUnambiguousAnchors(t *testing.T
 	pathJSON, _ := json.Marshal([]string{"ab", "bb"})
 	decoded, _ := json.Marshal(map[string]interface{}{"pubKey": senderPK})
 	tx := &StoreTx{
-		PathJSON:    string(pathJSON),
-		DecodedJSON: string(decoded),
-		ObserverID:  observerPK,
+		PathJSON:     string(pathJSON),
+		Transmission: transmissions.Transmission{DecodedJSON: string(decoded)},
+		ObserverID:   observerPK,
 	}
 
 	got := buildHopContextPubkeys(tx, pm)

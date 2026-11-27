@@ -365,10 +365,10 @@ func (s *PacketStore) computeRetransmissionPressure(ctx context.Context, region 
 	var timed []timedObs
 
 	for _, tx := range s.packets {
-		if tx.RouteType == nil || (*tx.RouteType != types.RouteFlood && *tx.RouteType != types.RouteTransportFlood) {
+		if tx.RouteType != types.RouteFlood && tx.RouteType != types.RouteTransportFlood {
 			continue
 		}
-		if tx.PayloadType != nil && *tx.PayloadType == types.PayloadTRACE {
+		if tx.PayloadType == types.PayloadTRACE {
 			continue
 		}
 		timed = timed[:0]

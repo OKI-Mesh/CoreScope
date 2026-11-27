@@ -37,6 +37,19 @@ var payloadTypeNames = map[PayloadType]string{
 	PayloadRAW_CUSTOM: "RAW_CUSTOM",
 }
 
+// Known reports whether the payload type was ever established. A transmission
+// stored without one is PayloadUnknown.
+func (p PayloadType) Known() bool { return p != PayloadUnknown }
+
+// OrNil is a pointer to the payload type, or nil when it is PayloadUnknown, for
+// the API fields that leave an unknown type out.
+func (p PayloadType) OrNil() *PayloadType {
+	if !p.Known() {
+		return nil
+	}
+	return &p
+}
+
 func (p PayloadType) String() string {
 	if name, ok := payloadTypeNames[p]; ok {
 		return name

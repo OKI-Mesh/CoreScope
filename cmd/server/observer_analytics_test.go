@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"sync"
 	"testing"
 	"time"
@@ -66,9 +67,9 @@ func newStoreForAnalyticsTest() *PacketStore {
 func TestBuildPacketTypesDirectRead(t *testing.T) {
 	store := newStoreForAnalyticsTest()
 	pt3, pt5 := types.PayloadType(3), types.PayloadType(5)
-	store.byTxID[1] = &StoreTx{ID: 1, PayloadType: &pt3}
-	store.byTxID[2] = &StoreTx{ID: 2, PayloadType: &pt5}
-	store.byTxID[3] = &StoreTx{ID: 3, PayloadType: nil}
+	store.byTxID[1] = &StoreTx{Transmission: transmissions.Transmission{ID: 1, PayloadType: pt3}}
+	store.byTxID[2] = &StoreTx{Transmission: transmissions.Transmission{ID: 2, PayloadType: pt5}}
+	store.byTxID[3] = &StoreTx{Transmission: transmissions.Transmission{ID: 3, PayloadType: types.PayloadUnknown}}
 
 	now := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
 	filtered := []*StoreObs{
@@ -140,7 +141,7 @@ func TestBuildSnrDistribution(t *testing.T) {
 func TestBuildRecentPacketsOneEntryPerSelectedObservation(t *testing.T) {
 	store := newStoreForAnalyticsTest()
 	pt := types.PayloadType(3)
-	store.byTxID[1] = &StoreTx{ID: 1, PayloadType: &pt}
+	store.byTxID[1] = &StoreTx{Transmission: transmissions.Transmission{ID: 1, PayloadType: pt}}
 	base := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
 	selected := make([]*StoreObs, 0, 20)
 	for i := 0; i < 20; i++ {
@@ -158,7 +159,7 @@ func TestBuildRecentPacketsOneEntryPerSelectedObservation(t *testing.T) {
 func TestBuildRecentPacketsSkipsZeroTimestamp(t *testing.T) {
 	store := newStoreForAnalyticsTest()
 	pt := types.PayloadType(3)
-	store.byTxID[1] = &StoreTx{ID: 1, PayloadType: &pt}
+	store.byTxID[1] = &StoreTx{Transmission: transmissions.Transmission{ID: 1, PayloadType: pt}}
 	base := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
 
 	selected := make([]*StoreObs, 0, 23)
@@ -192,9 +193,7 @@ func TestBuildNodesTimelineDistinct(t *testing.T) {
 	pt := types.PayloadType(4)
 	// tx=1 has decoded_json with a pubKey
 	store.byTxID[1] = &StoreTx{
-		ID:          1,
-		PayloadType: &pt,
-		DecodedJSON: `{"pubKey":"aaaa"}`,
+		Transmission: transmissions.Transmission{ID: 1, PayloadType: pt, DecodedJSON: `{"pubKey":"aaaa"}`},
 	}
 	base := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
 	filtered := []*StoreObs{

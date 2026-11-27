@@ -25,6 +25,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
 	"github.com/OKI-Mesh/CoreScope/internal/multibyte"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"golang.org/x/sync/singleflight"
 )
@@ -34,7 +35,7 @@ import (
 func pathIDs(txs []*StoreTx, withObs bool) (txIDs, obsIDs []int) {
 	txIDs = make([]int, 0, len(txs))
 	for _, tx := range txs {
-		txIDs = append(txIDs, tx.ID)
+		txIDs = append(txIDs, tx.Key())
 		if withObs {
 			for _, o := range tx.Observations {
 				obsIDs = append(obsIDs, o.ID)
@@ -56,21 +57,12 @@ type Stats struct {
 	PacketsLast24h     int `json:"packetsLast24h"`
 }
 
-// StoreTx is an in-memory transmission with embedded observations.
+// StoreTx is an in-memory transmission with embedded observations. The embedded
+// Transmission is the row as the database holds it; the rest is what the store
+// adds. A route or payload type that was never known is types.RouteUnknown or
+// types.PayloadUnknown.
 type StoreTx struct {
-	ID          int
-	RawHex      string
-	Hash        string
-	FirstSeen   time.Time
-	RouteType   *types.RouteType
-	PayloadType *types.PayloadType
-	DecodedJSON string
-	// ScopeName is the transmission's region scope name (transmissions.scope_name,
-	// #899). nil means the row is not transport-scoped (SQL NULL), or the schema
-	// has no such column (db.hasScopeName=false); a pointer to "" means
-	// transport-scoped with an unmatched region. Used to surface the set of region
-	// scopes a repeater has transported (#1751) and the packet-detail Scope row.
-	ScopeName        *string
+	transmissions.Transmission
 	Observations     []*StoreObs
 	ObservationCount int
 	// Display fields from longest-path observation
@@ -95,6 +87,9 @@ type StoreTx struct {
 	// (observations excluded). See rechargeTx.
 	accountedBytes int64
 }
+
+// Key is the transmission id as the store's maps and slices hold it.
+func (tx *StoreTx) Key() int { return int(tx.ID) }
 
 // StoreObs is a lean in-memory observation (no duplication of transmission fields).
 type StoreObs struct {
@@ -803,7 +798,7 @@ func NewPacketStore(db *database.DB, cfg *PacketStoreConfig, cacheTTLs ...map[st
 
 // newStoreObs builds the in-memory observation. pj is pathJSON(lo.Path),
 // passed in because the caller already computed it for the dedup key.
-func newStoreObs(lo database.Observation, txID int, pj string) *StoreObs {
+func newStoreObs(lo transmissions.Observation, txID int, pj string) *StoreObs {
 	return &StoreObs{
 		ID:             int(lo.ID),
 		TransmissionID: txID,
@@ -821,7 +816,7 @@ func newStoreObs(lo database.Observation, txID int, pj string) *StoreObs {
 }
 
 // resolvedPubkeys is the resolved hop pubkeys, in hop order.
-func resolvedPubkeys(hops []database.PathHop) []string {
+func resolvedPubkeys(hops []transmissions.PathHop) []string {
 	var out []string
 	for _, h := range hops {
 		if h.ResolvedPubkey != nil {
@@ -831,25 +826,18 @@ func resolvedPubkeys(hops []database.PathHop) []string {
 	return out
 }
 
-func newStoreTx(lt database.LoadedTransmission) *StoreTx {
+func newStoreTx(t transmissions.Transmission) *StoreTx {
 	return &StoreTx{
-		ID:          int(lt.ID),
-		RawHex:      lt.RawHex,
-		Hash:        lt.Hash,
-		FirstSeen:   lt.FirstSeen,
-		LatestSeen:  lt.FirstSeen,
-		RouteType:   lt.RouteType,
-		PayloadType: lt.PayloadType,
-		DecodedJSON: lt.DecodedJSON,
-		ScopeName:   lt.ScopeName,
-		obsKeys:     make(map[string]bool),
-		observerSet: make(map[string]bool),
+		Transmission: t,
+		LatestSeen:   t.FirstSeen,
+		obsKeys:      make(map[string]bool),
+		observerSet:  make(map[string]bool),
 	}
 }
 
 // pathJSON is the hop prefixes as a JSON array, or "" when the observation
 // has no hops (what a NULL path_json gave before).
-func pathJSON(hops []database.PathHop) string {
+func pathJSON(hops []transmissions.PathHop) string {
 	prefixes := make([]string, len(hops))
 	for i, h := range hops {
 		prefixes[i] = strings.ToUpper(h.Prefix)
@@ -1003,7 +991,7 @@ func (s *PacketStore) loadChunk(ctx context.Context, from, to time.Time) error {
 		batchByObserver := make(map[string][]*StoreObs)
 		for _, tx := range batch {
 			batchHashes[tx.Hash] = tx
-			batchTxIDs[tx.ID] = tx
+			batchTxIDs[tx.Key()] = tx
 			for _, o := range tx.Observations {
 				batchObsIDs[o.ID] = o
 				if o.ObserverID != "" {
@@ -1046,19 +1034,19 @@ func (s *PacketStore) loadChunk(ctx context.Context, from, to time.Time) error {
 		}
 		for _, tx := range batch {
 			s.indexByNode(tx)
-			if tx.PayloadType != nil {
-				pt := *tx.PayloadType
+			if tx.PayloadType.Known() {
+				pt := tx.PayloadType
 				s.byPayloadType[pt] = append(s.byPayloadType[pt], tx)
 			}
 			s.trackAdvertPubkey(tx)
 			// Issue #1558: persisted resolved hops index under their relay
 			// pubkeys; without this, per-node stats collapse after restart for
 			// relay-heavy nodes. The pubkey union was built outside the lock.
-			if pks := localResolvedPKsByTx[tx.ID]; len(pks) > 0 {
+			if pks := localResolvedPKsByTx[tx.Key()]; len(pks) > 0 {
 				s.indexResolvedPathHops(tx, pks, hopsSeen)
 			}
 			// Path fallback (nothing persisted): byNode ONLY (#1352).
-			for _, pk := range localByNodePKsByTx[tx.ID] {
+			for _, pk := range localByNodePKsByTx[tx.Key()] {
 				s.addToByNode(tx, pk)
 			}
 		}
@@ -1346,7 +1334,7 @@ func (s *PacketStore) indexResolvedPathHops(tx *StoreTx, pks []string, hopsSeen 
 		s.addToByNode(tx, pk)
 	}
 	s.addResolvedPubkeysToPathHopIndex(tx, pks, hopsSeen)
-	s.addToResolvedPubkeyIndex(tx.ID, pks)
+	s.addToResolvedPubkeyIndex(tx.Key(), pks)
 }
 
 // indexByNode extracts pubkeys from decoded_json and indexes the transmission.
@@ -1393,7 +1381,7 @@ func (s *PacketStore) addToByNode(tx *StoreTx, pubkey string) bool {
 // trackAdvertPubkey increments the advertPubkeys refcount for ADVERT packets.
 // Must be called under s.mu write lock.
 func (s *PacketStore) trackAdvertPubkey(tx *StoreTx) {
-	if tx.PayloadType == nil || *tx.PayloadType != types.PayloadADVERT || tx.DecodedJSON == "" {
+	if tx.PayloadType != types.PayloadADVERT || tx.DecodedJSON == "" {
 		return
 	}
 	d := tx.ParsedDecoded()
@@ -1414,7 +1402,7 @@ func (s *PacketStore) trackAdvertPubkey(tx *StoreTx) {
 // untrackAdvertPubkey decrements the advertPubkeys refcount for ADVERT packets.
 // Must be called under s.mu write lock.
 func (s *PacketStore) untrackAdvertPubkey(tx *StoreTx) {
-	if tx.PayloadType == nil || *tx.PayloadType != types.PayloadADVERT || tx.DecodedJSON == "" {
+	if tx.PayloadType != types.PayloadADVERT || tx.DecodedJSON == "" {
 		return
 	}
 	d := tx.ParsedDecoded()
@@ -2052,7 +2040,7 @@ func (s *PacketStore) GetStoreMemoryBreakdown() *api.StoreMemoryBreakdown {
 			continue
 		}
 		out.TotalTx++
-		isFlood := tx.RouteType != nil && (*tx.RouteType == 0 || *tx.RouteType == 1)
+		isFlood := tx.RouteType.IsFlood()
 		if isFlood {
 			out.FloodTx++
 		}
@@ -2095,7 +2083,7 @@ func (s *PacketStore) GetStoreMemoryBreakdown() *api.StoreMemoryBreakdown {
 func pageIDs(page []*StoreTx, expand bool) (txIDs, obsIDs []int) {
 	txIDs = make([]int, len(page))
 	for i, tx := range page {
-		txIDs[i] = tx.ID
+		txIDs[i] = tx.Key()
 		if expand {
 			for _, o := range tx.Observations {
 				obsIDs = append(obsIDs, o.ID)
@@ -2147,7 +2135,7 @@ func (s *PacketStore) txPacketByLookup(ctx context.Context, find func() *StoreTx
 	s.mu.RUnlock()
 
 	// Phase 2 (no lock): fetch the resolved paths.
-	paths, err := s.db.ResolvedPaths(ctx, []int{txID}, obsIDs)
+	paths, err := s.db.ResolvedPaths(ctx, []int{int(txID)}, obsIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -2346,13 +2334,13 @@ type BroadcastPacket struct {
 // freshly resolved path for that observation (nil when none).
 func broadcastPacketResponse(tx *StoreTx, obs *StoreObs, rp []*string) LivePacket {
 	return LivePacket{
-		ID:               tx.ID,
+		ID:               tx.Key(),
 		RawHex:           optString(tx.RawHex),
 		Hash:             optString(tx.Hash),
 		FirstSeen:        optTime(tx.FirstSeen),
 		Timestamp:        optTime(tx.FirstSeen),
-		RouteType:        tx.RouteType,
-		PayloadType:      tx.PayloadType,
+		RouteType:        tx.RouteType.OrNil(),
+		PayloadType:      tx.PayloadType.OrNil(),
 		DecodedJSON:      optString(tx.DecodedJSON),
 		ObservationCount: tx.ObservationCount,
 		ObserverID:       optString(obs.ObserverID),
@@ -2415,25 +2403,25 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 			tx = newStoreTx(lt)
 			s.byHash[tx.Hash] = tx
 			s.packets = append(s.packets, tx) // oldest-first; new items go to the tail
-			s.byTxID[tx.ID] = tx
-			if tx.ID > s.maxTxID {
-				s.maxTxID = tx.ID
+			s.byTxID[tx.Key()] = tx
+			if tx.Key() > s.maxTxID {
+				s.maxTxID = tx.Key()
 			}
 			if s.indexByNode(tx) {
 				hasNewNodes = true
 			}
-			if tx.PayloadType != nil {
-				pt := *tx.PayloadType
+			if tx.PayloadType.Known() {
+				pt := tx.PayloadType
 				s.byPayloadType[pt] = append(s.byPayloadType[pt], tx)
 			}
 			s.trackAdvertPubkey(tx)
 			s.trackedBytes += rechargeTx(tx)
 
-			broadcastTxs[tx.ID] = tx
-			broadcastOrder = append(broadcastOrder, tx.ID)
+			broadcastTxs[tx.Key()] = tx
+			broadcastOrder = append(broadcastOrder, tx.Key())
 		}
-		if tx.ID > newMaxID {
-			newMaxID = tx.ID
+		if tx.Key() > newMaxID {
+			newMaxID = tx.Key()
 		}
 
 		for _, lo := range obsByTx[lt.ID] {
@@ -2446,7 +2434,7 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 			if tx.obsKeys[dk] {
 				continue
 			}
-			obs := newStoreObs(lo, tx.ID, pj)
+			obs := newStoreObs(lo, tx.Key(), pj)
 
 			// Resolve the path now with the neighbor graph. The result goes to
 			// the broadcast and the hop index, never onto the struct.
@@ -2536,7 +2524,7 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 		decoded := broadcastDecoded(tx)
 		// TRACE: include path.hopsCompleted so the frontend can tell completed
 		// from remaining hops (#683).
-		if tx.PayloadType != nil && *tx.PayloadType == types.PayloadTRACE && tx.RawHex != "" {
+		if tx.PayloadType == types.PayloadTRACE && tx.RawHex != "" {
 			if dp, err := decoder.DecodePacket(tx.RawHex, nil, false); err == nil {
 				decoded["path"] = dp.Path
 			}
@@ -2558,7 +2546,7 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 			if len(tx.Observations) > 0 {
 				inv.hasNewObservations = true
 			}
-			if tx.PayloadType != nil && *tx.PayloadType == 5 {
+			if tx.PayloadType == 5 {
 				inv.hasChannelData = true
 			}
 			if tx.PathJSON != "" {
@@ -2640,7 +2628,7 @@ func (s *PacketStore) IngestNewObservations(ctx context.Context, sinceObsID int6
 			continue
 		}
 		// obs.RawHex is deliberately not stored: it duplicates tx.RawHex.
-		obs := newStoreObs(no, tx.ID, pj)
+		obs := newStoreObs(no, tx.Key(), pj)
 
 		// Resolve the path now for late-arriving observations. Decode-window
 		// discipline: decode, feed consumers, don't store on the struct.
@@ -2676,7 +2664,7 @@ func (s *PacketStore) IngestNewObservations(ctx context.Context, sinceObsID int6
 		}
 		s.totalObs++
 		s.trackedBytes += estimateStoreObsBytes(obs)
-		updatedTxs[tx.ID] = tx
+		updatedTxs[tx.Key()] = tx
 
 		pkt := broadcastPacketResponse(tx, obs, obsRPMap[obs.ID])
 		broadcastMaps = append(broadcastMaps, BroadcastPacket{
@@ -2885,10 +2873,10 @@ func (s *PacketStore) filterPackets(ctx context.Context, q database.PacketQuery)
 		if tx.Hash == "" || tx.FirstSeen.IsZero() {
 			return false
 		}
-		if hasType && (tx.PayloadType == nil || int(*tx.PayloadType) != filterType) {
+		if hasType && (int(tx.PayloadType) != filterType) {
 			return false
 		}
-		if hasRoute && (tx.RouteType == nil || int(*tx.RouteType) != filterRoute) {
+		if hasRoute && (int(tx.RouteType) != filterRoute) {
 			return false
 		}
 		if filterHash != "" && tx.Hash != filterHash {
@@ -2978,7 +2966,7 @@ func txHasObsInRange(tx *StoreTx, hasSince bool, since time.Time, hasUntil bool,
 // plaintext channel name (e.g. "public", "#test") matching decoded.channel,
 // or "enc_<HEX>" matching the channelHashHex of an undecryptable GRP_TXT.
 func packetMatchesChannel(tx *StoreTx, filterChannel string) bool {
-	if tx.PayloadType == nil || *tx.PayloadType != 5 {
+	if tx.PayloadType != 5 {
 		return false
 	}
 	if tx.DecodedJSON == "" {
@@ -3180,7 +3168,7 @@ func (s *PacketStore) computeNodeHomeRegions(obsIATA map[string]string) map[stri
 		if tx.RawHex == "" || len(tx.RawHex) < 4 {
 			continue
 		}
-		if tx.PayloadType == nil || *tx.PayloadType != types.PayloadADVERT {
+		if tx.PayloadType != types.PayloadADVERT {
 			continue
 		}
 		if tx.DecodedJSON == "" {
@@ -3322,8 +3310,8 @@ func (s *PacketStore) enrichObsWithTx(obs *StoreObs, tx *StoreTx, rp []*string) 
 		} else {
 			p.RawHex = optString(tx.RawHex)
 		}
-		p.PayloadType = tx.PayloadType
-		p.RouteType = tx.RouteType
+		p.PayloadType = tx.PayloadType.OrNil()
+		p.RouteType = tx.RouteType.OrNil()
 		p.DecodedJson = optString(tx.DecodedJSON)
 	}
 
@@ -3354,14 +3342,14 @@ func intPtrOrNil(p *int) interface{} {
 }
 
 // resolvePayloadTypeName returns the firmware-standard name for a payload_type.
-func resolvePayloadTypeName(pt *types.PayloadType) string {
-	if pt == nil {
+func resolvePayloadTypeName(pt types.PayloadType) string {
+	if !pt.Known() {
 		return "UNKNOWN"
 	}
 	if pt.Valid() {
 		return pt.String()
 	}
-	return fmt.Sprintf("UNK(%d)", *pt)
+	return fmt.Sprintf("UNK(%d)", pt)
 }
 
 // txGetParsedPath returns cached parsed path hops, parsing on first call.
@@ -4044,7 +4032,7 @@ func (s *PacketStore) evictionCandidateTxIDs() []int {
 	}
 	ids := make([]int, cutoffIdx)
 	for i := 0; i < cutoffIdx; i++ {
-		ids[i] = s.packets[i].ID
+		ids[i] = s.packets[i].Key()
 	}
 	return ids
 }
@@ -4174,8 +4162,8 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 	// collect IDs for batch secondary index cleanup, and handle non-index work
 	for _, tx := range evicting {
 		delete(s.byHash, tx.Hash)
-		delete(s.byTxID, tx.ID)
-		evictedTxIDs[tx.ID] = struct{}{}
+		delete(s.byTxID, tx.Key())
+		evictedTxIDs[tx.Key()] = struct{}{}
 		evictedBytes += tx.accountedBytes
 
 		for _, obs := range tx.Observations {
@@ -4189,8 +4177,8 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 		}
 
 		s.untrackAdvertPubkey(tx)
-		if tx.PayloadType != nil {
-			affectedPayloadTypes[*tx.PayloadType] = struct{}{}
+		if tx.PayloadType.Known() {
+			affectedPayloadTypes[tx.PayloadType] = struct{}{}
 		}
 
 		// Remove from nodeHashes and collect affected node keys.
@@ -4216,7 +4204,7 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 		// Uses pre-fetched batch data when available (no SQL under lock).
 		var rpPubkeys []string
 		if rpBatch != nil {
-			rpPubkeys = rpBatch[tx.ID]
+			rpPubkeys = rpBatch[tx.Key()]
 		}
 		for _, pk := range rpPubkeys {
 			if pk == "" || evictedFromNode[pk] {
@@ -4233,7 +4221,7 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 		}
 
 		// Remove from resolved pubkey index
-		s.removeFromResolvedPubkeyIndex(tx.ID)
+		s.removeFromResolvedPubkeyIndex(tx.Key())
 
 		// Remove from subpath index
 		removeTxFromSubpathIndexFull(s.spIndex, s.spTxIndex, tx)
@@ -4245,7 +4233,7 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 	// slots so backing arrays cannot keep evicted transmissions alive.
 	for key, list := range s.byPathHop {
 		filtered := slices.DeleteFunc(list, func(tx *StoreTx) bool {
-			_, evicted := evictedTxIDs[tx.ID]
+			_, evicted := evictedTxIDs[tx.Key()]
 			return evicted
 		})
 		if len(filtered) == 0 {
@@ -4277,7 +4265,7 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 		ptList := s.byPayloadType[pt]
 		filtered := ptList[:0]
 		for _, t := range ptList {
-			if _, evicted := evictedTxIDs[t.ID]; !evicted {
+			if _, evicted := evictedTxIDs[t.Key()]; !evicted {
 				filtered = append(filtered, t)
 			}
 		}
@@ -4293,7 +4281,7 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 		nodeList := s.byNode[nodeKey]
 		filtered := nodeList[:0]
 		for _, t := range nodeList {
-			if _, evicted := evictedTxIDs[t.ID]; !evicted {
+			if _, evicted := evictedTxIDs[t.Key()]; !evicted {
 				filtered = append(filtered, t)
 			}
 		}
@@ -5524,11 +5512,11 @@ func (s *PacketStore) computeAnalyticsRF(ctx context.Context, region, area strin
 				if obs.SNR != nil {
 					snrVals = append(snrVals, *obs.SNR)
 					typeName := "UNK"
-					if tx != nil && tx.PayloadType != nil {
+					if tx != nil && tx.PayloadType.Known() {
 						if tx.PayloadType.Valid() {
 							typeName = tx.PayloadType.String()
 						} else {
-							typeName = fmt.Sprintf("UNK(%d)", *tx.PayloadType)
+							typeName = fmt.Sprintf("UNK(%d)", tx.PayloadType)
 						}
 					}
 					if snrByType[typeName] == nil {
@@ -5576,9 +5564,9 @@ func (s *PacketStore) computeAnalyticsRF(ctx context.Context, region, area strin
 				}
 
 				// Payload type distribution (unique by hash)
-				if hash != "" && !seenTypeHashes[hash] && tx != nil && tx.PayloadType != nil {
+				if hash != "" && !seenTypeHashes[hash] && tx != nil && tx.PayloadType.Known() {
 					seenTypeHashes[hash] = true
-					typeBuckets[*tx.PayloadType]++
+					typeBuckets[tx.PayloadType]++
 				}
 			}
 		}
@@ -5608,19 +5596,19 @@ func (s *PacketStore) computeAnalyticsRF(ctx context.Context, region, area strin
 					seenSizeHashes[hash] = true
 					packetSizes = append(packetSizes, len(tx.RawHex)/2)
 				}
-				if !seenTypeHashes[hash] && tx.PayloadType != nil {
+				if !seenTypeHashes[hash] && tx.PayloadType.Known() {
 					seenTypeHashes[hash] = true
-					typeBuckets[*tx.PayloadType]++
+					typeBuckets[tx.PayloadType]++
 				}
 			}
 
 			// Pre-resolve type name once per transmission
 			typeName := "UNK"
-			if pt := tx.PayloadType; pt != nil {
+			if pt := tx.PayloadType; pt.Known() {
 				if pt.Valid() {
 					typeName = pt.String()
 				} else {
-					typeName = fmt.Sprintf("UNK(%d)", *pt)
+					typeName = fmt.Sprintf("UNK(%d)", pt)
 				}
 			}
 
@@ -5801,7 +5789,7 @@ func (s *PacketStore) computeAnalyticsRF(ctx context.Context, region, area strin
 	payloadTypes := make([]api.PayloadTypeEntry, 0, len(typeBuckets))
 	for t, c := range typeBuckets {
 		pt := t
-		payloadTypes = append(payloadTypes, api.PayloadTypeEntry{Type: t, Name: resolvePayloadTypeName(&pt), Count: c})
+		payloadTypes = append(payloadTypes, api.PayloadTypeEntry{Type: t, Name: resolvePayloadTypeName(pt), Count: c})
 	}
 	sort.Slice(payloadTypes, func(i, j int) bool {
 		if payloadTypes[i].Count != payloadTypes[j].Count {
@@ -7240,7 +7228,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(ctx context.Context, region, are
 		// (b) reuse the parsed values below without re-parsing.
 		var advertPK, advertName string
 		var advertParsed bool
-		if tx.PayloadType != nil && *tx.PayloadType == types.PayloadADVERT && tx.DecodedJSON != "" {
+		if tx.PayloadType == types.PayloadADVERT && tx.DecodedJSON != "" {
 			if d := tx.ParsedDecoded(); d != nil {
 				if v, ok := d["pubKey"].(string); ok {
 					advertPK = v
@@ -8212,7 +8200,7 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 			// TRACE flags, not the repeater's compile-time PATH_HASH_SIZE.
 			// Pre-1.14 repeaters can forward multi-byte TRACEs, creating
 			// false positives for "suspected" capability. See #714.
-			if tx.PayloadType != nil && *tx.PayloadType == types.PayloadTRACE {
+			if tx.PayloadType == types.PayloadTRACE {
 				continue
 			}
 			header, err := strconv.ParseUint(tx.RawHex[:2], 16, 8)
@@ -8544,8 +8532,8 @@ func (s *PacketStore) GetNodeAnalytics(ctx context.Context, pubkey string, days 
 	// Packet type breakdown
 	typeBuckets := map[types.PayloadType]int{}
 	for _, p := range packets {
-		if p.PayloadType != nil {
-			typeBuckets[*p.PayloadType]++
+		if p.PayloadType.Known() {
+			typeBuckets[p.PayloadType]++
 		}
 	}
 	packetTypeBreakdown := make([]api.NodePacketTypeCount, 0, len(typeBuckets))

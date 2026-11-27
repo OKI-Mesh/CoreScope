@@ -33,10 +33,7 @@ func TestNodeHealth_RelayedObserverIsNotHeardBy(t *testing.T) {
 	// A long flood path that merely passes through the node. The observer
 	// at the far end saw the packet; it never heard this node.
 	relayed := &StoreTx{
-		Hash:             "directrf-relayed",
-		FirstSeen:        now,
-		RouteType:        &routeFlood,
-		PayloadType:      &payload,
+		Transmission:     transmissions.Transmission{Hash: "directrf-relayed", FirstSeen: now, RouteType: routeFlood, PayloadType: payload},
 		SNR:              &snr,
 		RSSI:             &rssi,
 		ObservationCount: 1,
@@ -118,8 +115,7 @@ func BenchmarkBuildDirectHeardIndex(b *testing.B) {
 			obsList = append(obsList, &StoreObs{ObserverID: "obs", PathJSON: path})
 		}
 		packets = append(packets, &StoreTx{
-			RouteType:    &routeFlood,
-			PayloadType:  &payload,
+			Transmission: transmissions.Transmission{RouteType: routeFlood, PayloadType: payload},
 			Observations: obsList,
 		})
 	}

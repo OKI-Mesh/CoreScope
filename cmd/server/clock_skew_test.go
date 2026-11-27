@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"math"
 	"testing"
 	"time"
@@ -330,18 +331,16 @@ func TestGetNodeClockSkew_Integration(t *testing.T) {
 	// Node "AABB" has clock 120s ahead.
 	pt := types.PayloadType(4) // ADVERT
 	tx1 := &StoreTx{
-		Hash:        "hash1",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":1700002320},"pubKey":"AABB"}`, // obs=1700002200, node ahead by 120s
+		Transmission: transmissions.Transmission{Hash: "hash1", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":1700002320},"pubKey":"AABB"}`},
+		// obs=1700002200, node ahead by 120s
 		Observations: []*StoreObs{
 			{ObserverID: "obs1", Timestamp: time.Date(2023, 11, 14, 22, 50, 0, 0, time.UTC)}, // 1700002200
 			{ObserverID: "obs2", Timestamp: time.Date(2023, 11, 14, 22, 50, 0, 0, time.UTC)}, // 1700002200
 		},
 	}
 	tx2 := &StoreTx{
-		Hash:        "hash2",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":1700005920},"pubKey":"AABB"}`, // obs=1700005800, node ahead by 120s
+		Transmission: transmissions.Transmission{Hash: "hash2", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":1700005920},"pubKey":"AABB"}`},
+		// obs=1700005800, node ahead by 120s
 		Observations: []*StoreObs{
 			{ObserverID: "obs1", Timestamp: time.Date(2023, 11, 14, 23, 50, 0, 0, time.UTC)}, // 1700005800
 			{ObserverID: "obs2", Timestamp: time.Date(2023, 11, 14, 23, 50, 0, 0, time.UTC)}, // 1700005800
@@ -399,9 +398,8 @@ func TestGetNodeClockSkew_NoClock_EpochZero(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		obsTime := baseObs.Add(time.Duration(i) * 2 * time.Hour)
 		tx := &StoreTx{
-			Hash:        "epoch-h" + string(rune('0'+i)),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":1577836800},"pubKey":"EPOCH"}`, // Jan 1 2020 — valid but way off
+			Transmission: transmissions.Transmission{Hash: "epoch-h" + string(rune('0'+i)), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":1577836800},"pubKey":"EPOCH"}`},
+			// Jan 1 2020 — valid but way off
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: obsTime},
 			},
@@ -440,9 +438,7 @@ func TestGetNodeClockSkew_TooFewSamplesForDrift(t *testing.T) {
 		obsTime := baseObs.Add(time.Duration(i) * 2 * time.Hour)
 		advTS := obsTime.Add(120 * time.Second).Unix() // 120s ahead
 		tx := &StoreTx{
-			Hash:        "few-h" + string(rune('0'+i)),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"FEWSAMP"}`,
+			Transmission: transmissions.Transmission{Hash: "few-h" + string(rune('0'+i)), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"FEWSAMP"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: obsTime},
 			},
@@ -484,9 +480,7 @@ func TestGetNodeClockSkew_AbsurdDriftCapped(t *testing.T) {
 		skewOffset := int64(50000 * (1 - 2*(i%2))) // +50000 or -50000
 		advTS := obsTS + skewOffset
 		tx := &StoreTx{
-			Hash:        "wild-h" + string(rune('0'+i)),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"WILD"}`,
+			Transmission: transmissions.Transmission{Hash: "wild-h" + string(rune('0'+i)), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"WILD"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: time.Unix(obsTS, 0).UTC()},
 			},
@@ -523,9 +517,7 @@ func TestGetNodeClockSkew_NormalNodeWithDrift(t *testing.T) {
 		// Drift: 1 sec/hour = 24 sec/day
 		advTS := obsTS + 120 + int64(i) // skew grows by 1s per sample (2h apart)
 		tx := &StoreTx{
-			Hash:        "norm-h" + string(rune('0'+i)),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"NORMAL"}`,
+			Transmission: transmissions.Transmission{Hash: "norm-h" + string(rune('0'+i)), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"NORMAL"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: time.Unix(obsTS, 0).UTC()},
 			},
@@ -577,9 +569,7 @@ func TestSeverityUsesRecentNotMedian(t *testing.T) {
 		}
 		advTS := obsTS + skew
 		tx := &StoreTx{
-			Hash:        fmt.Sprintf("recent-h%03d", i),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"RECENT"}`,
+			Transmission: transmissions.Transmission{Hash: fmt.Sprintf("recent-h%03d", i), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"RECENT"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: time.Unix(obsTS, 0).UTC()},
 			},
@@ -670,9 +660,7 @@ func TestReporterScenario_789(t *testing.T) {
 		}
 		advTS := obsTS + skew
 		tx := &StoreTx{
-			Hash:        fmt.Sprintf("rep-%04d", i),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"REPNODE"}`,
+			Transmission: transmissions.Transmission{Hash: fmt.Sprintf("rep-%04d", i), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"REPNODE"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: time.Unix(obsTS, 0).UTC()},
 			},
@@ -727,9 +715,7 @@ func TestBimodalClock_845(t *testing.T) {
 		obsTS := baseObs + int64(i)*60
 		advTS := obsTS + skews[i]
 		tx := &StoreTx{
-			Hash:        fmt.Sprintf("bimodal-%04d", i),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"BIMODAL"}`,
+			Transmission: transmissions.Transmission{Hash: fmt.Sprintf("bimodal-%04d", i), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"BIMODAL"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: time.Unix(obsTS, 0).UTC()},
 			},
@@ -773,9 +759,7 @@ func TestAllBad_NoClock_845(t *testing.T) {
 		obsTS := baseObs + int64(i)*60
 		advTS := obsTS - 50000000
 		tx := &StoreTx{
-			Hash:        fmt.Sprintf("allbad-%04d", i),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"ALLBAD"}`,
+			Transmission: transmissions.Transmission{Hash: fmt.Sprintf("allbad-%04d", i), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"ALLBAD"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: time.Unix(obsTS, 0).UTC()},
 			},
@@ -817,9 +801,7 @@ func TestMostlyGood_OK_845(t *testing.T) {
 		}
 		advTS := obsTS + skew
 		tx := &StoreTx{
-			Hash:        fmt.Sprintf("mostly-%04d", i),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"MOSTLY"}`,
+			Transmission: transmissions.Transmission{Hash: fmt.Sprintf("mostly-%04d", i), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"MOSTLY"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: time.Unix(obsTS, 0).UTC()},
 			},
@@ -854,9 +836,7 @@ func TestSingleSample_845(t *testing.T) {
 	obsTS := int64(1700000000)
 	advTS := obsTS - 30 // 30s skew
 	tx := &StoreTx{
-		Hash:        "single-0001",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"SINGLE"}`,
+		Transmission: transmissions.Transmission{Hash: "single-0001", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"SINGLE"}`},
 		Observations: []*StoreObs{
 			{ObserverID: "obs1", Timestamp: time.Unix(obsTS, 0).UTC()},
 		},
@@ -897,9 +877,7 @@ func TestFiftyFifty_Bimodal_845(t *testing.T) {
 			skew = -7200
 		}
 		tx := &StoreTx{
-			Hash:        fmt.Sprintf("fifty-%04d", i),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(obsTS+skew) + `},"pubKey":"FIFTY"}`,
+			Transmission: transmissions.Transmission{Hash: fmt.Sprintf("fifty-%04d", i), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(obsTS+skew) + `},"pubKey":"FIFTY"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: time.Unix(obsTS, 0).UTC()},
 			},
@@ -935,9 +913,7 @@ func TestAllGood_OK_845(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		obsTS := baseObs + int64(i)*60
 		tx := &StoreTx{
-			Hash:        fmt.Sprintf("allgood-%04d", i),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(obsTS-3) + `},"pubKey":"ALLGOOD"}`,
+			Transmission: transmissions.Transmission{Hash: fmt.Sprintf("allgood-%04d", i), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(obsTS-3) + `},"pubKey":"ALLGOOD"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: time.Unix(obsTS, 0).UTC()},
 			},
@@ -985,9 +961,7 @@ func TestNodeClockSkew_EvidencePayload(t *testing.T) {
 	// Corrected: raw + offset → obs1: 58+2=60, obs2: 60+0=60, obs3: 61+(-1)=60
 
 	tx1 := &StoreTx{
-		Hash:        "evidence_hash_1",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":1700000060},"pubKey":"NODETEST"}`,
+		Transmission: transmissions.Transmission{Hash: "evidence_hash_1", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":1700000060},"pubKey":"NODETEST"}`},
 		Observations: []*StoreObs{
 			{ObserverID: "obs1", ObserverName: "Observer Alpha", Timestamp: time.Date(2023, 11, 14, 22, 13, 22, 0, time.UTC)},
 			{ObserverID: "obs2", ObserverName: "Observer Beta", Timestamp: time.Date(2023, 11, 14, 22, 13, 20, 0, time.UTC)},
@@ -996,9 +970,7 @@ func TestNodeClockSkew_EvidencePayload(t *testing.T) {
 	}
 	// Second hash to ensure we get multiple evidence entries.
 	tx2 := &StoreTx{
-		Hash:        "evidence_hash_2",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":1700003660},"pubKey":"NODETEST"}`,
+		Transmission: transmissions.Transmission{Hash: "evidence_hash_2", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":1700003660},"pubKey":"NODETEST"}`},
 		Observations: []*StoreObs{
 			{ObserverID: "obs1", ObserverName: "Observer Alpha", Timestamp: time.Date(2023, 11, 14, 22, 13, 22, 0, time.UTC)},
 			{ObserverID: "obs2", ObserverName: "Observer Beta", Timestamp: time.Date(2023, 11, 14, 22, 13, 20, 0, time.UTC)},

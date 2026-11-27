@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"reflect"
 	"strconv"
 	"sync"
@@ -29,11 +30,7 @@ const scope1751Key = "aabbccdd11223344"
 func scopeTx(id int, payloadType types.PayloadType, scope string) *StoreTx {
 	pt := payloadType
 	return &StoreTx{
-		ID:          id,
-		Hash:        "scope-tx-" + scope + "-" + strconv.Itoa(id),
-		PayloadType: &pt,
-		ScopeName:   &scope,
-		FirstSeen:   time.Now().UTC().Add(-10 * time.Minute),
+		Transmission: transmissions.Transmission{ID: int64(id), Hash: "scope-tx-" + scope + "-" + strconv.Itoa(id), PayloadType: pt, ScopeName: &scope, FirstSeen: time.Now().UTC().Add(-10 * time.Minute)},
 	}
 }
 

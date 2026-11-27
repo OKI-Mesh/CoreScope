@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -130,11 +131,7 @@ func rtxTx(id int, route types.RouteType, payload types.PayloadType, firstSeen s
 	routeType := types.RouteType(route)
 	payloadType := types.PayloadType(payload)
 	tx := &StoreTx{
-		ID:          id,
-		Hash:        fmt.Sprintf("h%06d", id),
-		FirstSeen:   firstSeenTime,
-		RouteType:   &routeType,
-		PayloadType: &payloadType,
+		Transmission: transmissions.Transmission{ID: int64(id), Hash: fmt.Sprintf("h%06d", id), FirstSeen: firstSeenTime, RouteType: routeType, PayloadType: payloadType},
 	}
 	for _, o := range obs {
 		o.TransmissionID = id
@@ -185,7 +182,7 @@ func TestComputeRetransmissionPressure_RouteAndPayloadFilter(t *testing.T) {
 		// TRACE path bytes are SNR values, never forwarder hashes.
 		rtxTx(6, types.RouteFlood, types.PayloadTRACE, ts, rtxObs("o1", `["E5","F6"]`)),
 		// Missing route type cannot be classified.
-		&StoreTx{ID: 7, FirstSeen: rtxTime(ts), Observations: []*StoreObs{rtxObs("o1", `["E5"]`)}},
+		&StoreTx{Transmission: transmissions.Transmission{ID: 7, FirstSeen: rtxTime(ts), RouteType: types.RouteUnknown, PayloadType: types.PayloadUnknown}, Observations: []*StoreObs{rtxObs("o1", `["E5"]`)}},
 	)
 	r := s.computeRetransmissionPressure(ctx, "", TimeWindow{}, time.Hour)
 	if r.BucketSeconds != 3600 {

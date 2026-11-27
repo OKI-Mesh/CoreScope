@@ -2,7 +2,7 @@ package main
 
 import (
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -83,8 +83,8 @@ func observationPacket(o *StoreObs, tx *StoreTx, rp []*string) api.ObservationPa
 		} else {
 			p.RawHex = optString(tx.RawHex)
 		}
-		p.PayloadType = tx.PayloadType
-		p.RouteType = tx.RouteType
+		p.PayloadType = tx.PayloadType.OrNil()
+		p.RouteType = tx.RouteType.OrNil()
 		p.DecodedJson = optString(tx.DecodedJSON)
 	}
 	return p
@@ -94,7 +94,7 @@ func observationPacket(o *StoreObs, tx *StoreTx, rp []*string) api.ObservationPa
 // routes return it. The database path has no per-observation frame, so raw_hex
 // is filled in by the caller. The observation's transmission id is not sent,
 // matching the in-memory path.
-func dbObservationDetail(o database.Observation) api.ObservationDetail {
+func dbObservationDetail(o transmissions.Observation) api.ObservationDetail {
 	d := api.ObservationDetail{
 		Id:           int(o.ID),
 		ObserverId:   optString(o.ObserverID),

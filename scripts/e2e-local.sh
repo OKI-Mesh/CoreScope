@@ -35,9 +35,10 @@ fi
 
 go build -o "$WORK/corescope-server" ./cmd/server
 go build -o "$WORK/corescope-migrate" ./cmd/migrate
+go build -o "$WORK/corescope-analytics" ./cmd/analytics
 
 e2e_build_template "$WORK/corescope-migrate"
-e2e_new_db
+e2e_new_db "$WORK/corescope-analytics"
 
 fuser -k "$PORT"/tcp 2>/dev/null || true
 "$WORK/corescope-server" -port "$PORT" -dsn "$(e2e_dsn "$E2E_DB_NAME")" -public public >"$WORK/server.log" 2>&1 &

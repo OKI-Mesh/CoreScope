@@ -11,6 +11,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -113,27 +114,13 @@ type PacketResult struct {
 	Offset  int
 }
 
-// Transmission is a message: one row of the transmissions table.
-type Transmission struct {
-	ID             int64
-	RawHex         string
-	Hash           string
-	FirstSeen      time.Time
-	RouteType      types.RouteType
-	PayloadType    types.PayloadType
-	PayloadVersion int
-	DecodedJSON    string
-	ScopeName      *string
-	FromPubkey     *string
-}
-
 // TransmissionSummary is a list row: the message, how many copies were heard,
 // and the representative copy (most path hops, ties by lowest id; nil when
 // there are none).
 type TransmissionSummary struct {
-	Transmission
+	transmissions.Transmission
 	ObservationCount int
-	Representative   *Observation
+	Representative   *transmissions.Observation
 }
 
 type TransmissionInput struct {
@@ -161,7 +148,7 @@ type TransmissionInput struct {
 // PacketWithObservations is a packet row plus every observation of it.
 type PacketWithObservations struct {
 	Packet
-	Observations []Observation
+	Observations []transmissions.Observation
 }
 
 // normalize applies the defaults and checks the page bounds. It returns the

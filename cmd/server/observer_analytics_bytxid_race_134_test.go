@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -40,7 +41,7 @@ func TestObserverAnalyticsByTxIDRace(t *testing.T) {
 			default:
 			}
 			store.mu.Lock()
-			store.byTxID[k] = &StoreTx{ID: k}
+			store.byTxID[k] = &StoreTx{Transmission: transmissions.Transmission{ID: int64(k)}}
 			delete(store.byTxID, k-1)
 			store.mu.Unlock()
 			k++

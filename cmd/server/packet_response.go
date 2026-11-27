@@ -23,7 +23,7 @@ func broadcastDecoded(tx *StoreTx) map[string]interface{} {
 			decoded["payload"] = cp
 		}
 	}
-	if tx.PayloadType != nil && *tx.PayloadType == types.PayloadTRACE && tx.RawHex != "" {
+	if tx.PayloadType == types.PayloadTRACE && tx.RawHex != "" {
 		if dp, err := decoder.DecodePacket(tx.RawHex, nil, false); err == nil {
 			decoded["path"] = dp.Path
 		}

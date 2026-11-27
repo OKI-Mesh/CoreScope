@@ -23,6 +23,7 @@ const schemaWait = 2 * time.Minute
 
 func main() {
 	configPath := flag.String("config", "config.json", "path to config file")
+	once := flag.Bool("once", false, "run every job once and exit, for building a database that has to look as if the service had run")
 	flag.Parse()
 
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -62,6 +63,12 @@ func main() {
 
 	registry := telemetry.NewRegistry()
 	metrics := NewMetrics(registry)
+	if *once {
+		if err := NewRunner(db, cfg, metrics).RunOnce(ctx, time.Now().UTC()); err != nil {
+			log.Fatalf("run once: %v", err)
+		}
+		return
+	}
 	metricsServer, err := telemetry.Start(cfg.Telemetry, registry)
 	if err != nil {
 		log.Fatalf("%v", err)

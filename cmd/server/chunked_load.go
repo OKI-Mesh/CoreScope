@@ -40,6 +40,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/dbconfig"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 )
 
 const firstChunkCursor int64 = math.MinInt64
@@ -486,7 +487,7 @@ func (s *PacketStore) LoadChunked(ctx context.Context, chunkSize int) error {
 
 // mergeChunk merges one chunk into the store under s.mu.Lock. It makes no
 // database calls.
-func (s *PacketStore) mergeChunk(txs []database.LoadedTransmission, obsByTx map[int64][]database.Observation, relayPM *prefixMap, coldLoadAmbiguousHopsSkipped *int) {
+func (s *PacketStore) mergeChunk(txs []transmissions.Transmission, obsByTx map[int64][]transmissions.Observation, relayPM *prefixMap, coldLoadAmbiguousHopsSkipped *int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -506,8 +507,8 @@ func (s *PacketStore) mergeChunk(txs []database.LoadedTransmission, obsByTx map[
 				s.maxTxID = txID
 			}
 			s.indexByNode(tx)
-			if tx.PayloadType != nil {
-				pt := *tx.PayloadType
+			if tx.PayloadType.Known() {
+				pt := tx.PayloadType
 				s.byPayloadType[pt] = append(s.byPayloadType[pt], tx)
 			}
 			s.trackAdvertPubkey(tx)

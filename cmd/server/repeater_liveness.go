@@ -136,17 +136,17 @@ func (s *PacketStore) collectRelayEntriesLocked(key string) []relayEntry {
 	seen := make(map[int]bool, hint)
 	collect := func(list []*StoreTx, viaPrefix bool) {
 		for _, tx := range list {
-			if tx == nil || seen[tx.ID] {
+			if tx == nil || seen[tx.Key()] {
 				continue
 			}
-			seen[tx.ID] = true
+			seen[tx.Key()] = true
 			pt := types.PayloadType(-1)
-			if tx.PayloadType != nil {
-				pt = *tx.PayloadType
+			if tx.PayloadType.Known() {
+				pt = tx.PayloadType
 			}
 			rt := types.RouteType(-1)
-			if tx.RouteType != nil {
-				rt = *tx.RouteType
+			if tx.RouteType.Known() {
+				rt = tx.RouteType
 			}
 			scope := ""
 			if tx.ScopeName != nil {

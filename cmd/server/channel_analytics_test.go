@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -61,10 +62,7 @@ func makeGrpTxWithStatus(channelHash int, channel, text, sender, decryptionStatu
 	b, _ := json.Marshal(decoded)
 	pt := types.PayloadType(5)
 	return &StoreTx{
-		ID:          1,
-		DecodedJSON: string(b),
-		FirstSeen:   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		PayloadType: &pt,
+		Transmission: transmissions.Transmission{ID: 1, DecodedJSON: string(b), FirstSeen: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), PayloadType: pt},
 	}
 }
 

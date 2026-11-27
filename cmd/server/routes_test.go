@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -928,7 +929,7 @@ func TestNodeHealthPartialFromPackets(t *testing.T) {
 		srv.store.nodeHashes = make(map[string]map[string]bool)
 	}
 	srv.store.byNode[ghostPubkey] = []*StoreTx{
-		{Hash: "abc123", FirstSeen: now, SNR: &snr, ObservationCount: 1},
+		{Transmission: transmissions.Transmission{Hash: "abc123", FirstSeen: now}, SNR: &snr, ObservationCount: 1},
 	}
 	srv.store.nodeHashes[ghostPubkey] = map[string]bool{"abc123": true}
 	srv.store.mu.Unlock()
@@ -1188,7 +1189,7 @@ func TestObserverAnalytics_ConcurrentByTxIDMutation_1830(t *testing.T) {
 				}
 				srv.store.mu.Lock()
 				id := base*100000 + n
-				srv.store.byTxID[id] = &StoreTx{ID: id, PayloadType: &advertType}
+				srv.store.byTxID[id] = &StoreTx{Transmission: transmissions.Transmission{ID: int64(id), PayloadType: advertType}}
 				delete(srv.store.byTxID, id-1)
 				srv.store.mu.Unlock()
 				n++
@@ -3306,8 +3307,8 @@ func TestPathHopIndexIncrementalUpdate(t *testing.T) {
 	idx := make(map[string][]*StoreTx)
 
 	tx1 := &StoreTx{
-		ID:       1,
-		PathJSON: `["ab","cd"]`,
+		Transmission: transmissions.Transmission{ID: 1},
+		PathJSON:     `["ab","cd"]`,
 	}
 
 	addTxToPathHopIndex(idx, tx1)
@@ -3322,8 +3323,8 @@ func TestPathHopIndexIncrementalUpdate(t *testing.T) {
 
 	// Add another tx with overlapping hop
 	tx2 := &StoreTx{
-		ID:       2,
-		PathJSON: `["ab","ef"]`,
+		Transmission: transmissions.Transmission{ID: 2},
+		PathJSON:     `["ab","ef"]`,
 	}
 	addTxToPathHopIndex(idx, tx2)
 

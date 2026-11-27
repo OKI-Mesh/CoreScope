@@ -84,7 +84,7 @@ func extractFromNode(tx *StoreTx) string {
 	// different, non-originator field on some other payload type — the
 	// field name alone would no longer be a safe signal, but the payload
 	// type check still is.
-	if tx.PayloadType != nil && *tx.PayloadType == types.PayloadANON_REQ {
+	if tx.PayloadType == types.PayloadANON_REQ {
 		if v, ok := decoded["ephemeralPubKey"]; ok {
 			if s, ok := v.(string); ok && s != "" {
 				return s

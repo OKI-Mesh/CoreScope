@@ -29,6 +29,19 @@ func (r RouteType) String() string {
 	}
 }
 
+// Known reports whether the route type was ever established. A transmission
+// stored without one is RouteUnknown.
+func (r RouteType) Known() bool { return r != RouteUnknown }
+
+// OrNil is a pointer to the route type, or nil when it is RouteUnknown, for the
+// API fields that leave an unknown type out.
+func (r RouteType) OrNil() *RouteType {
+	if !r.Known() {
+		return nil
+	}
+	return &r
+}
+
 // IsTransport reports whether the route carries two transport codes after the
 // header byte: TRANSPORT_FLOOD (0) and TRANSPORT_DIRECT (3).
 func (r RouteType) IsTransport() bool {

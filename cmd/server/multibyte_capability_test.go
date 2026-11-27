@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
@@ -17,15 +18,15 @@ import (
 func addTestPacket(store *PacketStore, tx *StoreTx) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	tx.ID = len(store.packets) + 1
+	tx.ID = int64(len(store.packets) + 1)
 	if tx.Hash == "" {
 		tx.Hash = fmt.Sprintf("test-hash-%d", tx.ID)
 	}
 	store.packets = append(store.packets, tx)
 	store.byHash[tx.Hash] = tx
-	store.byTxID[tx.ID] = tx
-	if tx.PayloadType != nil {
-		store.byPayloadType[*tx.PayloadType] = append(store.byPayloadType[*tx.PayloadType], tx)
+	store.byTxID[tx.Key()] = tx
+	if tx.PayloadType.Known() {
+		store.byPayloadType[tx.PayloadType] = append(store.byPayloadType[tx.PayloadType], tx)
 	}
 	addTxToPathHopIndex(store.byPathHop, tx)
 }
@@ -45,11 +46,8 @@ func makeTestAdvert(pubkey string, hashSize int) *StoreTx {
 	prefix := strings.ToLower(pubkey[:hashSize*2])
 	rawHex := "01" + pathByte + prefix // flood header + path byte + hop prefix
 	return &StoreTx{
-		RawHex:      rawHex,
-		PayloadType: &pt,
-		DecodedJSON: string(decoded),
-		PathJSON:    `["` + prefix + `"]`,
-		FirstSeen:   time.Now().UTC().Add(-24 * time.Hour),
+		Transmission: transmissions.Transmission{RawHex: rawHex, PayloadType: pt, DecodedJSON: string(decoded), FirstSeen: time.Now().UTC().Add(-24 * time.Hour)},
+		PathJSON:     `["` + prefix + `"]`,
 	}
 }
 
@@ -109,10 +107,8 @@ func TestMultiByteCapability_Suspected(t *testing.T) {
 	rawHex := "01" + pathByte + "aabb"
 	pt := types.PayloadType(1)
 	pkt := &StoreTx{
-		RawHex:      rawHex,
-		PayloadType: &pt,
-		PathJSON:    `["aabb"]`,
-		FirstSeen:   time.Now().UTC().Add(-48 * time.Hour),
+		Transmission: transmissions.Transmission{RawHex: rawHex, PayloadType: pt, FirstSeen: time.Now().UTC().Add(-48 * time.Hour)},
+		PathJSON:     `["aabb"]`,
 	}
 	addTestPacket(store, pkt)
 
@@ -192,10 +188,8 @@ func TestMultiByteCapability_PrefixCollision(t *testing.T) {
 	rawHex := "01" + pathByte + "aa"
 	pt := types.PayloadType(1)
 	pkt := &StoreTx{
-		RawHex:      rawHex,
-		PayloadType: &pt,
-		PathJSON:    `["aa"]`,
-		FirstSeen:   time.Now().UTC().Add(-48 * time.Hour),
+		Transmission: transmissions.Transmission{RawHex: rawHex, PayloadType: pt, FirstSeen: time.Now().UTC().Add(-48 * time.Hour)},
+		PathJSON:     `["aa"]`,
 	}
 	addTestPacket(store, pkt)
 
@@ -240,10 +234,8 @@ func TestMultiByteCapability_TraceExcluded(t *testing.T) {
 	rawHex := "01" + pathByte + "aabb"
 	pt := types.PayloadTRACE
 	pkt := &StoreTx{
-		RawHex:      rawHex,
-		PayloadType: &pt,
-		PathJSON:    `["aabb"]`,
-		FirstSeen:   time.Now().UTC().Add(-48 * time.Hour),
+		Transmission: transmissions.Transmission{RawHex: rawHex, PayloadType: pt, FirstSeen: time.Now().UTC().Add(-48 * time.Hour)},
+		PathJSON:     `["aabb"]`,
 	}
 	addTestPacket(store, pkt)
 
@@ -278,10 +270,8 @@ func TestMultiByteCapability_NonTraceStillSuspected(t *testing.T) {
 	rawHex := "01" + pathByte + "aabb"
 	pt := types.PayloadType(1)
 	pkt := &StoreTx{
-		RawHex:      rawHex,
-		PayloadType: &pt,
-		PathJSON:    `["aabb"]`,
-		FirstSeen:   time.Now().UTC().Add(-48 * time.Hour),
+		Transmission: transmissions.Transmission{RawHex: rawHex, PayloadType: pt, FirstSeen: time.Now().UTC().Add(-48 * time.Hour)},
+		PathJSON:     `["aabb"]`,
 	}
 	addTestPacket(store, pkt)
 
@@ -319,10 +309,8 @@ func TestMultiByteCapability_ConfirmedUnaffectedByTraceExclusion(t *testing.T) {
 	rawHex := "01" + pathByte + "aabb"
 	pt := types.PayloadTRACE
 	pkt := &StoreTx{
-		RawHex:      rawHex,
-		PayloadType: &pt,
-		PathJSON:    `["aabb"]`,
-		FirstSeen:   time.Now().UTC().Add(-48 * time.Hour),
+		Transmission: transmissions.Transmission{RawHex: rawHex, PayloadType: pt, FirstSeen: time.Now().UTC().Add(-48 * time.Hour)},
+		PathJSON:     `["aabb"]`,
 	}
 	addTestPacket(store, pkt)
 
@@ -431,10 +419,8 @@ func TestMultiByteCapability_AdopterEvidenceTakesPrecedence(t *testing.T) {
 	rawHex := "01" + pathByte + "aabb"
 	pt := types.PayloadType(1)
 	pkt := &StoreTx{
-		RawHex:      rawHex,
-		PayloadType: &pt,
-		PathJSON:    `["aabb"]`,
-		FirstSeen:   time.Now().UTC().Add(-48 * time.Hour),
+		Transmission: transmissions.Transmission{RawHex: rawHex, PayloadType: pt, FirstSeen: time.Now().UTC().Add(-48 * time.Hour)},
+		PathJSON:     `["aabb"]`,
 	}
 	addTestPacket(store, pkt)
 

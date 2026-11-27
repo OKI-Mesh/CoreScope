@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -45,12 +46,8 @@ func makeTestStore(count int, startTime time.Time, intervalMin int) *PacketStore
 		decodedJSON := fmt.Sprintf(`{"pubKey":"pk%04d"}`, i)
 
 		tx := &StoreTx{
-			ID:          txID,
-			Hash:        hash,
-			FirstSeen:   ts.UTC(),
-			PayloadType: &pt,
-			DecodedJSON: decodedJSON,
-			PathJSON:    `["aa","bb","cc"]`,
+			Transmission: transmissions.Transmission{ID: int64(txID), Hash: hash, FirstSeen: ts.UTC(), PayloadType: pt, DecodedJSON: decodedJSON},
+			PathJSON:     `["aa","bb","cc"]`,
 		}
 
 		// Add 2 observations per tx
@@ -301,9 +298,7 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 	), now.Add(-48*time.Hour))
 	txID := int(txID64)
 	tx := &StoreTx{
-		ID:        txID,
-		Hash:      "hash_rp_001",
-		FirstSeen: now.Add(-48 * time.Hour).UTC(),
+		Transmission: transmissions.Transmission{ID: int64(txID), Hash: "hash_rp_001", FirstSeen: now.Add(-48 * time.Hour).UTC()},
 	}
 
 	dbtest.Observation(t, db, txID64, observerID, tx.FirstSeen, 0, 0, "aa:"+relayPK)
@@ -322,7 +317,7 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 
 	store.packets = append(store.packets, tx)
 	store.byHash[tx.Hash] = tx
-	store.byTxID[tx.ID] = tx
+	store.byTxID[tx.Key()] = tx
 	store.byObsID[obs.ID] = obs
 	store.byObserver["obs0"] = append(store.byObserver["obs0"], obs)
 
@@ -581,10 +576,8 @@ func TestMultiplePassesConverge(t *testing.T) {
 
 func TestEstimateStoreTxBytes(t *testing.T) {
 	tx := &StoreTx{
-		RawHex:      "aabbcc",
-		Hash:        "hash1234",
-		DecodedJSON: `{"pubKey":"pk1"}`,
-		PathJSON:    `["aa","bb"]`,
+		Transmission: transmissions.Transmission{RawHex: "aabbcc", Hash: "hash1234", DecodedJSON: `{"pubKey":"pk1"}`},
+		PathJSON:     `["aa","bb"]`,
 	}
 	est := estimateStoreTxBytes(tx)
 	// Manual calculation: base + string lengths + index entries + perTxMaps + path hops + subpaths

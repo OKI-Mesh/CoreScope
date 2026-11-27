@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"math"
 	"strings"
 	"testing"
@@ -26,13 +27,13 @@ func TestStoreMemoryBreakdown(t *testing.T) {
 	bigJSON := strings.Repeat("x", decodedJSONFixtureBytes)
 	s := &PacketStore{}
 	s.packets = []*StoreTx{
-		{RouteType: &rt0, RawHex: "aabbccdd", DecodedJSON: bigJSON, PathJSON: "[]",
+		{Transmission: transmissions.Transmission{RouteType: rt0, RawHex: "aabbccdd", DecodedJSON: bigJSON}, PathJSON: "[]",
 			Observations: []*StoreObs{obs("a", "[1]"), obs("b", "[2]"), obs("c", "[3]")}},
-		{RouteType: &rt1, RawHex: "ee", PathJSON: "[]",
+		{Transmission: transmissions.Transmission{RouteType: rt1, RawHex: "ee"}, PathJSON: "[]",
 			Observations: []*StoreObs{obs("a", "[1]")}},
-		{RouteType: &rt2, RawHex: "ff0011", PathJSON: "[]",
+		{Transmission: transmissions.Transmission{RouteType: rt2, RawHex: "ff0011"}, PathJSON: "[]",
 			Observations: []*StoreObs{obs("a", "[1]"), obs("b", "[2]")}},
-		{RouteType: nil, RawHex: "22", PathJSON: "[]"}, // unknown route_type, no obs
+		{Transmission: transmissions.Transmission{RouteType: types.RouteUnknown, RawHex: "22"}, PathJSON: "[]"}, // unknown route_type, no obs
 	}
 
 	b := s.GetStoreMemoryBreakdown()

@@ -28,6 +28,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/ingestorapi"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 	"golang.org/x/sync/singleflight"
@@ -1435,8 +1436,8 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 		}
 
 		if tx := txSnapshot[obs.TransmissionID]; tx != nil {
-			if tx.PayloadType != nil {
-				packetTypes[*tx.PayloadType]++ // map[types.PayloadType]int, as with buildPacketTypes
+			if tx.PayloadType.Known() {
+				packetTypes[tx.PayloadType]++ // map[types.PayloadType]int, as with buildPacketTypes
 			}
 			if tx.DecodedJSON != "" {
 				var decoded map[string]interface{}
@@ -1531,7 +1532,7 @@ func (s *Server) handleTraces(w http.ResponseWriter, r *http.Request) {
 // traceEntries shapes observations (newest first, as the database returns
 // them) into trace rows, oldest first. Never returns nil, so an unknown hash
 // is "traces": [] and not null.
-func traceEntries(obs []database.Observation) []api.TraceEntry {
+func traceEntries(obs []transmissions.Observation) []api.TraceEntry {
 	traces := make([]api.TraceEntry, 0, len(obs))
 	for i := len(obs) - 1; i >= 0; i-- {
 		o := obs[i]
@@ -1636,7 +1637,7 @@ func (s *Server) handleAudioLabBuckets(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			if typeName == "UNKNOWN" && tx.PayloadType != nil && tx.PayloadType.Valid() {
+			if typeName == "UNKNOWN" && tx.PayloadType.Known() && tx.PayloadType.Valid() {
 				typeName = tx.PayloadType.String()
 			}
 			byType[typeName] = append(byType[typeName], tx)
@@ -1653,8 +1654,8 @@ func (s *Server) handleAudioLabBuckets(w http.ResponseWriter, r *http.Request) {
 				idx := (i * len(pkts)) / count
 				tx := pkts[idx]
 				pt := types.PayloadType(0)
-				if tx.PayloadType != nil {
-					pt = *tx.PayloadType
+				if tx.PayloadType.Known() {
+					pt = tx.PayloadType
 				}
 				picked = append(picked, api.AudioLabPacket{
 					Hash:             tx.Hash,

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"sync"
 	"testing"
 	"time"
@@ -67,10 +68,7 @@ func TestGetRepeaterRelayInfoMap_BuildsWhenNil(t *testing.T) {
 	pt2 := types.PayloadType(2)
 	now := time.Now().UTC()
 	tx := &StoreTx{
-		ID:          1,
-		Hash:        "abc",
-		FirstSeen:   now.Add(-10 * time.Minute),
-		PayloadType: &pt2,
+		Transmission: transmissions.Transmission{ID: 1, Hash: "abc", FirstSeen: now.Add(-10 * time.Minute), PayloadType: pt2},
 	}
 	store := &PacketStore{
 		byPathHop:     map[string][]*StoreTx{"aabbcc": {tx}},
