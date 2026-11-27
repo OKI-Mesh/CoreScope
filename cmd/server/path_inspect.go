@@ -184,7 +184,7 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 			if !trusted {
 				allHopsTrusted = false
 			}
-			allCands := pm.m[prefix]
+			allCands := pm.matching(prefix)
 			var alts []api.PathHopAlternative
 			for _, c := range allCands {
 				if !c.Role.RelaysTraffic() || c.PublicKey == ev.Chosen {
@@ -281,7 +281,7 @@ func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *neighb
 	beam := []beamEntry{{pubkeys: nil, names: nil, evidence: nil, score: 1.0}}
 
 	for hopIdx, prefix := range prefixes {
-		candidates := pm.m[prefix]
+		candidates := pm.matching(prefix)
 		// Filter by role at lookup time (spec §2.2 step 2).
 		var filtered []nodeInfo
 		for _, c := range candidates {

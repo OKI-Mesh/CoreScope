@@ -4449,9 +4449,8 @@ func buildHopContextPubkeys(tx *StoreTx, pm *prefixMap) []string {
 	// Unambiguous-prefix anchors: any hop in the path whose prefix has exactly
 	// one candidate is a strong context signal.
 	for _, hop := range txGetParsedPath(tx) {
-		h := strings.ToLower(hop)
-		if cands, ok := pm.m[h]; ok && len(cands) == 1 {
-			add(cands[0].PublicKey)
+		if keys := pm.matchingKeys(hop); len(keys) == 1 {
+			add(keys[0])
 		}
 	}
 
@@ -5994,7 +5993,6 @@ func (s *PacketStore) getAllNodes(ctx context.Context) ([]nodeInfo, error) {
 }
 
 type prefixMap struct {
-	m map[string][]nodeInfo
 	// nonRelay holds lowercase pubkeys of observer-known nodes that have
 	// advertised `repeat:off` in their MQTT /status message (issue #1290).
 	// Such nodes are pure listeners and must never be selected as a
@@ -6025,14 +6023,10 @@ func (pm *prefixMap) markNonRelay(pubkeys []string) {
 	pm.directory = directoryOf(pm.list, pm.nonRelay)
 }
 
-// maxPrefixLen caps prefix map entries. MeshCore path hops use 2–6 char
-// prefixes; 8 gives comfortable headroom while cutting map size from ~31×N
-// entries to ~7×N (+ 1 full-key entry per node for exact-match lookups).
-const maxPrefixLen = 8
-
+// buildPrefixMap indexes the nodes that relay traffic by public key. The
+// directory finds the nodes a hop could name; relays holds their records.
 func buildPrefixMap(nodes []nodeInfo) *prefixMap {
 	pm := &prefixMap{
-		m:         make(map[string][]nodeInfo, len(nodes)*(maxPrefixLen+1)),
 		relays:    make(map[string]*nodeInfo),
 		list:      nodes,
 		directory: directoryOf(nodes, nil),
@@ -6041,23 +6035,67 @@ func buildPrefixMap(nodes []nodeInfo) *prefixMap {
 		if !n.Role.RelaysTraffic() {
 			continue
 		}
-		pk := strings.ToLower(n.PublicKey)
 		relay := n
-		pm.relays[pk] = &relay
-		maxLen := maxPrefixLen
-		if maxLen > len(pk) {
-			maxLen = len(pk)
-		}
-		for l := 2; l <= maxLen; l++ {
-			pfx := pk[:l]
-			pm.m[pfx] = append(pm.m[pfx], n)
-		}
-		// Always add full pubkey so exact-match lookups work.
-		if len(pk) > maxPrefixLen {
-			pm.m[pk] = append(pm.m[pk], n)
-		}
+		pm.relays[strings.ToLower(n.PublicKey)] = &relay
 	}
 	return pm
+}
+
+// matchingKeys lists, in key order, the keys of the relay-role nodes whose key
+// starts with the hop, listeners included. A hop on a path is a whole number of
+// bytes and the directory indexes those. A prefix typed by a person can end
+// half-way through a byte ("ee1"), which the directory does not index, so that
+// one is looked up by scanning the relay nodes.
+func (pm *prefixMap) matchingKeys(hop string) []string {
+	if len(hop)%2 == 0 {
+		return pm.directory.Matching(hop)
+	}
+	prefix := strings.ToLower(hop)
+	var keys []string
+	for key := range pm.relays {
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// candidateKeys is matchingKeys without the nodes that cannot be a hop on
+// someone else's path: the listeners.
+func (pm *prefixMap) candidateKeys(hop string) []string {
+	if len(hop)%2 == 0 {
+		return pm.directory.Candidates(hop)
+	}
+	var keys []string
+	for _, key := range pm.matchingKeys(hop) {
+		if pm.directory.Relays(key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// matching lists, in key order, the nodes of a relay role whose key starts with
+// the hop, listeners included.
+func (pm *prefixMap) matching(hop string) []nodeInfo {
+	return pm.records(pm.matchingKeys(hop))
+}
+
+// node is the relay-role node with exactly this public key, or nil.
+func (pm *prefixMap) node(pubkey string) *nodeInfo {
+	return pm.relays[strings.ToLower(pubkey)]
+}
+
+func (pm *prefixMap) records(keys []string) []nodeInfo {
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make([]nodeInfo, len(keys))
+	for i, key := range keys {
+		out[i] = *pm.relays[key]
+	}
+	return out
 }
 
 // nodeSnapshot is an immutable node list with its prefix map. It is replaced
@@ -6140,34 +6178,20 @@ func (s *PacketStore) InvalidateNodeCache() {
 // when the only matching prefix belonged to a listener). Empty pm.nonRelay
 // preserves the pre-#1290 behavior exactly (back-compat).
 func (pm *prefixMap) relayCandidates(hop string) []nodeInfo {
-	candidates := pm.m[strings.ToLower(hop)]
-	if len(pm.nonRelay) == 0 || len(candidates) == 0 {
-		return candidates
-	}
-	filtered := candidates[:0:0]
-	for i := range candidates {
-		if _, isListener := pm.nonRelay[strings.ToLower(candidates[i].PublicKey)]; isListener {
-			continue
-		}
-		filtered = append(filtered, candidates[i])
-	}
-	return filtered
+	return pm.records(pm.candidateKeys(hop))
 }
 
+// resolve picks the node a hop names without any context: the only match, or
+// among several the first with a position, or else the first.
 func (pm *prefixMap) resolve(hop string) *nodeInfo {
-	h := strings.ToLower(hop)
-	candidates := pm.m[h]
-	if len(candidates) == 0 {
-		return nil
-	}
-	if len(candidates) == 1 {
-		return &candidates[0]
-	}
-	// Multiple candidates: prefer one with GPS
+	candidates := pm.matching(hop)
 	for i := range candidates {
 		if candidates[i].HasGPS {
 			return &candidates[i]
 		}
+	}
+	if len(candidates) == 0 {
+		return nil
 	}
 	return &candidates[0]
 }
@@ -6446,18 +6470,8 @@ func (s *PacketStore) computeAnalyticsTopology(ctx context.Context, region, area
 		}
 	}
 
-	// pmLookup resolves a hop hex string to its prefix-map candidates,
-	// applying the same truncation used during map construction.
-	pmLookup := func(hop string) []nodeInfo {
-		key := strings.ToLower(hop)
-		if len(key) > maxPrefixLen {
-			key = key[:maxPrefixLen]
-		}
-		return pm.m[key]
-	}
-
 	// --- Dedup pass: merge hop prefixes that resolve unambiguously to the same node ---
-	// Only merge when pm.m[hop] has exactly 1 candidate (unique_prefix).
+	// Only merge when the hop matches exactly 1 node (unique_prefix).
 	// Ambiguous short prefixes (efiten's concern: 1-byte collisions) stay separate.
 	{
 		type dedupInfo struct {
@@ -6467,9 +6481,9 @@ func (s *PacketStore) computeAnalyticsTopology(ctx context.Context, region, area
 		byPubkey := map[string]*dedupInfo{} // pubkey → merged info
 		ambiguous := map[string]int{}       // hop → count (kept as-is)
 		for h, c := range hopFreq {
-			candidates := pmLookup(h)
+			candidates := pm.matchingKeys(h)
 			if len(candidates) == 1 {
-				pk := strings.ToLower(candidates[0].PublicKey)
+				pk := candidates[0]
 				if info, ok := byPubkey[pk]; ok {
 					info.totalCount += c
 					if len(h) > len(info.longestHop) {
@@ -6503,11 +6517,11 @@ func (s *PacketStore) computeAnalyticsTopology(ctx context.Context, region, area
 		ambiguousPairs := map[string]int{}
 		for p, c := range pairFreq {
 			parts := strings.SplitN(p, "|", 2)
-			candA := pmLookup(parts[0])
-			candB := pmLookup(parts[1])
+			candA := pm.matchingKeys(parts[0])
+			candB := pm.matchingKeys(parts[1])
 			if len(candA) == 1 && len(candB) == 1 {
-				pkA := strings.ToLower(candA[0].PublicKey)
-				pkB := strings.ToLower(candB[0].PublicKey)
+				pkA := candA[0]
+				pkB := candB[0]
 				// Canonicalize by sorted pubkey
 				if pkA > pkB {
 					pkA, pkB = pkB, pkA
@@ -7339,7 +7353,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(ctx context.Context, region, are
 			tally := uniqueHops[hop]
 			if tally == nil {
 				tally = &hopTally{hex: hop, size: (len(hop) + 1) / 2}
-				if candidates := pm.m[strings.ToLower(hop)]; len(candidates) > 0 {
+				if candidates := pm.matching(hop); len(candidates) > 0 {
 					name := candidates[0].Name
 					pubkey := candidates[0].PublicKey
 					tally.name = &name

@@ -14,8 +14,8 @@ func TestBuildPrefixMap_ExcludesCompanions(t *testing.T) {
 		{PublicKey: "7a1234abcdef", Role: "companion", Name: "MyCompanion"},
 	}
 	pm := buildPrefixMap(nodes)
-	if len(pm.m) != 0 {
-		t.Fatalf("expected empty prefix map, got %d entries", len(pm.m))
+	if got := pm.matching("7a"); len(got) != 0 {
+		t.Fatalf("expected no match for a companion, got %+v", got)
 	}
 }
 
@@ -24,8 +24,8 @@ func TestBuildPrefixMap_ExcludesSensors(t *testing.T) {
 		{PublicKey: "7a1234abcdef", Role: "sensor", Name: "MySensor"},
 	}
 	pm := buildPrefixMap(nodes)
-	if len(pm.m) != 0 {
-		t.Fatalf("expected empty prefix map, got %d entries", len(pm.m))
+	if got := pm.matching("7a"); len(got) != 0 {
+		t.Fatalf("expected no match for a companion, got %+v", got)
 	}
 }
 

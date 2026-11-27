@@ -27,7 +27,7 @@ func (s *Server) hopIsHidden(ctx context.Context, hop string) bool {
 		return false
 	}
 	_, pm := s.store.getCachedNodesAndPM()
-	for _, n := range pm.m[strings.ToLower(strings.TrimSpace(hop))] {
+	for _, n := range pm.matching(strings.TrimSpace(hop)) {
 		if s.cfg.IsBlacklisted(n.PublicKey) || s.cfg.IsNameHidden(n.Name) {
 			return true
 		}

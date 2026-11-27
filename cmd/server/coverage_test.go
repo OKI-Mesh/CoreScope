@@ -706,38 +706,15 @@ func TestPrefixMapResolve(t *testing.T) {
 	})
 }
 
-func TestPrefixMapCap(t *testing.T) {
-	// 16-char pubkey — longer than maxPrefixLen
+func TestPrefixMapMatchesWholeByteHopsAndFullKeys(t *testing.T) {
 	nodes := []nodeInfo{
 		{Role: "repeater", PublicKey: "aabbccdd11223344", Name: "LongKey"},
-		{Role: "repeater", PublicKey: "eeff0011", Name: "ShortKey"}, // exactly 8 chars
+		{Role: "repeater", PublicKey: "eeff0011", Name: "ShortKey"},
 	}
 	pm := buildPrefixMap(nodes)
 
-	t.Run("short prefixes still work", func(t *testing.T) {
-		n := pm.resolve("aabb")
-		if n == nil || n.Name != "LongKey" {
-			t.Errorf("expected LongKey for short prefix, got %v", n)
-		}
-	})
-
-	t.Run("full pubkey exact match works", func(t *testing.T) {
-		n := pm.resolve("aabbccdd11223344")
-		if n == nil || n.Name != "LongKey" {
-			t.Errorf("expected LongKey for full key, got %v", n)
-		}
-	})
-
-	t.Run("intermediate prefix beyond cap returns nil", func(t *testing.T) {
-		// 10-char prefix — beyond maxPrefixLen but not full key
-		n := pm.resolve("aabbccdd11")
-		if n != nil {
-			t.Errorf("expected nil for intermediate prefix beyond cap, got %v", n.Name)
-		}
-	})
-
-	t.Run("short key within cap has all prefixes", func(t *testing.T) {
-		for l := 2; l <= 8; l++ {
+	t.Run("every whole-byte prefix of a short key matches", func(t *testing.T) {
+		for l := 2; l <= 8; l += 2 {
 			pfx := "eeff0011"[:l]
 			n := pm.resolve(pfx)
 			if n == nil || n.Name != "ShortKey" {
@@ -746,12 +723,56 @@ func TestPrefixMapCap(t *testing.T) {
 		}
 	})
 
-	t.Run("map size is capped", func(t *testing.T) {
-		// LongKey: 7 prefix entries (2..8) + 1 full key = 8
-		// ShortKey: 7 prefix entries (2..8), no full key entry (len == maxPrefixLen) = 7
-		// No overlapping prefixes between the two nodes → 8 + 7 = 15 unique map keys
-		if len(pm.m) != 15 {
-			t.Errorf("expected 15 map entries (8 for LongKey + 7 for ShortKey), got %d", len(pm.m))
+	t.Run("a prefix longer than eight characters matches", func(t *testing.T) {
+		n := pm.resolve("aabbccdd11")
+		if n == nil || n.Name != "LongKey" {
+			t.Errorf("expected LongKey for a 10-character prefix, got %v", n)
+		}
+	})
+
+	t.Run("a prefix that ends half-way through a byte matches", func(t *testing.T) {
+		for _, pfx := range []string{"eef", "eeff0", "eeff001", "AABBCCDD1"} {
+			n := pm.resolve(pfx)
+			if n == nil {
+				t.Errorf("prefix %q: expected a node, got none", pfx)
+			}
+		}
+		if n := pm.resolve("eeff2"); n != nil {
+			t.Errorf("prefix eeff2 names %s, want no node", n.Name)
+		}
+	})
+
+	t.Run("a half-byte prefix lists every node it fits, in key order", func(t *testing.T) {
+		two := buildPrefixMap([]nodeInfo{
+			{Role: "repeater", PublicKey: "ee1bbbbb", Name: "B"},
+			{Role: "repeater", PublicKey: "ee1aaaaa", Name: "A"},
+			{Role: "repeater", PublicKey: "ee2ccccc", Name: "C"},
+			{Role: "companion", PublicKey: "ee1ddddd", Name: "D"},
+		})
+		got := two.matching("ee1")
+		if len(got) != 2 || got[0].Name != "A" || got[1].Name != "B" {
+			t.Errorf("matching(ee1) = %+v, want A then B", got)
+		}
+	})
+
+	t.Run("a half-byte prefix leaves a listener out of the candidates but not out of the matches", func(t *testing.T) {
+		listener := buildPrefixMap([]nodeInfo{
+			{Role: "repeater", PublicKey: "ee1aaaaa", Name: "A"},
+			{Role: "repeater", PublicKey: "ee1bbbbb", Name: "B"},
+		})
+		listener.markNonRelay([]string{"ee1bbbbb"})
+		if got := listener.matching("ee1"); len(got) != 2 {
+			t.Errorf("matching(ee1) = %+v, want both nodes", got)
+		}
+		if got := listener.relayCandidates("ee1"); len(got) != 1 || got[0].Name != "A" {
+			t.Errorf("relayCandidates(ee1) = %+v, want only A", got)
+		}
+	})
+
+	t.Run("the hop is matched whatever its case", func(t *testing.T) {
+		n := pm.resolve("AABBCCDD")
+		if n == nil || n.Name != "LongKey" {
+			t.Errorf("expected LongKey for an upper-case hop, got %v", n)
 		}
 	})
 }

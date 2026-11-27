@@ -29,7 +29,7 @@ func directoryOf(list []nodeInfo, nonRelay map[string]struct{}) *neighbors.Direc
 // It returns the node, how it was chosen and the score of that choice. graph may
 // be nil, which leaves the affinity tier out.
 func (pm *prefixMap) resolveWithContext(hop string, contextPubkeys []string, graph *neighbors.Graph) (*nodeInfo, string, float64) {
-	choice := neighbors.NewResolver(pm.directory, graph).Resolve(hop, contextPubkeys, neighbors.AllTiers, time.Now())
+	choice := neighbors.NewResolver(pm.directory, graph).Among(pm.candidateKeys(hop), contextPubkeys, neighbors.AllTiers, time.Now())
 	if !choice.Found() {
 		return nil, string(choice.Method), 0
 	}
