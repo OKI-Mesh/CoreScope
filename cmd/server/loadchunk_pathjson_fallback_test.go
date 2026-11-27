@@ -12,7 +12,7 @@ import (
 // createTestDBPathJSONNoResolvedPath builds a fixture that mirrors the LIVE
 // deployment state after #1287: observations carry a path_json hop list but
 // observations.resolved_path is NULL (the ingestor no longer writes it; relay
-// data is persisted as aggregate neighbor_edges instead). A single repeater
+// data is stored as neighbor links instead). A single repeater
 // node whose public_key starts with hopPrefix lets the in-memory prefix map
 // resolve that hop unambiguously to relayPubkey.
 //
@@ -42,7 +42,7 @@ func seedPathJSONNoResolvedPath(t *testing.T, db *database.DB, relayPubkey, hopP
 // fix for the "relay-node analytics empty after every restart" bug.
 //
 // On live, observations.resolved_path is 100% NULL (since #1287 the ingestor
-// persists relay data as neighbor_edges, not per-observation resolved_path).
+// stores relay data as neighbor links, not per-observation resolved_path).
 // The cold-load paths (Load / scanAndMergeChunk) indexed relay hops ONLY from
 // resolved_path, so a relay node's path-hop attribution was never rebuilt on
 // startup — it only re-accumulated from live traffic, collapsing the activity

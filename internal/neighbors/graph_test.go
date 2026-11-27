@@ -458,3 +458,32 @@ func TestGraphDecisionsRankTheCandidatesOfSettledAndOpenEdges(t *testing.T) {
 		t.Errorf("a graph with nothing ambiguous has decisions: %+v", got)
 	}
 }
+
+func TestGraphGivesAnEdgeTheSortedObserversOfEveryLinkThatMadeIt(t *testing.T) {
+	observerA, observerB, observerC := key("e1"), key("e2"), key("e3")
+	monday := resolvedLink(neighbors.FirstHop, "aa", "bb", 2)
+	monday.ReceiverPrefix = "bb"
+	monday.Observers = []string{observerB, observerC}
+	tuesday := resolvedLink(neighbors.FirstHop, "aa", "bb", 1)
+	tuesday.Day = tuesday.Day.AddDate(0, 0, 1)
+	tuesday.ReceiverPrefix = "bb"
+	tuesday.Observers = []string{observerA, observerB}
+	back := resolvedLink(neighbors.MidHop, "bb", "aa", 1)
+	back.SenderPrefix, back.ReceiverPrefix = "bb", "aa"
+	silent := resolvedLink(neighbors.TraceHop, "aa", "cc", 1)
+	silent.SenderPrefix, silent.ReceiverPrefix = "aa", "cc"
+
+	g := neighbors.NewGraph([]neighbors.Link{monday, tuesday, back, silent},
+		directory(relay("aa", 1, nil, nil), relay("bb", 1, nil, nil), relay("cc", 1, nil, nil)), now, neighbors.Options{})
+
+	byPair := map[string][]string{}
+	for _, e := range g.Edges() {
+		byPair[e.A[:2]+e.B[:2]] = e.Observers
+	}
+	if want := []string{observerA, observerB, observerC}; !slices.Equal(byPair["aabb"], want) {
+		t.Errorf("observers of aa-bb = %v, want %v", byPair["aabb"], want)
+	}
+	if len(byPair["aacc"]) != 0 {
+		t.Errorf("observers of aa-cc = %v, want none: a trace has no observer", byPair["aacc"])
+	}
+}

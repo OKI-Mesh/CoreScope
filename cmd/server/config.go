@@ -180,8 +180,8 @@ type Config struct {
 	// ⇒ off; see ClientRxCoverageEnabled.
 	ClientRxCoverage *ClientRxCoverageConfig `json:"clientRxCoverage,omitempty"`
 
-	ResolvedPath  *ResolvedPathConfig  `json:"resolvedPath,omitempty"`
-	NeighborGraph *NeighborGraphConfig `json:"neighborGraph,omitempty"`
+	ResolvedPath  *ResolvedPathConfig `json:"resolvedPath,omitempty"`
+	NeighborGraph *neighbors.Settings `json:"neighborGraph,omitempty"`
 
 	// Handler response caches (#1481 / #1483).
 	ObserversCache *HandlerCacheConfig `json:"observersCache,omitempty"`
@@ -291,18 +291,6 @@ type ResolvedPathConfig struct {
 	BackfillHours int `json:"backfillHours"` // how far back (hours) to scan for NULL resolved_path (default 24)
 }
 
-// NeighborGraphConfig controls the in-memory neighbor graph.
-type NeighborGraphConfig struct {
-	MaxAgeDays int     `json:"maxAgeDays"` // days of stored links the graph covers, today included (default 7)
-	MaxEdgeKm  float64 `json:"maxEdgeKm"`  // geo-implausibility threshold (km); 0 = default 500; negative disables (#1228)
-
-	// CacheRecomputeIntervalSeconds: cadence for the background
-	// recomputer that rebuilds the default-shape neighbor-graph
-	// response (#1481 P0-1). 0/missing = default 300 (5 min).
-	// Lower = fresher data, more CPU per minute. #1483.
-	CacheRecomputeIntervalSeconds int `json:"cacheRecomputeIntervalSeconds,omitempty"`
-}
-
 // HandlerCacheConfig is the TTL knob for handler-level response caches
 // (observers default shape, channels list, etc.). 0/missing = endpoint default.
 type HandlerCacheConfig struct {
@@ -366,28 +354,6 @@ func (c *Config) BackfillHours() int {
 		return c.ResolvedPath.BackfillHours
 	}
 	return 24
-}
-
-// NeighborMaxAgeDays returns the number of days of stored links the neighbor
-// graph covers, 7 unless configured.
-func (c *Config) NeighborMaxAgeDays() int {
-	if c.NeighborGraph != nil && c.NeighborGraph.MaxAgeDays > 0 {
-		return c.NeighborGraph.MaxAgeDays
-	}
-	return 7
-}
-
-// NeighborMaxEdgeKm returns the geo-implausibility threshold in km.
-// 0 (unset) → DefaultMaxEdgeKm (500). Negative → 0 (filter disabled).
-// See issue #1228.
-func (c *Config) NeighborMaxEdgeKm() float64 {
-	if c == nil || c.NeighborGraph == nil || c.NeighborGraph.MaxEdgeKm == 0 {
-		return neighbors.DefaultMaxEdgeKm
-	}
-	if c.NeighborGraph.MaxEdgeKm < 0 {
-		return 0
-	}
-	return c.NeighborGraph.MaxEdgeKm
 }
 
 type TimestampConfig struct {

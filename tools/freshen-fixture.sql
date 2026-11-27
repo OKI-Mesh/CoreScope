@@ -37,9 +37,6 @@ UPDATE observers
        inactive       = false
   FROM (SELECT now() - max(last_seen) AS delta FROM observers) AS shift;
 
-UPDATE neighbor_edges
-   SET last_seen = last_seen + (SELECT now() - max(last_seen) FROM neighbor_edges);
-
 COMMIT;
 
 SELECT 'nodes: max last_seen ' || max(last_seen) FROM nodes;

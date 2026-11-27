@@ -15,6 +15,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/dbconfig"
 	"github.com/OKI-Mesh/CoreScope/internal/geofilter"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 )
 
@@ -23,6 +24,7 @@ type Config struct {
 	DB                *dbconfig.DBConfig      `json:"db,omitempty"`
 	GeoFilter         *geofilter.Config       `json:"geo_filter,omitempty"`
 	PathTrust         *packetpath.TrustConfig `json:"pathTrust,omitempty"`
+	NeighborGraph     *neighbors.Settings     `json:"neighborGraph,omitempty"`
 	Retention         *Retention              `json:"retention,omitempty"`
 	Nodes             *Nodes                  `json:"nodes,omitempty"`
 	Runtime           *Runtime                `json:"runtime,omitempty"`
@@ -47,8 +49,8 @@ var OtherTopLevelKeys = []string{
 	"compression", "corsAllowedOrigins", "customizer", "debugAffinity", "defaultRegion", "distThresholds", "externalUrls", "foreignAdverts",
 	"hashChannels", "hashRegions", "healthThresholds", "hiddenNamePrefixes", "home", "https", "iataWarnIntervalSec", "ingestBufferSize",
 	"knownChannelsRefreshMs", "knownChannelsUrl", "limits", "listLimits", "liveMap", "logLevel", "map", "mapDarkTileProvider",
-	"mapDefaults", "markerStroke", "maxHopDist", "maxNodes", "metrics", "mqtt", "mqttSources", "neighborEdgesMaxAgeDays",
-	"neighborGraph", "nodeBlacklist", "nodeColors", "observerIATAWhitelist", "observersCache", "packetStore", "perfSlowMs",
+	"mapDefaults", "markerStroke", "maxHopDist", "maxNodes", "metrics", "mqtt", "mqttSources",
+	"nodeBlacklist", "nodeColors", "observerIATAWhitelist", "observersCache", "packetStore", "perfSlowMs",
 	"port", "propagationBufferMs", "regions", "resolvedPath", "roles", "snapshotDir", "snrThresholds", "theme", "themeDark",
 	"tiles", "timestamps", "typeColors", "validateSignatures", "webSocket", "wsReconnectMs", "zoom",
 }

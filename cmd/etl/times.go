@@ -6,6 +6,11 @@ import (
 	"time"
 )
 
+// epoch stands in for a timestamp the source never recorded where the target
+// requires one. A row dated 1970 is plainly "unknown" and ages out of every
+// retention window.
+var epoch = time.Unix(0, 0).UTC()
+
 var textTimeLayouts = []string{
 	time.RFC3339Nano,
 	"2006-01-02T15:04:05",

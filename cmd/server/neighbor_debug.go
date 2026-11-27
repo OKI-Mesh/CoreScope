@@ -66,7 +66,7 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 			LastSeen:         types.WireTimeSeconds{Time: e.LastSeen},
 			FirstSeen:        types.WireTimeSeconds{Time: e.FirstSeen},
 			Score:            math.Round(score*1000) / 1000,
-			Observers:        []string{},
+			Observers:        observerKeys(e.Observers),
 			Ambiguous:        e.Ambiguous,
 			Resolved:         e.Resolved,
 		}

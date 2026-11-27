@@ -117,7 +117,7 @@ relayers:
 
 - **FLOOD** packet **with a path** (≥1 hop) → record `path[len-1]` (the last forwarder = the
   immediate RF transmitter). Confirmed against firmware `Mesh.cpp` (`routeRecvPacket` appends the
-  forwarder's hash to the END of the path) and CoreScope's `neighbor_builder.go:226-228`.
+  forwarder's hash to the END of the path) and CoreScope's neighbor rollup (`RecomputeNeighborLinksDays`).
 - **DIRECT** packet **with a path** → **NOT attributable, discarded.** Direct forwarders consume the
   next hop from the FRONT (`Mesh.cpp removeSelfFromPath`), so `path[len-1]` is the route's
   destination-side end, NOT the node we heard. Attributing it credits the SNR to the wrong (often

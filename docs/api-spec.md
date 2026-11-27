@@ -713,7 +713,7 @@ the observer.
   across its observations, and either no other relay-capable node shares that
   prefix, or the hop resolves to the node under the ingestor's strict rule
   (every earlier hop identified without a tiebreak, and exactly one candidate
-  is a `neighbor_edges` neighbor of the previous hop, or of the originator for
+  is a stored-link neighbor of the previous hop, or of the originator for
   an advert) in at least one observation and to another node in none. The
   server's resolved-path pick (affinity, GPS distance, advert count) is not
   used, so the result is the same before and after a restart. Everything else
@@ -783,7 +783,7 @@ to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
   "window": { "days": number, "since": string (ISO) },
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
-    "neighbor_degree":    number,        // all-time, from neighbor_edges
+    "neighbor_degree":    number,        // distinct linked nodes over every stored day, from neighbor_links_daily
     "degree_rank":        number,        // 1-based rank among nodes with edges
     "nodes_with_edges":   number,
     "relay_observations": number,        // windowed obs with this node anywhere in path

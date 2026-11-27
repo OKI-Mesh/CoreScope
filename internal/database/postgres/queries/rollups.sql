@@ -310,6 +310,82 @@ FROM node_regions nr
 JOIN nodes n ON n.public_key = nr.node_pubkey
 GROUP BY 2, 3;
 
+-- name: FirstRealNetworkSnapshotDay :one
+-- The first day the job took a snapshot itself. No row when there is none.
+SELECT day FROM network_nodes_daily WHERE NOT estimated ORDER BY day LIMIT 1;
+
+-- name: BackfillNetworkNodesDays :exec
+-- Estimates the network size for the days before to_day on which an ADVERT was
+-- heard and that have no network_nodes_daily row. A node is in the network on a day when it was first
+-- seen on or before it and not removed on or before it; it is active when an
+-- ADVERT of it was heard on a day inside the window ending that day.
+WITH missing AS (
+    SELECT node_stats_daily.day, node_stats_daily.day::timestamp - (@active_window_secs::int || ' seconds')::interval AS window_start
+    FROM node_stats_daily
+    WHERE node_stats_daily.payload_type = 4 AND node_stats_daily.day < @to_day::date
+      AND NOT EXISTS (SELECT 1 FROM network_nodes_daily n WHERE n.day = node_stats_daily.day)
+    GROUP BY node_stats_daily.day
+), members AS (
+    SELECT public_key, COALESCE(NULLIF(role, ''), 'unknown') AS role, first_seen, NULL::timestamptz AS removed_at FROM nodes
+    UNION ALL
+    SELECT public_key, COALESCE(NULLIF(role, ''), 'unknown'), first_seen, removed_at FROM removed_nodes
+), present AS (
+    SELECT DISTINCT ON (m_day.day, m.public_key) m_day.day, m_day.window_start, m.public_key, m.role
+    FROM missing m_day
+    JOIN members m
+      ON (m.first_seen AT TIME ZONE 'UTC')::date <= m_day.day
+     AND (m.removed_at IS NULL OR (m.removed_at AT TIME ZONE 'UTC')::date > m_day.day)
+    ORDER BY m_day.day, m.public_key, m.first_seen DESC
+), heard AS (
+    SELECT DISTINCT day, node_pubkey FROM node_stats_daily WHERE payload_type = 4
+), active AS (
+    SELECT DISTINCT p.day, p.public_key
+    FROM present p
+    JOIN heard h
+      ON h.node_pubkey = p.public_key AND h.day <= p.day
+     AND h.day::timestamp > p.window_start
+)
+INSERT INTO network_nodes_daily (day, role, active_nodes, all_nodes, active_window_secs, estimated)
+SELECT p.day, p.role, count(a.public_key), count(*), @active_window_secs::int, true
+FROM present p
+LEFT JOIN active a ON a.day = p.day AND a.public_key = p.public_key
+GROUP BY p.day, p.role;
+
+-- name: BackfillNetworkRegionNodesDays :exec
+-- The same estimate per region, for the days with no network_region_nodes_daily row: a node is active in a region when an observer
+-- with that IATA heard an ADVERT of it on a day inside the window. Only
+-- combinations with at least one active node get a row.
+WITH missing AS (
+    SELECT node_stats_daily.day, node_stats_daily.day::timestamp - (@active_window_secs::int || ' seconds')::interval AS window_start
+    FROM node_stats_daily
+    WHERE node_stats_daily.payload_type = 4 AND node_stats_daily.day < @to_day::date
+      AND NOT EXISTS (SELECT 1 FROM network_region_nodes_daily n WHERE n.day = node_stats_daily.day)
+    GROUP BY node_stats_daily.day
+), members AS (
+    SELECT public_key, COALESCE(NULLIF(role, ''), 'unknown') AS role, first_seen, NULL::timestamptz AS removed_at FROM nodes
+    UNION ALL
+    SELECT public_key, COALESCE(NULLIF(role, ''), 'unknown'), first_seen, removed_at FROM removed_nodes
+), present AS (
+    SELECT DISTINCT ON (m_day.day, m.public_key) m_day.day, m_day.window_start, m.public_key, m.role
+    FROM missing m_day
+    JOIN members m
+      ON (m.first_seen AT TIME ZONE 'UTC')::date <= m_day.day
+     AND (m.removed_at IS NULL OR (m.removed_at AT TIME ZONE 'UTC')::date > m_day.day)
+    ORDER BY m_day.day, m.public_key, m.first_seen DESC
+), heard AS (
+    SELECT DISTINCT h.day, h.node_pubkey, o.iata
+    FROM observer_heard_daily h
+    JOIN observers o ON o.id = h.observer_idx
+    WHERE o.iata IS NOT NULL
+)
+INSERT INTO network_region_nodes_daily (day, iata, role, active_nodes, active_window_secs, estimated)
+SELECT p.day, h.iata, p.role, count(DISTINCT p.public_key), @active_window_secs::int, true
+FROM present p
+JOIN heard h
+  ON h.node_pubkey = p.public_key AND h.day <= p.day
+ AND h.day::timestamp > p.window_start
+GROUP BY p.day, h.iata, p.role;
+
 -- name: DeleteScopeMatchDays :exec
 DELETE FROM scope_match_daily
 WHERE day >= @from_day::date AND day < @to_day::date;
@@ -697,28 +773,28 @@ WITH src AS (
     ORDER BY day, tag, path, jsonb_array_length(snrs) DESC, id
 ), ends AS (
     SELECT day, 'zero_hop'::text AS kind, transmission_id, originator AS sender, observer AS receiver,
-           NULL::text AS sender_prefix, NULL::text AS receiver_prefix, snr, rssi, timestamp
+           NULL::text AS sender_prefix, NULL::text AS receiver_prefix, snr, rssi, timestamp, observer
     FROM src
     WHERE cardinality(hop_prefixes) = 0
       AND ((payload_type = 4 AND route_type IN (0, 1, 2, 3)) OR (payload_type = 7 AND route_type IN (0, 1)))
       AND originator ~ '^[0-9a-f]{64}$' AND observer ~ '^[0-9a-f]{64}$' AND originator <> observer
     UNION ALL
     SELECT day, 'first_hop', transmission_id, originator, NULL, NULL, hop_prefixes[1],
-           NULL::float8, NULL::float8, timestamp
+           NULL::float8, NULL::float8, timestamp, observer
     FROM src
     WHERE cardinality(hop_prefixes) > 0 AND route_type IN (0, 1) AND payload_type IN (4, 7)
       AND originator ~ '^[0-9a-f]{64}$'
       AND hop_prefixes[1] ~ '^([0-9a-f]{2}){1,32}$'
     UNION ALL
     SELECT s.day, 'mid_hop', s.transmission_id, NULL, NULL, s.hop_prefixes[h.i], s.hop_prefixes[h.i + 1],
-           NULL::float8, NULL::float8, s.timestamp
+           NULL::float8, NULL::float8, s.timestamp, s.observer
     FROM src s
     CROSS JOIN LATERAL generate_series(1, cardinality(s.hop_prefixes) - 1) AS h(i)
     WHERE s.route_type IN (0, 1)
       AND s.hop_prefixes[h.i] ~ '^([0-9a-f]{2}){1,32}$' AND s.hop_prefixes[h.i + 1] ~ '^([0-9a-f]{2}){1,32}$'
     UNION ALL
     SELECT day, 'last_hop', transmission_id, NULL, observer, hop_prefixes[cardinality(hop_prefixes)], NULL,
-           snr, rssi, timestamp
+           snr, rssi, timestamp, observer
     FROM src
     WHERE cardinality(hop_prefixes) > 0 AND route_type IN (0, 1)
       AND observer ~ '^[0-9a-f]{64}$'
@@ -727,7 +803,7 @@ WITH src AS (
     SELECT b.day, 'trace_hop', b.id, NULL, NULL,
            substr(b.path, ((s.ord - 2) * 2 * b.hash_bytes + 1)::int, 2 * b.hash_bytes),
            substr(b.path, ((s.ord - 1) * 2 * b.hash_bytes + 1)::int, 2 * b.hash_bytes),
-           s.snr, NULL::float8, b.first_seen
+           s.snr, NULL::float8, b.first_seen, NULL::text
     FROM best b
     CROSS JOIN LATERAL (
         SELECT e.ord, CASE WHEN jsonb_typeof(e.v) = 'number' THEN (e.v #>> '{}')::float8 END AS snr
@@ -739,7 +815,8 @@ WITH src AS (
            count(DISTINCT transmission_id) AS transmissions, count(*) AS observations,
            count(snr) AS snr_count, sum(snr) AS snr_sum, min(snr) AS snr_min, max(snr) AS snr_max,
            count(rssi) AS rssi_count, sum(rssi) AS rssi_sum, min(rssi) AS rssi_min, max(rssi) AS rssi_max,
-           min(timestamp) AS first_seen, max(timestamp) AS last_seen
+           min(timestamp) AS first_seen, max(timestamp) AS last_seen,
+           COALESCE(array_agg(DISTINCT observer ORDER BY observer) FILTER (WHERE observer ~ '^[0-9a-f]{64}$'), '{}'::text[]) AS observers
     FROM ends
     GROUP BY 1, 2, 3, 4, 5, 6
 ), named AS (
@@ -775,13 +852,13 @@ WITH src AS (
 INSERT INTO neighbor_links_daily (day, kind, sender, receiver, sender_prefix, receiver_prefix, sender_candidates, receiver_candidates,
                                   transmissions, observations,
                                   snr_count, snr_sum, snr_min, snr_max, rssi_count, rssi_sum, rssi_min, rssi_max,
-                                  first_seen, last_seen)
+                                  first_seen, last_seen, observers)
 SELECT r.day, r.kind, r.sender_key, r.receiver_key, r.sender_prefix, r.receiver_prefix,
        CASE WHEN r.sender_key IS NULL AND cardinality(r.sender_left) > 1 THEN r.sender_left ELSE '{}'::text[] END,
        CASE WHEN r.receiver_key IS NULL AND cardinality(r.receiver_left) > 1 THEN r.receiver_left ELSE '{}'::text[] END,
        r.transmissions, r.observations,
        r.snr_count, r.snr_sum, r.snr_min, r.snr_max, r.rssi_count, r.rssi_sum, r.rssi_min, r.rssi_max,
-       r.first_seen, r.last_seen
+       r.first_seen, r.last_seen, r.observers
 FROM resolved r
 WHERE (r.sender_key IS NOT NULL OR r.receiver_key IS NOT NULL
        OR cardinality(r.sender_left) > 1 OR cardinality(r.receiver_left) > 1)

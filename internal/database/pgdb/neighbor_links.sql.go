@@ -16,7 +16,7 @@ SELECT day, kind, COALESCE(sender, '')::text AS sender, COALESCE(receiver, '')::
        sender_candidates::text[] AS sender_candidates, receiver_candidates::text[] AS receiver_candidates, transmissions, observations,
        snr_count, COALESCE(snr_sum, 0)::float8 AS snr_sum, COALESCE(snr_min, 0)::float8 AS snr_min, COALESCE(snr_max, 0)::float8 AS snr_max,
        rssi_count, COALESCE(rssi_sum, 0)::float8 AS rssi_sum, COALESCE(rssi_min, 0)::float8 AS rssi_min, COALESCE(rssi_max, 0)::float8 AS rssi_max,
-       first_seen, last_seen
+       first_seen, last_seen, observers::text[] AS observers
 FROM neighbor_links_daily
 WHERE day >= $1::date AND day < $2::date
 ORDER BY day, kind, sender NULLS FIRST, receiver NULLS FIRST, sender_prefix NULLS FIRST, receiver_prefix NULLS FIRST
@@ -48,6 +48,7 @@ type ListNeighborLinksRow struct {
 	RssiMax            float64
 	FirstSeen          time.Time
 	LastSeen           time.Time
+	Observers          []string
 }
 
 func (q *Queries) ListNeighborLinks(ctx context.Context, arg ListNeighborLinksParams) ([]ListNeighborLinksRow, error) {
@@ -80,7 +81,49 @@ func (q *Queries) ListNeighborLinks(ctx context.Context, arg ListNeighborLinksPa
 			&i.RssiMax,
 			&i.FirstSeen,
 			&i.LastSeen,
+			&i.Observers,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNodeDegrees = `-- name: ListNodeDegrees :many
+SELECT pk::text AS pubkey, count(DISTINCT other)::int AS degree
+FROM (
+    SELECT sender AS pk, receiver AS other
+    FROM neighbor_links_daily
+    WHERE sender IS NOT NULL AND receiver IS NOT NULL
+    UNION ALL
+    SELECT receiver, sender
+    FROM neighbor_links_daily
+    WHERE sender IS NOT NULL AND receiver IS NOT NULL
+) AS link_ends
+GROUP BY pk
+`
+
+type ListNodeDegreesRow struct {
+	Pubkey string
+	Degree int32
+}
+
+// How many distinct nodes each node has been linked to, over every stored day.
+// A link counts for both its ends, and only when both are known.
+func (q *Queries) ListNodeDegrees(ctx context.Context) ([]ListNodeDegreesRow, error) {
+	rows, err := q.db.Query(ctx, listNodeDegrees)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNodeDegreesRow{}
+	for rows.Next() {
+		var i ListNodeDegreesRow
+		if err := rows.Scan(&i.Pubkey, &i.Degree); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

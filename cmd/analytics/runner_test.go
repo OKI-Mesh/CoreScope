@@ -230,3 +230,76 @@ func TestRunScopeAuditReportsAnUnknownWindowAndStillRunsTheRest(t *testing.T) {
 		t.Errorf("24h found=%v err=%v, want it stored despite the other window failing", found, ferr)
 	}
 }
+
+func TestRunOnceStoresTheNeighborLinksOfWhatWasHeard(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := dbtest.TestCtx(t)
+	r := newTestRunner(t, db, config.Schedule{})
+	str := func(v string) *string { return &v }
+	at := time.Now().UTC().Add(-10 * time.Minute)
+
+	origin := "0f" + strings.Repeat("0", 62)
+	relay := "aa11" + strings.Repeat("0", 60)
+	observerKey := "e100" + strings.Repeat("0", 60)
+	observer, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{ID: observerKey, Name: str("ob"), IATA: "BRU", LastSeen: at, IngestNow: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: relay, Name: "relay", Role: types.RoleRepeater, RxTime: at, IngestNow: at}); err != nil {
+		t.Fatal(err)
+	}
+	id, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		Hash: "ee001", RawHex: "110001", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: `{"name":"adv"}`,
+		Advert: &database.NodeInput{PublicKey: origin, Name: "o", Role: types.RoleCompanion, RxTime: at, IngestNow: at},
+	}, at)
+	if err != nil || !isNew {
+		t.Fatalf("packet: isNew=%v err=%v", isNew, err)
+	}
+	if _, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		TransmissionID: id, ObserverIdx: &observer, Timestamp: at.Add(30 * time.Second)},
+		[]string{"aa"}, []*string{nil}); err != nil || !inserted {
+		t.Fatalf("observation: inserted=%v err=%v", inserted, err)
+	}
+
+	now := time.Now().UTC()
+	if err := r.RunOnce(ctx, now); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	day := now.Truncate(24 * time.Hour)
+	links, err := db.ListNeighborLinks(ctx, day.AddDate(0, 0, -1), day.AddDate(0, 0, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 2 {
+		t.Fatalf("links = %+v, want the first-hop link origin to relay and the last-hop link relay to observer", links)
+	}
+	if _, found, err := db.RollupWatermark(ctx); err != nil || !found {
+		t.Errorf("the hourly rollup did not run: found=%v err=%v", found, err)
+	}
+}
+
+func TestRunOnceEstimatesTheNetworkHistoryOfTheDaysBeforeTheFirstSnapshot(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := dbtest.TestCtx(t)
+	r := newTestRunner(t, db, config.Schedule{})
+	now := time.Now().UTC()
+	heardAt := now.AddDate(0, 0, -3).Truncate(24 * time.Hour).Add(9 * time.Hour)
+	node := "0f" + strings.Repeat("0", 62)
+	if _, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		Hash: "ee002", RawHex: "110002", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: `{"name":"adv"}`,
+		Advert: &database.NodeInput{PublicKey: node, Name: "o", Role: types.RoleCompanion, RxTime: heardAt, IngestNow: heardAt},
+	}, heardAt); err != nil || !isNew {
+		t.Fatalf("packet: isNew=%v err=%v", isNew, err)
+	}
+
+	if err := r.RunOnce(ctx, now); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	var days int
+	if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM network_nodes_daily WHERE estimated AND day = $1::date`, heardAt).Scan(&days); err != nil || days != 1 {
+		t.Errorf("estimated rows for the day of the advert = %d (%v), want 1", days, err)
+	}
+	if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM network_nodes_daily WHERE NOT estimated AND day = $1::date`, now).Scan(&days); err != nil || days != 1 {
+		t.Errorf("real rows for today = %d (%v), want 1", days, err)
+	}
+}

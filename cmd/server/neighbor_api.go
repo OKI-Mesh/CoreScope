@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,7 +110,7 @@ func (s *Server) handleNodeNeighbors(w http.ResponseWriter, r *http.Request) {
 			FirstSeen:    types.WireTimeSeconds{Time: e.FirstSeen},
 			LastSeen:     types.WireTimeSeconds{Time: e.LastSeen},
 			Ambiguous:    e.Ambiguous,
-			Observers:    []string{},
+			Observers:    observerKeys(e.Observers),
 		}
 
 		if e.SNR.Count > 0 {
@@ -380,6 +381,14 @@ func copyCountsByMode(m map[int]int64) map[string]int {
 		out[strconv.Itoa(mode)] = int(count)
 	}
 	return out
+}
+
+// observerKeys is the observers of an edge for the wire: a list, never null.
+func observerKeys(keys []string) []string {
+	if len(keys) == 0 {
+		return []string{}
+	}
+	return slices.Clone(keys)
 }
 
 func observerList(m map[string]bool) []string {

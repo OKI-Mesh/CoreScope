@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -157,14 +158,14 @@ func BenchmarkNodeReachAttribute(b *testing.B) {
 	b.ReportAllocs()
 
 	for b.Loop() {
-		d := attributeDirections(rows, tokens, "01fa326b", resolve)
-		if d.relay == 0 {
+		d := transmissions.AttributeDirections(rows, tokens, "01fa326b", resolve)
+		if d.Relay == 0 {
 			b.Fatal("expected relay hits")
 		}
 	}
 }
 
-// TestScanReachRows_ErrorReturn anchors the ([]pathRow, bool, error) signature
+// TestScanReachRows_ErrorReturn anchors the ([]transmissions.PathRow, bool, error) signature
 // at the unit level (issue #1631). Passing a Server whose db.conn is closed
 // must surface an error, not a swallowed nil.
 func TestScanReachRows_ErrorReturn(t *testing.T) {

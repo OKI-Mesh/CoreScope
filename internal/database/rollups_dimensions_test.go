@@ -587,3 +587,107 @@ func TestTraceSNRsBecomeLinksFromTheMostCompleteCopy(t *testing.T) {
 		})
 	}
 }
+
+func networkHistory(t *testing.T, db *database.DB) (nodes, regions []string) {
+	t.Helper()
+	nodes = rollupQueryStrings(t, db, `SELECT format('%s|%s|%s|%s|%s|%s', day, role, active_nodes, all_nodes, active_window_secs, estimated)
+		FROM network_nodes_daily ORDER BY day, role`)
+	regions = rollupQueryStrings(t, db, `SELECT format('%s|%s|%s|%s|%s|%s', day, iata, role, active_nodes, active_window_secs, estimated)
+		FROM network_region_nodes_daily ORDER BY day, iata, role`)
+	return nodes, regions
+}
+
+func TestBackfillNetworkHistoryEstimatesTheDaysBeforeTheFirstSnapshot(t *testing.T) {
+	db := dbtest.New(t)
+	seedDimensions(t, db)
+	ctx := t.Context()
+	if _, err := db.RunHourlyRollup(ctx, rollupNow, rollupOptions); err != nil {
+		t.Fatal(err)
+	}
+	gotNodes, gotRegions := networkHistory(t, db)
+	if len(gotNodes) != 2 || len(gotRegions) != 2 {
+		t.Fatalf("before the backfill: nodes %q regions %q", gotNodes, gotRegions)
+	}
+	realNodes, realRegions := gotNodes, gotRegions
+
+	run, err := db.BackfillNetworkHistory(ctx, rollupNow, rollupOptions)
+	if err != nil || run.Skipped {
+		t.Fatalf("BackfillNetworkHistory: %+v, %v", run, err)
+	}
+	if want := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC); !run.Before.Equal(want) {
+		t.Errorf("Before = %s, want %s: the estimates stop at the first real snapshot", run.Before, want)
+	}
+
+	// Adverts were heard only on 2 March before the first snapshot: companions H and
+	// F, and the relay R, which never advertises, is in the network but not active.
+	wantNodes := append([]string{
+		"2026-03-02|companion|2|2|604800|t",
+		"2026-03-02|repeater|0|1|604800|t",
+	}, realNodes...)
+	wantRegions := append([]string{
+		"2026-03-02|BRU|companion|2|604800|t",
+		"2026-03-02|CMH|companion|2|604800|t",
+	}, realRegions...)
+	nodes, regions := networkHistory(t, db)
+	if !slices.Equal(nodes, wantNodes) {
+		t.Errorf("network_nodes_daily:\n got  %q\n want %q", nodes, wantNodes)
+	}
+	if !slices.Equal(regions, wantRegions) {
+		t.Errorf("network_region_nodes_daily:\n got  %q\n want %q", regions, wantRegions)
+	}
+
+	if _, err := db.BackfillNetworkHistory(ctx, rollupNow, rollupOptions); err != nil {
+		t.Fatal(err)
+	}
+	nodes, regions = networkHistory(t, db)
+	if !slices.Equal(nodes, wantNodes) || !slices.Equal(regions, wantRegions) {
+		t.Errorf("a second backfill changed the history:\n nodes %q\n regions %q", nodes, regions)
+	}
+}
+
+func TestBackfillNetworkHistoryCountsANodeOnlyInsideTheWindowAndWhileItExisted(t *testing.T) {
+	db := dbtest.New(t)
+	d := seedDimensions(t, db)
+	ctx := t.Context()
+	if _, err := db.RunHourlyRollup(ctx, rollupNow, rollupOptions); err != nil {
+		t.Fatal(err)
+	}
+	// F is removed on the 5th: it is still in the network, but no longer heard, on
+	// 2 March (inside the window of 7 days), and gone from the 5th on.
+	if _, err := db.Pool().Exec(ctx, `INSERT INTO removed_nodes (public_key, removed_at, name, role, first_seen, last_seen, advert_count)
+		VALUES ($1, '2026-03-05 12:00:00+00', 'far', 'companion', '2026-03-02 09:50:00+00', '2026-03-02 10:10:00+00', 2)`, d.f); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool().Exec(ctx, `DELETE FROM nodes WHERE public_key = $1`, d.f); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BackfillNetworkHistory(ctx, rollupNow, rollupOptions); err != nil {
+		t.Fatal(err)
+	}
+	nodes, _ := networkHistory(t, db)
+	want := "2026-03-02|companion|2|2|604800|t"
+	if !slices.Contains(nodes, want) {
+		t.Errorf("network_nodes_daily %q lacks %q: a removed node still counts on the days before its removal", nodes, want)
+	}
+
+	// The window is counted in whole days, so a 12-hour window still includes the
+	// day of the advert itself.
+	short := database.RollupOptions{ActiveWindow: 12 * time.Hour}
+	if _, err := db.Pool().Exec(ctx, `DELETE FROM network_nodes_daily WHERE estimated; DELETE FROM network_region_nodes_daily WHERE estimated`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BackfillNetworkHistory(ctx, rollupNow, short); err != nil {
+		t.Fatal(err)
+	}
+	nodes, _ = networkHistory(t, db)
+	if want := "2026-03-02|companion|2|2|43200|t"; !slices.Contains(nodes, want) {
+		t.Errorf("with a 12-hour window, network_nodes_daily %q lacks %q", nodes, want)
+	}
+}
+
+func TestBackfillNetworkHistoryRefusesAWindowShorterThanASecond(t *testing.T) {
+	db := dbtest.New(t)
+	if _, err := db.BackfillNetworkHistory(t.Context(), rollupNow, database.RollupOptions{}); err == nil {
+		t.Fatal("a zero window was accepted")
+	}
+}

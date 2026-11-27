@@ -99,9 +99,6 @@ func load(ctx context.Context, src *Source, tx pgx.Tx, cutoff Cutoff, report *Re
 	if err := rollups.Seed(ctx, tx, cutoff, time.Now().UTC(), report); err != nil {
 		return err
 	}
-	if err := loadNeighborEdges(ctx, src, tx, nodes, report); err != nil {
-		return err
-	}
 	if err := loadObserverMetrics(ctx, src, tx, observers, report); err != nil {
 		return err
 	}

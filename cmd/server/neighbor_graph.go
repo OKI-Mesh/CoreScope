@@ -14,24 +14,27 @@ import (
 // path inspector flags its answer as stale and asks for a reload.
 const neighborGraphStaleAfter = 5 * time.Minute
 
+// neighborSettings is the neighborGraph section of the configuration, nil when
+// there is none, which the settings treat as all defaults.
+func (s *PacketStore) neighborSettings() *neighbors.Settings {
+	if s.config == nil {
+		return nil
+	}
+	return s.config.NeighborGraph
+}
+
 // neighborGraphWindow is the span of stored links the graph covers: the
 // configured number of UTC days, ending with today.
 func (s *PacketStore) neighborGraphWindow(now time.Time) (from, to time.Time) {
-	days := 7
-	if s.config != nil {
-		days = s.config.NeighborMaxAgeDays()
-	}
-	today := now.UTC().Truncate(24 * time.Hour)
-	return today.AddDate(0, 0, -(days - 1)), today.AddDate(0, 0, 1)
+	return s.neighborSettings().Window(now)
 }
 
 // neighborGraphOptions are the knobs the configuration sets on the graph.
 func (s *PacketStore) neighborGraphOptions() neighbors.Options {
-	options := neighbors.Options{MaxEdgeKm: neighbors.DefaultMaxEdgeKm}
+	options := s.neighborSettings().Options(nil, nil)
 	if s.config == nil {
 		return options
 	}
-	options.MaxEdgeKm = s.config.NeighborMaxEdgeKm()
 	options.PathTrust = s.config.PathTrust
 	if s.config.DebugAffinity {
 		options.Log = func(prefix, message string) {

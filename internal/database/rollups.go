@@ -192,6 +192,48 @@ func (db *DB) rollup(ctx context.Context, run *RollupRun, now time.Time, opts Ro
 	return nil
 }
 
+// NetworkBackfill is what BackfillNetworkHistory did.
+type NetworkBackfill struct {
+	// Skipped is true when another runner held the rollup lock.
+	Skipped bool
+	// Before is the day the estimates stop short of: the first real snapshot, or
+	// today when there is none.
+	Before time.Time
+}
+
+// BackfillNetworkHistory estimates the daily network-size snapshots for the
+// days before the first real one, from the node and advert rollups, so a
+// database moved from SQLite has a history of the network instead of starting
+// at the cutover. Only days on which an ADVERT was heard and that have no row
+// get one; the rows are marked estimated. Run it after the rollup has filled
+// node_stats_daily and observer_heard_daily. Running it twice changes nothing.
+func (db *DB) BackfillNetworkHistory(ctx context.Context, now time.Time, opts RollupOptions) (NetworkBackfill, error) {
+	var out NetworkBackfill
+	if opts.ActiveWindow < time.Second {
+		return out, fmt.Errorf("network backfill: active window %s is shorter than a second", opts.ActiveWindow)
+	}
+	held, err := db.lockedTx(ctx, func(q *pgdb.Queries) error {
+		out.Before = utcDay(now)
+		first, err := q.FirstRealNetworkSnapshotDay(ctx)
+		switch {
+		case err == nil:
+			out.Before = utcDay(first)
+		case !errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("network backfill: first snapshot: %w", err)
+		}
+		secs := int32(opts.ActiveWindow / time.Second)
+		if err := q.BackfillNetworkNodesDays(ctx, pgdb.BackfillNetworkNodesDaysParams{ToDay: out.Before, ActiveWindowSecs: secs}); err != nil {
+			return fmt.Errorf("network backfill: nodes: %w", err)
+		}
+		if err := q.BackfillNetworkRegionNodesDays(ctx, pgdb.BackfillNetworkRegionNodesDaysParams{ToDay: out.Before, ActiveWindowSecs: secs}); err != nil {
+			return fmt.Errorf("network backfill: regions: %w", err)
+		}
+		return nil
+	})
+	out.Skipped = err == nil && !held
+	return out, err
+}
+
 // recomputeHours rebuilds [from, to) of every rollup table through q, which is
 // bound to the caller's transaction, so a reader sees either the old rows or
 // the new, never a gap. from is a UTC midnight and to is no later than the next

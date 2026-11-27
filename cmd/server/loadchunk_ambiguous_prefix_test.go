@@ -13,7 +13,7 @@ import (
 // createTestDBAmbiguousPrefix builds a fixture where TWO repeaters share the
 // same 2-char hop prefix. An observation's path_json carries ONLY the
 // ambiguous prefix (no longer prefix that would disambiguate). With no
-// neighbor_edges seeded, the cold-load fallback in scanAndMergeChunk has
+// neighbor links stored, the cold-load fallback in scanAndMergeChunk has
 // nothing to anchor on — yet the current code resolves the prefix anyway
 // (via observation_count_fallback or candidate[0]) and over-attributes the
 // hop to ONE of the two repeaters. That is the time-travel bug munger

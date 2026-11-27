@@ -156,10 +156,10 @@ func (q *Queries) CreateOrUpdateNode(ctx context.Context, arg CreateOrUpdateNode
 }
 
 const deleteNodesByPubkeys = `-- name: DeleteNodesByPubkeys :execrows
-WITH edges AS (
-    DELETE FROM neighbor_edges
-    WHERE node_a = ANY($1::text[])
-       OR node_b = ANY($1::text[])
+WITH links AS (
+    DELETE FROM neighbor_links_daily
+    WHERE sender = ANY($1::text[])
+       OR receiver = ANY($1::text[])
 ), regions AS (
     DELETE FROM node_declared_regions
     WHERE target = ANY($1::text[])
@@ -636,30 +636,6 @@ func (q *Queries) ListNodeLocationsByKeys(ctx context.Context, keys []string) ([
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listNodePublicKeys = `-- name: ListNodePublicKeys :many
-SELECT public_key FROM nodes
-`
-
-func (q *Queries) ListNodePublicKeys(ctx context.Context) ([]string, error) {
-	rows, err := q.db.Query(ctx, listNodePublicKeys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var public_key string
-		if err := rows.Scan(&public_key); err != nil {
-			return nil, err
-		}
-		items = append(items, public_key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -128,7 +128,7 @@ type Server struct {
 	computeNeighborGraphResponseFn func(minCount int, minScore float64, region string, role types.NodeRole) api.NeighborGraphResponse
 
 	// Per-server state for /api/nodes/{pk}/reach: TTL cache + singleflight
-	// + cached neighbor_edges degree snapshot. Lives on *Server (not as
+	// + cached neighbor degree snapshot. Lives on *Server (not as
 	// package globals) so multiple instances don't share observable
 	// state. Initialised lazily on first use; see node_reach.go.
 	reach reachState

@@ -13,6 +13,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/dbconfig"
 	"github.com/OKI-Mesh/CoreScope/internal/geofilter"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 )
 
@@ -103,23 +104,15 @@ type Config struct {
 	obsBlacklistSetCached map[string]bool
 	obsBlacklistOnce      sync.Once
 
-	// NeighborEdgesMaxAgeDays controls neighbor_edges row retention
-	// (#1287 â€” moved from cmd/server). 0 = default 5.
-	NeighborEdgesMaxAgeDays int `json:"neighborEdgesMaxAgeDays,omitempty"`
+	// NeighborGraph sets the window and the geo filter of the graph the
+	// resolver reads the stored neighbor links into.
+	NeighborGraph *neighbors.Settings `json:"neighborGraph,omitempty"`
 
 	// IngestBufferSize caps the in-memory queue (number of MQTT messages) held
 	// while startup maintenance (prunes) holds the write path (#1608).
 	// Received messages are drained once the write path is ready.
 	// 0 / unset => default. Bounded memory.
 	IngestBufferSize int `json:"ingestBufferSize,omitempty"`
-}
-
-// NeighborEdgesDaysOrDefault returns the configured pruning window or 5.
-func (c *Config) NeighborEdgesDaysOrDefault() int {
-	if c == nil || c.NeighborEdgesMaxAgeDays <= 0 {
-		return 5
-	}
-	return c.NeighborEdgesMaxAgeDays
 }
 
 // IngestBufferSizeOrDefault returns the ingest buffer capacity. Default 50000:

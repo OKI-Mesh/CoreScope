@@ -2,7 +2,10 @@ package main
 
 import (
 	"testing"
+	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -57,172 +60,6 @@ func dhTx(routeType types.RouteType, payloadType types.PayloadType, decoded stri
 	}
 }
 
-func TestLastPathHop(t *testing.T) {
-	cases := []struct {
-		name, in, want string
-	}{
-		{"empty array", "[]", ""},
-		{"empty string", "", ""},
-		{"single hop", `["A4"]`, "A4"},
-		{"two hops", `["A4","F1"]`, "F1"},
-		{"two-byte hops", `["A433","1403"]`, "1403"},
-		{"long path", `["66","E8","EA","DE","7C","CA"]`, "CA"},
-		{"unterminated", `["A4`, ""},
-		{"not json", "garbage", ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := lastPathHop(tc.in); got != tc.want {
-				t.Fatalf("lastPathHop(%q) = %q, want %q", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestDirectHeardNode(t *testing.T) {
-	pm := buildPrefixMap(directHeardNodes)
-	advert := `{"type":"ADVERT","pubKey":"` + dhUnique + `"}`
-
-	cases := []struct {
-		name     string
-		tx       *StoreTx
-		pathJSON string
-		want     string
-	}{
-		{
-			name:     "flood, unique two-byte last hop, credits that node",
-			tx:       dhTx(types.RouteFlood, types.PayloadTXT_MSG, ""),
-			pathJSON: `["A433","BB11"]`,
-			want:     dhUnique,
-		},
-		{
-			name:     "transport flood counts as flood",
-			tx:       dhTx(types.RouteTransportFlood, types.PayloadTXT_MSG, ""),
-			pathJSON: `["BB11"]`,
-			want:     dhUnique,
-		},
-		{
-			name:     "flood, node is an earlier hop, not the last one, credits nobody here",
-			tx:       dhTx(types.RouteFlood, types.PayloadTXT_MSG, ""),
-			pathJSON: `["BB11","A433"]`,
-			want:     dhCollideA,
-		},
-		{
-			name:     "ambiguous one-byte last hop credits nobody",
-			tx:       dhTx(types.RouteFlood, types.PayloadTXT_MSG, ""),
-			pathJSON: `["66","E8","A4"]`,
-			want:     "",
-		},
-		{
-			name:     "unknown last hop credits nobody",
-			tx:       dhTx(types.RouteFlood, types.PayloadTXT_MSG, ""),
-			pathJSON: `["9999"]`,
-			want:     "",
-		},
-		{
-			name:     "direct route never credits, even when the node is the last entry",
-			tx:       dhTx(types.RouteDirect, types.PayloadTXT_MSG, ""),
-			pathJSON: `["A433","BB11"]`,
-			want:     "",
-		},
-		{
-			name:     "transport direct never credits",
-			tx:       dhTx(types.RouteTransportDirect, types.PayloadTXT_MSG, ""),
-			pathJSON: `["BB11"]`,
-			want:     "",
-		},
-		{
-			// Mesh::sendZeroHop sets ROUTE_TYPE_DIRECT and path_len = 0, and
-			// repeaters send their periodic local advert that way. An ADVERT
-			// arriving direct with an empty path cannot have been forwarded,
-			// so the observer heard the advertiser itself.
-			name:     "zero-hop advert on a direct route credits the advertiser",
-			tx:       dhTx(types.RouteDirect, types.PayloadADVERT, advert),
-			pathJSON: "",
-			want:     dhUnique,
-		},
-		{
-			name:     "zero-hop advert on a transport-direct route credits the advertiser",
-			tx:       dhTx(types.RouteTransportDirect, types.PayloadADVERT, advert),
-			pathJSON: `[]`,
-			want:     dhUnique,
-		},
-		{
-			// The zero-hop exception is only about adverts. Any other payload
-			// arriving direct with an empty path still identifies nobody.
-			name:     "direct route, empty path, not an advert, credits nobody",
-			tx:       dhTx(types.RouteDirect, types.PayloadTXT_MSG, ""),
-			pathJSON: "",
-			want:     "",
-		},
-		{
-			// A direct route with a path is the REMAINING route, so the last
-			// entry is where the packet is going, not who transmitted it.
-			name:     "direct advert with a non-empty path credits nobody",
-			tx:       dhTx(types.RouteDirect, types.PayloadADVERT, advert),
-			pathJSON: `["A433","BB11"]`,
-			want:     "",
-		},
-		{
-			name:     "flood advert with empty path credits the originator",
-			tx:       dhTx(types.RouteFlood, types.PayloadADVERT, advert),
-			pathJSON: `[]`,
-			want:     dhUnique,
-		},
-		{
-			name:     "flood non-advert with empty path credits nobody: originator unknown",
-			tx:       dhTx(types.RouteFlood, types.PayloadTXT_MSG, ""),
-			pathJSON: `[]`,
-			want:     "",
-		},
-		{
-			name:     "missing route type credits nobody",
-			tx:       &StoreTx{PayloadType: dhPayload(types.PayloadTXT_MSG)},
-			pathJSON: `["BB11"]`,
-			want:     "",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			obs := &StoreObs{ObserverID: "obs1", PathJSON: tc.pathJSON}
-			if got := directHeardNode(tc.tx, obs, pm); got != tc.want {
-				t.Fatalf("directHeardNode = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-// TestDirectHeardNode_AmbiguousPrefixRegression pins the reported case: a
-// long 868 MHz flood path whose one-byte "A4" hop matches two repeaters must
-// not credit either of them, however plausible the geo/affinity tiers of
-// resolveWithContext would find one.
-func TestDirectHeardNode_AmbiguousPrefixRegression(t *testing.T) {
-	pm := buildPrefixMap(directHeardNodes)
-	tx := dhTx(types.RouteFlood, types.PayloadTXT_MSG, "")
-	obs := &StoreObs{
-		ObserverID: "obs868",
-		PathJSON:   `["A4","F1","AE","6A","77","5C","29","ED","4D","3F","6A","E7","6A","C2","68"]`,
-	}
-	if got := directHeardNode(tx, obs, pm); got != "" {
-		t.Fatalf("ambiguous A4 hop credited %q; the prefix has %d candidates and must credit nobody",
-			got, len(pm.relayCandidates("a4")))
-	}
-}
-
-// TestDirectHeardNode_ListenerNeverCredited: an observer that reported
-// repeat:off cannot have retransmitted the packet, so it must not survive as
-// a last-hop candidate (#1290 parity — relayCandidates already filters it).
-func TestDirectHeardNode_ListenerNeverCredited(t *testing.T) {
-	pm := buildPrefixMap(directHeardNodes)
-	pm.markNonRelay([]string{dhUnique})
-	tx := dhTx(types.RouteFlood, types.PayloadTXT_MSG, "")
-	obs := &StoreObs{ObserverID: "obs1", PathJSON: `["BB11"]`}
-	if got := directHeardNode(tx, obs, pm); got != "" {
-		t.Fatalf("listener-only node credited as last hop: %q", got)
-	}
-}
-
 func TestComputeDirectHeardAggregates(t *testing.T) {
 	snr := func(v float64) *float64 { return &v }
 	tx := dhTx(types.RouteFlood, types.PayloadTXT_MSG, "")
@@ -234,7 +71,8 @@ func TestComputeDirectHeardAggregates(t *testing.T) {
 		{ObserverID: "obsC", ObserverName: "C", PathJSON: `["A4"]`, SNR: snr(1)},
 	}
 
-	idx := buildDirectHeardIndex([]*StoreTx{tx}, buildPrefixMap(directHeardNodes))
+	pm := buildPrefixMap(directHeardNodes)
+	idx := buildDirectHeardIndex([]*StoreTx{tx}, transmissions.NewHeard(neighbors.NewResolver(pm.directory, nil), time.Now()))
 
 	byObs := idx[dhUnique]
 	if len(byObs) != 1 {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 	"golang.org/x/sync/singleflight"
@@ -39,139 +40,6 @@ const (
 	// the request that started it, so it needs its own deadline.
 	reachComputeTimeout = 45 * time.Second
 )
-
-// pathRow is one observation fed to attributeDirections. Path tokens are the
-// lowercase hex hop prefixes exactly as stored in observations.hop_prefixes,
-// and the slice is shared with the query result (never mutate it). SNR is a
-// value + validity flag (not *float64) to avoid a heap escape per row.
-type pathRow struct {
-	observerPK  string // lowercase pubkey of the observer (may be "")
-	fromPubkey  string // lowercase originator pubkey (may be "")
-	payloadType types.PayloadType
-	path        []string
-	snr         float64
-	snrValid    bool
-}
-
-type obsAgg struct {
-	count  int
-	snrSum float64
-	snrN   int
-}
-
-type dirCounts struct {
-	we    map[string]int
-	they  map[string]int
-	obs   map[string]obsAgg // value map — no per-observer heap alloc
-	relay int
-}
-
-// attributeDirections walks each path and attributes directional evidence for
-// the target node (identified by any token in ourTokens). Tokens in ourTokens
-// and in the paths must use the same case. resolve maps a hop token → a unique
-// relay pubkey ("" when ambiguous/unknown → skipped). ourPK is the target's own
-// pubkey (lowercase) so self-edges are ignored.
-func attributeDirections(rows []pathRow, ourTokens map[string]bool, ourPK string, resolve func(string) string) dirCounts {
-	// Size hint: a small constant covers typical neighbour fan-out (dozens)
-	// without over-allocating on a large scan.
-	const hint = 64
-	d := dirCounts{
-		we:   make(map[string]int, hint),
-		they: make(map[string]int, hint),
-		obs:  make(map[string]obsAgg, hint),
-	}
-	for _, r := range rows {
-		n := len(r.path)
-		if n == 0 {
-			continue
-		}
-		hit := false
-		for i, tok := range r.path {
-			if !ourTokens[tok] {
-				continue
-			}
-			hit = true
-			// predecessor → we heard it
-			if i > 0 {
-				if pk := resolve(r.path[i-1]); pk != "" && pk != ourPK {
-					d.we[pk]++
-				}
-			} else if r.payloadType == types.PayloadADVERT && r.fromPubkey != "" && r.fromPubkey != ourPK {
-				d.we[r.fromPubkey]++
-			}
-			// successor → it heard us; or if we're the last hop, the observer did
-			if i < n-1 {
-				if pk := resolve(r.path[i+1]); pk != "" && pk != ourPK {
-					d.they[pk]++
-				}
-			} else if r.observerPK != "" && r.observerPK != ourPK {
-				d.they[r.observerPK]++
-				a := d.obs[r.observerPK] // value copy; read-modify-write
-				a.count++
-				if r.snrValid {
-					a.snrSum += r.snr
-					a.snrN++
-				}
-				d.obs[r.observerPK] = a
-			}
-		}
-		if hit {
-			d.relay++
-		}
-	}
-	return d
-}
-
-// reliableTokens returns the uppercase hex prefixes (1, 2, 3 byte) of pubkey
-// that are UNIQUE among relay-capable nodes in pm AND resolve to pubkey itself.
-// 1-byte prefixes almost always collide and are excluded. The self-check matters
-// for non-relay targets (companion/sensor): pm only holds path-capable roles, so
-// a companion's prefix could otherwise be "unique" while pointing at an unrelated
-// relay — which would then credit that relay's traffic to the companion.
-func reliableTokens(pubkey string, pm *prefixMap) map[string]bool {
-	out := map[string]bool{}
-	lpk := strings.ToLower(pubkey)
-	for _, l := range []int{2, 4, 6} { // hex chars = 1,2,3 bytes
-		if len(lpk) < l {
-			continue
-		}
-		p := lpk[:l]
-		if pm != nil && len(pm.m[p]) == 1 && strings.EqualFold(pm.m[p][0].PublicKey, pubkey) {
-			out[strings.ToUpper(p)] = true
-		}
-	}
-	return out
-}
-
-// uniqueResolve returns the single relay pubkey (lowercase) for a hop token, or
-// "" when the token resolves to zero or multiple candidates (conservative).
-// Callers should memoize across a request (see newResolver) so the prefix-map
-// lookup runs once per distinct token, not once per row.
-func uniqueResolve(pm *prefixMap, token string) string {
-	if pm == nil {
-		return ""
-	}
-	cands := pm.m[strings.ToLower(token)]
-	if len(cands) == 1 {
-		return strings.ToLower(cands[0].PublicKey)
-	}
-	return ""
-}
-
-// newResolver returns a memoized hop-token → pubkey resolver. Paths reuse the
-// same hop tokens across thousands of rows, so caching collapses the repeated
-// prefix-map lookups to once per distinct token.
-func newResolver(pm *prefixMap) func(string) string {
-	cache := make(map[string]string)
-	return func(tok string) string {
-		if pk, ok := cache[tok]; ok {
-			return pk
-		}
-		pk := uniqueResolve(pm, tok)
-		cache[tok] = pk
-		return pk
-	}
-}
 
 // reachNodeScopes returns the node's inferred default_scope and, when an
 // observer /neighbors report has confirmed it, the configured_scope and the
@@ -485,11 +353,11 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 		return api.NodeReachResponse{}, false, nil
 	}
 	_, pm := s.store.getCachedNodesAndPM()
-	tokens := reliableTokens(pubkey, pm)
+	tokens := transmissions.ReliableTokens(pubkey, pm.directory)
 
 	since := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
 
-	var d dirCounts
+	var d transmissions.Directions
 	truncated := false
 	if len(tokens) > 0 {
 		// The database stores hop prefixes lowercase, so the scan and the
@@ -507,12 +375,12 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 			log.Printf("[reach] %s: scan hit the %d-row cap; counts cover the newest observations only", pubkey, reachScanRowLimit)
 			truncated = true
 		}
-		d = attributeDirections(rows, lower, pubkey, newResolver(pm))
+		d = transmissions.AttributeDirections(rows, lower, pubkey, transmissions.UniqueResolver(pm.directory))
 	} else {
-		d = dirCounts{we: map[string]int{}, they: map[string]int{}, obs: map[string]obsAgg{}}
+		d = transmissions.Directions{We: map[string]int{}, They: map[string]int{}, Observers: map[string]transmissions.ObserverTally{}}
 	}
 
-	// importance: neighbor_edges degree + rank (all-time). Served from a
+	// importance: neighbor degree + rank over every stored day. Served from a
 	// coarse-TTL snapshot so the full UNION+GROUP-BY aggregate runs at most
 	// once per snapshotTTL, not on every cache miss.
 	degree, rank, nodesWithEdges := s.reachDegreeRank(ctx, pubkey)
@@ -527,17 +395,17 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 	defScope, confScope, confAt := s.reachNodeScopes(ctx, pubkey)
 
 	// assemble links
-	links := make([]api.ReachLink, 0, len(d.we)+len(d.they))
+	links := make([]api.ReachLink, 0, len(d.We)+len(d.They))
 	bidir := 0
-	seen := make(map[string]bool, len(d.we)+len(d.they))
-	for pk := range d.we {
+	seen := make(map[string]bool, len(d.We)+len(d.They))
+	for pk := range d.We {
 		seen[pk] = true
 	}
-	for pk := range d.they {
+	for pk := range d.They {
 		seen[pk] = true
 	}
 	for pk := range seen {
-		we, they := d.we[pk], d.they[pk]
+		we, they := d.We[pk], d.They[pk]
 		info := nodeMap[pk]
 		lat, lon := gpsPtrs(info)
 		var dist *float64
@@ -564,19 +432,19 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 	})
 
 	// direct observers
-	directObs := make([]api.ReachObserver, 0, len(d.obs))
-	for pk, a := range d.obs {
+	directObs := make([]api.ReachObserver, 0, len(d.Observers))
+	for pk, a := range d.Observers {
 		info := nodeMap[pk]
 		lat, lon := gpsPtrs(info)
 		var avg, dist *float64
-		if a.snrN > 0 {
-			avg = fptr(a.snrSum / float64(a.snrN))
+		if a.SNRCount > 0 {
+			avg = fptr(a.SNRSum / float64(a.SNRCount))
 		}
 		if self.HasGPS && info.HasGPS {
 			dist = fptr(haversineKm(self.Lat, self.Lon, info.Lat, info.Lon))
 		}
 		directObs = append(directObs, api.ReachObserver{
-			Pubkey: pk, Name: info.Name, Count: a.count, AvgSnr: avg, Lat: lat, Lon: lon, DistanceKm: dist,
+			Pubkey: pk, Name: info.Name, Count: a.Count, AvgSnr: avg, Lat: lat, Lon: lon, DistanceKm: dist,
 		})
 	}
 	sort.Slice(directObs, func(i, j int) bool { return directObs[i].Count > directObs[j].Count })
@@ -596,7 +464,7 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 		ReliableTokens: toks,
 		Importance: api.ReachImportance{
 			NeighborDegree: degree, DegreeRank: rank, NodesWithEdges: nodesWithEdges,
-			RelayObservations: d.relay, BidirectionalLinks: bidir, DirectObservers: len(directObs),
+			RelayObservations: d.Relay, BidirectionalLinks: bidir, DirectObservers: len(directObs),
 		},
 		DirectObservers: directObs,
 		Links:           links,
@@ -605,7 +473,7 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 
 // --- neighbor-degree snapshot ---------------------------------------------
 // The degree/rank importance is identical across all reach requests except the
-// pubkey match, so the full neighbor_edges aggregate is computed once and shared
+// pubkey match, so the full stored-link aggregate is computed once and shared
 // behind a coarse TTL. Rank is a binary search over the descending degree list.
 //
 // A stale snapshot is served immediately while one background refresh runs; only
@@ -715,7 +583,7 @@ func (s *Server) getDegreeSnapshot(ctx context.Context) *degreeSnapshot {
 // be acquired; callers MUST treat that as a 500 (issue #1631 — previously the
 // error was swallowed, surfacing a transient DB failure as a misleading 404 /
 // empty reach to operators).
-func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, since time.Time) (rows []pathRow, truncated bool, err error) {
+func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, since time.Time) (rows []transmissions.PathRow, truncated bool, err error) {
 	if len(tokens) == 0 {
 		return nil, false, nil
 	}
@@ -740,11 +608,11 @@ func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinc
 		truncated = true
 		observed = observed[:limit]
 	}
-	out := make([]pathRow, len(observed))
+	out := make([]transmissions.PathRow, len(observed))
 	for i, r := range observed {
-		pr := pathRow{observerPK: r.ObserverPK, fromPubkey: r.FromPubkey, payloadType: r.PayloadType, path: r.Path}
+		pr := transmissions.PathRow{Observer: r.ObserverPK, From: r.FromPubkey, PayloadType: r.PayloadType, Path: r.Path}
 		if r.SNR != nil {
-			pr.snr, pr.snrValid = *r.SNR, true
+			pr.SNR, pr.SNRValid = *r.SNR, true
 		}
 		out[i] = pr
 	}

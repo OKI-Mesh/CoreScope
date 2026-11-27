@@ -24,17 +24,3 @@ func TestBackfillHoursZeroFallsBack(t *testing.T) {
 		t.Errorf("BackfillHours() = %d, want 24 (default for zero)", got)
 	}
 }
-
-func TestNeighborMaxAgeDaysDefault(t *testing.T) {
-	cfg := &Config{}
-	if got := cfg.NeighborMaxAgeDays(); got != 7 {
-		t.Errorf("NeighborMaxAgeDays() = %d, want 7", got)
-	}
-}
-
-func TestNeighborMaxAgeDaysConfigured(t *testing.T) {
-	cfg := &Config{NeighborGraph: &NeighborGraphConfig{MaxAgeDays: 3}}
-	if got := cfg.NeighborMaxAgeDays(); got != 3 {
-		t.Errorf("NeighborMaxAgeDays() = %d, want 3", got)
-	}
-}
