@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -61,19 +61,12 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 	// Resolve observer_idx and update last_seen
 	observerIdx := s.db.ResolveObserverAndTouch(ctx, data.ObserverID, ingestNow)
 
-	// Resolve hop prefixes to full pubkeys for `observations.resolved_path`.
-	// Per #1547: this writer was lost in the #1289 refactor and lives in
-	// the ingestor now. Per #1560: use the context-aware resolver so
-	// 1-byte prefix collisions are disambiguated via NeighborGraph
-	// adjacency (anchored on from_pubkey for ADVERTs, previous hop
-	// otherwise). Unresolved hops keep a NULL resolved_pubkey.
+	// Resolve hop prefixes to full pubkeys for observations.resolved_path. A hop
+	// that several nodes could be is named only when the stored neighbor links
+	// back one of them (neighbors.AffinityOnly); a hop the evidence cannot settle
+	// keeps a NULL resolved_pubkey rather than a guess.
 	hops := parsePathArray(data.PathJSON)
-	resolved := resolvePathWithContext(
-		hops,
-		strings.ToLower(data.FromPubkey),
-		s.neighborGraph.load(),
-		s.prefixIdx.load(),
-	)
+	resolved := hopPubkeys(s.pathResolver().Path(hops, data.FromPubkey, neighbors.AffinityOnly, ingestNow))
 	obs := database.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    observerIdx,

@@ -408,7 +408,7 @@ var buildGraphFn = func(s *PacketStore) *neighbors.Graph {
 
 // ensureNeighborGraph triggers a graph rebuild if nil or stale. Concurrent
 // callers share a single in-flight build (singleflight) so the store doesn't
-// churn N parallel BuildFromStore goroutines under load.
+// churn N parallel graph loads under load.
 func (s *PacketStore) ensureNeighborGraph() {
 	if g := s.graph.Load(); !neighborGraphIsStale(g) {
 		return

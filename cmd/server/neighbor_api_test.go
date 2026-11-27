@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -594,5 +595,27 @@ func TestBuildNodeInfoMap_FirstSeenIsCached(t *testing.T) {
 	m3 := srv.buildNodeInfoMap(ctx)
 	if first3 := m3["aaaa1111"].FirstSeen; !first3.Equal(mutated) {
 		t.Errorf("after RefreshNodeCache expected first_seen=%v, got %v — the UPDATE did not take effect, so the cached-value assertion above proved nothing", mutated, first3)
+	}
+}
+
+func TestNeighborAPI_ObserversAreTheKeysThatReportedTheEdgeSorted(t *testing.T) {
+	now := time.Now()
+	link := newEdge("aaaa", "bbbb", "bb", 50, now)
+	link.Observers = []string{"e100", "e200"}
+	srv := makeTestServer(makeTestGraph(link))
+
+	rr := serveRequest(srv, "GET", "/api/nodes/aaaa/neighbors")
+	var resp api.NodeNeighborsResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || len(resp.Neighbors) != 1 {
+		t.Fatalf("response %d: %v, %d neighbors", rr.Code, err, len(resp.Neighbors))
+	}
+	if got := resp.Neighbors[0].Observers; len(got) != 2 || got[0] != "e100" || got[1] != "e200" {
+		t.Errorf("observers = %v, want [e100 e200]", got)
+	}
+
+	silent := makeTestServer(makeTestGraph(newEdge("aaaa", "bbbb", "bb", 50, now)))
+	rr = serveRequest(silent, "GET", "/api/nodes/aaaa/neighbors")
+	if !strings.Contains(rr.Body.String(), `"observers":[]`) {
+		t.Errorf("an edge no observer reported must serialize observers as [], got %s", rr.Body.String())
 	}
 }

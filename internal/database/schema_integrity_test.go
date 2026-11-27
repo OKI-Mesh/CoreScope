@@ -31,7 +31,6 @@ func TestSchemaColumnTypes(t *testing.T) {
 		"transmissions.last_seen":         "timestamp with time zone NOT NULL",
 		"transmissions.first_seen":        "timestamp with time zone NOT NULL",
 		"transmissions.channel_encrypted": "boolean NOT NULL",
-		"neighbor_edges.last_seen":        "timestamp with time zone NOT NULL",
 		"client_observers.last_seen":      "timestamp with time zone NOT NULL",
 		"observations.score":              "double precision NULL",
 		"observations.path_hash":          "text NULL",

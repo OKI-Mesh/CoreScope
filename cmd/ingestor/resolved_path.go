@@ -1,66 +1,15 @@
 package main
 
-import (
-	"strings"
-	"sync/atomic"
-)
-
-// Issue #1547 — resolved_path writer (ingestor-owned).
-//
-// Per the #1283 refactor (server is read-only; ingestor owns the
-// neighbor graph + node directory), the writer that populated
-// `observations.resolved_path` must live here in the ingestor. PR #1289
-// removed the server-side writer without porting it — this restores it.
-//
-// Approach:
-//   - `resolvePath` is a pure function: hop prefixes → full pubkeys
-//     using the in-memory prefix index built from `nodes.public_key`.
-//   - Unique-prefix hops resolve to the full pubkey; ambiguous or
-//     unknown hops resolve to `nil`. The output shape is `[]*string`
-//     (with nulls for unresolved positions), stored one row per hop in
-//     observation_path_hops.
-//   - The prefix index is rebuilt on startup and once per neighbor-
-//     builder tick (60s) so new nodes start resolving within a minute
-//     without blocking the MQTT ingest path.
-
-// resolvePath maps each hop prefix to a full pubkey when the index
-// has exactly one candidate; returns nil at that position otherwise.
-// Returns nil for empty/no hops.
-func resolvePath(hops []string, idx prefixIndex) []*string {
-	if len(hops) == 0 {
-		return nil
-	}
-	out := make([]*string, len(hops))
-	if idx == nil {
-		return out
-	}
-	for i, hop := range hops {
-		h := strings.ToLower(hop)
-		candidates := idx[h]
-		if len(candidates) == 1 {
-			pk := candidates[0]
-			out[i] = &pk
+// hopPubkeys is a resolved path in the shape the observation insert takes: the
+// full public key of each hop that was named and nil for each that was not.
+func hopPubkeys(resolved []string) []*string {
+	out := make([]*string, len(resolved))
+	for i := range resolved {
+		if resolved[i] != "" {
+			out[i] = &resolved[i]
 		}
 	}
 	return out
-}
-
-// prefixIdxHolder caches the prefix index for the InsertTransmission
-// hot path. atomic.Value lets the 60s rebuild happen without a lock on
-// the read side.
-type prefixIdxHolder struct {
-	v atomic.Value // holds prefixIndex
-}
-
-func (h *prefixIdxHolder) load() prefixIndex {
-	if v := h.v.Load(); v != nil {
-		return v.(prefixIndex)
-	}
-	return nil
-}
-
-func (h *prefixIdxHolder) store(idx prefixIndex) {
-	h.v.Store(idx)
 }
 
 // resolvedPubkeys flattens a resolved path to the non-nil pubkeys it

@@ -99,13 +99,6 @@ CREATE TABLE observations (
 	resolved_path TEXT,
 	raw_hex TEXT
 );
-CREATE TABLE neighbor_edges (
-	node_a TEXT NOT NULL,
-	node_b TEXT NOT NULL,
-	count INTEGER DEFAULT 1,
-	last_seen TEXT,
-	PRIMARY KEY (node_a, node_b)
-);
 CREATE TABLE observer_metrics (
 	observer_id TEXT NOT NULL,
 	timestamp TEXT NOT NULL,

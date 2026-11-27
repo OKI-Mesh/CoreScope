@@ -24,7 +24,6 @@ var loadedTables = []string{
 	"rollup_state",
 	"observer_metrics",
 	"dropped_packets",
-	"neighbor_edges",
 	"client_receptions",
 	"client_observers",
 	"client_rx_observations",

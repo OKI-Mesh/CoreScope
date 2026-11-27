@@ -445,28 +445,6 @@ func main() {
 		log.Printf("[regions] auto-derived region keys enabled: refreshing every %v, cap %d", interval, cfg.AutoRegionKeysMaxDerived())
 	}
 
-	// Daily neighbor_edges retention (#1287 — moved from cmd/server).
-	{
-		nDays := cfg.NeighborEdgesDaysOrDefault()
-		neighborPruneTicker := time.NewTicker(24 * time.Hour)
-		go func() {
-			time.Sleep(4 * time.Minute) // stagger
-			if n, err := store.PruneNeighborEdges(ctx, nDays); err != nil {
-				log.Printf("[neighbor-prune] error: %v", err)
-			} else if n > 0 {
-				log.Printf("[neighbor-prune] startup pruned %d edges older than %d days", n, nDays)
-			}
-			for range neighborPruneTicker.C {
-				if n, err := store.PruneNeighborEdges(ctx, nDays); err != nil {
-					log.Printf("[neighbor-prune] error: %v", err)
-				} else if n > 0 {
-					log.Printf("[neighbor-prune] pruned %d edges older than %d days", n, nDays)
-				}
-			}
-		}()
-		log.Printf("[neighbor-prune] auto-prune enabled: edges older than %d days", nDays)
-	}
-
 	// Periodic stats logging (every 5 minutes)
 	statsTicker := time.NewTicker(5 * time.Minute)
 	go func() {
@@ -499,16 +477,14 @@ func main() {
 	}
 	defer metricsServer.Stop(5 * time.Second)
 
-	// Neighbor-edges builder (#1287 — Option 4): ingestor owns
-	// neighbor_edges writes. Runs every 60s. Server reads the snapshot
-	// via cmd/server/neighbor_recomputer.go on the same cadence.
-	// #1784: the neighbor builder is the first real consumer of the
-	// path-trust threshold. Resolved once here so every tick shares the
-	// same operator-configured value.
+	// The resolver that names each hop of a stored path reads the nodes and the
+	// neighbor links the analytics service stores. #1784: it applies the
+	// operator-configured path-trust threshold to the links' evidence.
 	neighborTrust := cfg.GetPathTrust()
-	stopNeighborBuilder := startNeighborEdgesBuilder(ctx, store, NeighborEdgesBuilderInterval, &neighborTrust)
-	defer stopNeighborBuilder()
-	log.Printf("[neighbor-build] enabled (interval=%s)", NeighborEdgesBuilderInterval)
+	store.SetNeighborSettings(cfg.NeighborGraph, &neighborTrust)
+	stopResolverRefresh := startResolverRefresh(ctx, store, ResolverRefreshInterval)
+	defer stopResolverRefresh()
+	log.Printf("[resolver] enabled (refresh every %s)", ResolverRefreshInterval)
 
 	// The hourly rollups run in cmd/analytics. The prune below never deletes a
 	// row whose hour is not final there, so without that service running the

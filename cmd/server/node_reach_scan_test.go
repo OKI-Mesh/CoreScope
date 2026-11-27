@@ -41,43 +41,6 @@ func TestAcquireScanSlot_BlocksAtLimitAndReleases(t *testing.T) {
 	releases[1]()
 }
 
-func TestAttributeDirections_LowercaseTokensAndPaths(t *testing.T) {
-	ourTokens := map[string]bool{"1000": true}
-	resolve := func(tok string) string {
-		switch tok {
-		case "aaaa":
-			return "pk-a"
-		case "bbbb":
-			return "pk-b"
-		}
-		return ""
-	}
-	rows := []pathRow{
-		{observerPK: "obs1", fromPubkey: "pk-from", payloadType: types.PayloadADVERT, path: []string{"aaaa", "1000", "bbbb"}},
-		{observerPK: "obs1", fromPubkey: "pk-from", payloadType: types.PayloadADVERT, path: []string{"1000"}, snr: 5, snrValid: true},
-		{observerPK: "obs2", fromPubkey: "pk-from", payloadType: types.PayloadADVERT, path: []string{"cccc"}},
-	}
-
-	d := attributeDirections(rows, ourTokens, "pk-self", resolve)
-
-	if d.relay != 2 {
-		t.Errorf("relay = %d, want 2", d.relay)
-	}
-	if d.we["pk-a"] != 1 || d.we["pk-from"] != 1 {
-		t.Errorf("we = %v, want pk-a:1 and pk-from:1", d.we)
-	}
-	if d.they["pk-b"] != 1 || d.they["obs1"] != 1 {
-		t.Errorf("they = %v, want pk-b:1 and obs1:1", d.they)
-	}
-	got := d.obs["obs1"]
-	if got.count != 1 || got.snrN != 1 || got.snrSum != 5 {
-		t.Errorf("obs[obs1] = %+v, want count 1, snrN 1, snrSum 5", got)
-	}
-	if _, ok := d.obs["obs2"]; ok {
-		t.Errorf("obs2 appeared in obs though its path never touched our token")
-	}
-}
-
 func TestScanReachRows_ReportsTruncationOnlyPastTheCap(t *testing.T) {
 	defer func(orig int) { reachScanRowLimit = orig }(reachScanRowLimit)
 	db := reachFixtureDB(t, 3, 1)

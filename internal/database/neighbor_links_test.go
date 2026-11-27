@@ -61,18 +61,19 @@ func TestListNeighborLinksReturnsTheStoredLinksOfTheRequestedDays(t *testing.T) 
 	want := []neighbors.Link{
 		{
 			Day: day, Kind: neighbors.FirstHop, Sender: origin, ReceiverPrefix: "aa", Receiver: relayA,
-			Transmissions: 1, Observations: 1, FirstSeen: heard, LastSeen: heard,
+			Transmissions: 1, Observations: 1, FirstSeen: heard, LastSeen: heard, Observers: []string{observerKey},
 		},
 		{
 			Day: day, Kind: neighbors.LastHop, SenderPrefix: "bb", Receiver: observerKey,
 			SenderCandidates: []string{relayB, relayC}, Transmissions: 1, Observations: 1,
 			SNR:       neighbors.Signal{Count: 1, Sum: 6.5, Min: 6.5, Max: 6.5},
 			RSSI:      neighbors.Signal{Count: 1, Sum: -88, Min: -88, Max: -88},
-			FirstSeen: heard, LastSeen: heard,
+			FirstSeen: heard, LastSeen: heard, Observers: []string{observerKey},
 		},
 		{
 			Day: day, Kind: neighbors.MidHop, Sender: relayA, SenderPrefix: "aa", ReceiverPrefix: "bb",
 			ReceiverCandidates: []string{relayB, relayC}, Transmissions: 1, Observations: 1, FirstSeen: heard, LastSeen: heard,
+			Observers: []string{observerKey},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -152,5 +153,146 @@ func TestListNodePubkeysByRegionNamesTheNodesHeardInThoseRegions(t *testing.T) {
 		if len(got) != len(want) || (len(got) > 0 && !slices.Equal(got, want)) {
 			t.Errorf("region %q = %v, want %v", region, got, want)
 		}
+	}
+}
+
+func TestListNodeDegreesCountsDistinctLinkedNodesAcrossDaysAndDeletedNodesLeave(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := t.Context()
+	str := func(v string) *string { return &v }
+	fl := func(v float64) *float64 { return &v }
+	dayOne := time.Date(2026, 3, 5, 10, 0, 0, 0, time.UTC)
+	dayTwo := dayOne.AddDate(0, 0, 1)
+
+	origin := "0f" + strings.Repeat("0", 62)
+	relayA := "aa11" + strings.Repeat("0", 60)
+	relayB := "bb22" + strings.Repeat("0", 60)
+	relayC := "cc33" + strings.Repeat("0", 60)
+	observerKey := "e100" + strings.Repeat("0", 60)
+
+	observer, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+		ID: observerKey, Name: str("ob"), IATA: "BRU", LastSeen: dayOne, IngestNow: dayOne})
+	if err != nil {
+		t.Fatalf("observer: %v", err)
+	}
+	for name, key := range map[string]string{"a": relayA, "b": relayB, "c": relayC} {
+		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: key, Name: name, Role: types.RoleRepeater, RxTime: dayOne, IngestNow: dayOne}); err != nil {
+			t.Fatalf("node %s: %v", name, err)
+		}
+	}
+	heardPath := func(hash, rawHex string, at time.Time, hops ...string) {
+		t.Helper()
+		id, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+			Hash: hash, RawHex: rawHex, RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: `{"name":"adv"}`,
+			Advert: &database.NodeInput{PublicKey: origin, Name: "o", Role: types.RoleCompanion, RxTime: at, IngestNow: at},
+		}, at)
+		if err != nil || !isNew {
+			t.Fatalf("packet %s: isNew=%v err=%v", hash, isNew, err)
+		}
+		resolved := make([]*string, len(hops))
+		if _, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+			TransmissionID: id, ObserverIdx: &observer, SNR: fl(6.5), RSSI: fl(-88), Timestamp: at.Add(30 * time.Second)},
+			hops, resolved); err != nil || !inserted {
+			t.Fatalf("observation %s: inserted=%v err=%v", hash, inserted, err)
+		}
+		if _, err := db.RunNeighborRollup(ctx, at); err != nil {
+			t.Fatalf("rollup %s: %v", hash, err)
+		}
+	}
+	degrees := func() map[string]int {
+		t.Helper()
+		list, err := db.ListNodeDegrees(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int{}
+		for _, d := range list {
+			got[d.Pubkey] = d.Degree
+		}
+		return got
+	}
+
+	if got := degrees(); len(got) != 0 {
+		t.Fatalf("no links stored: degrees = %v, want none", got)
+	}
+
+	heardPath("ee001", "110001", dayOne, "aa", "bb")
+	heardPath("ee002", "110002", dayTwo, "aa", "bb")
+	heardPath("ee003", "110003", dayTwo.Add(time.Hour), "cc")
+	want := map[string]int{origin: 2, relayA: 2, relayB: 2, relayC: 2, observerKey: 2}
+	if got := degrees(); !reflect.DeepEqual(got, want) {
+		t.Errorf("degrees = %v, want %v: the same pair on two days counts once", got, want)
+	}
+
+	if removed, err := db.DeleteNodesByPubkeys(ctx, []string{relayA}); err != nil || removed != 1 {
+		t.Fatalf("delete relay a: removed=%d err=%v", removed, err)
+	}
+	want = map[string]int{origin: 1, relayB: 1, relayC: 2, observerKey: 2}
+	if got := degrees(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after deleting relay a: degrees = %v, want %v", got, want)
+	}
+}
+
+func TestListNeighborLinksNamesEveryObserverThatReportedAPathAndNoneForATrace(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := t.Context()
+	str := func(v string) *string { return &v }
+	day := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
+	at := day.Add(10 * time.Hour)
+
+	origin := "0f" + strings.Repeat("0", 62)
+	relay := "aa11" + strings.Repeat("0", 60)
+	observerOne := "e100" + strings.Repeat("0", 60)
+	observerTwo := "e200" + strings.Repeat("0", 60)
+
+	var observerIdx []int64
+	for _, key := range []string{observerOne, observerTwo} {
+		idx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{ID: key, Name: str("ob"), IATA: "BRU", LastSeen: at, IngestNow: at})
+		if err != nil {
+			t.Fatalf("observer %s: %v", key, err)
+		}
+		observerIdx = append(observerIdx, idx)
+	}
+	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: relay, Name: "relay", Role: types.RoleRepeater, RxTime: at, IngestNow: at}); err != nil {
+		t.Fatalf("relay: %v", err)
+	}
+	id, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		Hash: "ee001", RawHex: "110001", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: `{"name":"adv"}`,
+		Advert: &database.NodeInput{PublicKey: origin, Name: "o", Role: types.RoleCompanion, RxTime: at, IngestNow: at},
+	}, at)
+	if err != nil || !isNew {
+		t.Fatalf("packet: isNew=%v err=%v", isNew, err)
+	}
+	for i, idx := range observerIdx {
+		heard := at.Add(time.Duration(i+1) * time.Second)
+		if _, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+			TransmissionID: id, ObserverIdx: &idx, Timestamp: heard}, []string{"aa"}, []*string{nil}); err != nil || !inserted {
+			t.Fatalf("observation %d: inserted=%v err=%v", i, inserted, err)
+		}
+	}
+	if _, err := db.RunNeighborRollup(ctx, at); err != nil {
+		t.Fatalf("rollup: %v", err)
+	}
+
+	links, err := db.ListNeighborLinks(ctx, day, day.AddDate(0, 0, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKind := map[neighbors.Kind]neighbors.Link{}
+	for _, l := range links {
+		if l.Kind == neighbors.LastHop {
+			if !slices.Equal(l.Observers, []string{l.Receiver}) {
+				t.Errorf("last hop to %s: observers = %v, want just the receiver", l.Receiver, l.Observers)
+			}
+			continue
+		}
+		byKind[l.Kind] = l
+	}
+	first := byKind[neighbors.FirstHop]
+	if first.Transmissions != 1 || first.Observations != 2 {
+		t.Errorf("first hop: %d transmissions and %d observations, want 1 and 2", first.Transmissions, first.Observations)
+	}
+	if want := []string{observerOne, observerTwo}; !slices.Equal(first.Observers, want) {
+		t.Errorf("first hop observers = %v, want %v", first.Observers, want)
 	}
 }

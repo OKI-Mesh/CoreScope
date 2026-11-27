@@ -6,9 +6,12 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
+	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -20,15 +23,14 @@ type Store struct {
 	sampleIntervalSec int
 	backfillWg        sync.WaitGroup
 
-	// prefixIdx holds the prefix → pubkey index used by the
-	// resolved_path writer (#1547). Rebuilt on startup and once per
-	// neighbor-edges builder tick (60s).
-	prefixIdx prefixIdxHolder
+	// resolver names the node each hop of a path stands for, from the nodes and
+	// the stored neighbor links of the latest refresh (RefreshResolver).
+	resolver atomic.Pointer[neighbors.Resolver]
 
-	// neighborGraph holds the in-memory NeighborGraph snapshot used
-	// by the context-aware resolver (#1560). Rebuilt on startup and
-	// once per neighbor-edges builder tick (60s).
-	neighborGraph neighborGraphHolder
+	// neighborSettings and pathTrust shape the graph the resolver is built from.
+	// Both are set once at startup (SetNeighborSettings); nil means defaults.
+	neighborSettings *neighbors.Settings
+	pathTrust        *packetpath.TrustConfig
 
 	// relayTouched is the debounce map for touchRelayNodes:
 	// pubkey -> rxTime of the last last_seen write (#1598). Touched only on the ingest

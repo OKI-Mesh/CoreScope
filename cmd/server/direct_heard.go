@@ -1,30 +1,11 @@
-// Package main: direct-RF attribution for the node-health "Heard By" card.
+// Package main: the node-health "Heard By" card.
 //
-// An observer "heard" a node when it received that node's own transmission
-// off the air. That is a narrower relation than "saw a packet this node was
-// involved in", which is what the node-health card reported before this
-// file existed, and it is the only one for which the SNR and RSSI printed
-// next to an observer belong to the node the row names.
-//
-// The rule follows the firmware:
-//
-//   - Flood routes build the path up as they travel: a forwarding repeater
-//     appends its own hash before retransmitting (Mesh.cpp:349). The last
-//     hop is therefore the node whose transmission the observer received.
-//   - Direct routes carry the REMAINING route, not the travelled one. A
-//     forwarder matches itself against the head of the path and calls
-//     removeSelfFromPath (Mesh.cpp:89,103) before retransmitting, so the
-//     node the observer heard is not in the path at all. Direct routes
-//     therefore never attribute.
-//   - An empty flood path means the observer received the originator's own
-//     transmission. Only ADVERTs carry the originator's pubkey in the
-//     clear, so other payload types with an empty path attribute to nobody.
-//   - A hop prefix that matches more than one node attributes to nobody.
-//     Path hop sizes are chosen by the originator (Packet.h:83,
-//     Mesh.cpp:649) and default to one byte, so a hop often matches many
-//     candidates. resolveWithContext guesses in that case; this file does
-//     not. The gate matches resolvePathForObsColdLoad: under-attribute
-//     rather than credit the wrong node.
+// An observer "heard" a node when it received that node's own transmission off
+// the air. That is a narrower relation than "saw a packet this node was involved
+// in", and it is the only one for which the SNR and RSSI printed next to an
+// observer belong to the node the row names. The rule that decides it is
+// transmissions.Heard; this file folds its answers over the store and renders
+// them.
 package main
 
 import (
@@ -32,9 +13,11 @@ import (
 	"log"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/types"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 )
 
 // directHeardAgg accumulates one observer's direct receptions of one node.
@@ -65,107 +48,23 @@ type HealthObserverRow struct {
 	CanRelay     *bool    `json:"can_relay"`
 }
 
-// lastPathHop returns the last quoted token of a path_json array, or "" when
-// there is none. It scans backwards rather than unmarshalling: the compute
-// pass runs over every observation in the store (2.9M on the reference
-// deployment) and only ever needs the final element.
-func lastPathHop(pathJSON string) string {
-	end := -1
-	for i := len(pathJSON) - 1; i >= 0; i-- {
-		if pathJSON[i] != '"' {
-			continue
-		}
-		if end < 0 {
-			end = i
-			continue
-		}
-		return pathJSON[i+1 : end]
-	}
-	return ""
-}
-
-// advertOriginPubkey returns the pubkey an ADVERT announces, or "" when the
-// transmission is not an ADVERT or carries no decodable pubkey. Mirrors the
-// field probing in trackAdvertPubkey.
-func advertOriginPubkey(tx *StoreTx) string {
-	if tx.PayloadType == nil || *tx.PayloadType != types.PayloadADVERT || tx.DecodedJSON == "" {
-		return ""
-	}
-	d := tx.ParsedDecoded()
-	if d == nil {
-		return ""
-	}
-	if v, ok := d["pubKey"].(string); ok && v != "" {
-		return strings.ToLower(v)
-	}
-	if v, ok := d["public_key"].(string); ok && v != "" {
-		return strings.ToLower(v)
-	}
-	return ""
-}
-
-// directHeardNode returns the lowercase pubkey of the node whose
-// transmission this observation received off the air, or "" when that cannot
-// be established. See the package comment for the rule and its firmware
-// grounding.
-func directHeardNode(tx *StoreTx, obs *StoreObs, pm *prefixMap) string {
-	if tx == nil || obs == nil || tx.RouteType == nil {
-		return ""
-	}
-	hop := lastPathHop(obs.PathJSON)
-	switch *tx.RouteType {
-	case types.RouteFlood, types.RouteTransportFlood:
-		// Handled below: empty path means the originator, otherwise the last
-		// hop is whoever was heard.
-	case types.RouteDirect, types.RouteTransportDirect:
-		// A direct route normally says nothing about the transmitter, because
-		// the forwarder calls removeSelfFromPath before retransmitting
-		// (firmware Mesh.cpp) and the path left behind is the REMAINING route.
-		//
-		// The exception is a zero hop. Mesh::sendZeroHop sets ROUTE_TYPE_DIRECT
-		// (its transport overload ROUTE_TYPE_TRANSPORT_DIRECT) and path_len = 0,
-		// commented there as "path_len of zero means Zero Hop". Repeaters send
-		// their periodic local advert that way (simple_repeater/MyMesh.cpp, the
-		// next_local_advert branch and sendSelfAdvertisement with flood=false),
-		// and so do companions. An ADVERT arriving on a direct route with an
-		// empty path therefore cannot have been forwarded: the observer heard
-		// the advertiser's own transmission, and the advert carries its pubkey
-		// in the clear. That is the strongest direct-RF evidence there is.
-		//
-		// Anything else direct still says nothing: a non-empty path is the
-		// remaining route, and advertOriginPubkey returns "" for every payload
-		// type other than ADVERT.
-		if hop == "" {
-			return advertOriginPubkey(tx)
-		}
-		return ""
-	default:
-		return ""
-	}
-	if hop == "" {
-		return advertOriginPubkey(tx)
-	}
-	if pm == nil {
-		return ""
-	}
-	candidates := pm.relayCandidates(hop)
-	if len(candidates) != 1 {
-		return ""
-	}
-	return strings.ToLower(candidates[0].PublicKey)
-}
-
 // buildDirectHeardIndex folds every observation of every transmission into
 // the node-to-observer aggregate. Pure over its arguments so it can be
 // tested and benchmarked without a store.
-func buildDirectHeardIndex(packets []*StoreTx, pm *prefixMap) directHeardIndex {
+func buildDirectHeardIndex(packets []*StoreTx, heard *transmissions.Heard) directHeardIndex {
 	idx := make(directHeardIndex, 256)
 	for _, tx := range packets {
+		reception := transmissions.Reception{
+			RouteType:   tx.RouteType,
+			PayloadType: tx.PayloadType,
+			Origin:      transmissions.AdvertOrigin(tx.PayloadType, tx.DecodedJSON),
+		}
 		for _, obs := range tx.Observations {
 			if obs.ObserverID == "" {
 				continue
 			}
-			pk := directHeardNode(tx, obs, pm)
+			reception.Path, reception.Observer = obs.PathJSON, obs.ObserverID
+			pk := heard.Node(reception)
 			if pk == "" {
 				continue
 			}
@@ -204,7 +103,8 @@ func (s *PacketStore) computeDirectHeard() directHeardIndex {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	_, pm := s.getCachedNodesAndPM()
-	return buildDirectHeardIndex(s.packets, pm)
+	resolver := neighbors.NewResolver(pm.directory, s.graph.Load())
+	return buildDirectHeardIndex(s.packets, transmissions.NewHeard(resolver, time.Now()))
 }
 
 // publishDirectHeard installs a snapshot for readers. Called by the

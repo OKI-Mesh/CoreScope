@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -123,7 +125,7 @@ func BenchmarkBuildDirectHeardIndex(b *testing.B) {
 	}
 
 	for b.Loop() {
-		_ = buildDirectHeardIndex(packets, pm)
+		_ = buildDirectHeardIndex(packets, transmissions.NewHeard(neighbors.NewResolver(pm.directory, nil), time.Now()))
 	}
 	_ = hopCount
 }

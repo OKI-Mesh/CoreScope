@@ -123,7 +123,7 @@ func TestNeighborGraphOptionsLogOnlyWhenDebugAffinityIsOn(t *testing.T) {
 	if quiet.MaxEdgeKm != neighbors.DefaultMaxEdgeKm {
 		t.Errorf("MaxEdgeKm = %v, want the default", quiet.MaxEdgeKm)
 	}
-	loud := (&PacketStore{config: &Config{DebugAffinity: true, NeighborGraph: &NeighborGraphConfig{MaxEdgeKm: 40}}}).neighborGraphOptions()
+	loud := (&PacketStore{config: &Config{DebugAffinity: true, NeighborGraph: &neighbors.Settings{MaxEdgeKm: 40}}}).neighborGraphOptions()
 	if loud.Log == nil {
 		t.Error("the graph does not log with debugAffinity")
 	}

@@ -57,6 +57,9 @@ type Link struct {
 	RSSI               Signal
 	FirstSeen          time.Time
 	LastSeen           time.Time
+	// Observers are the keys of the observers that reported the link that day,
+	// sorted. Empty for a trace, which no observer reported.
+	Observers []string
 }
 
 // Resolved reports whether both ends are known nodes.

@@ -44,11 +44,6 @@ var reconciliations = []reconciliation{
 		},
 	},
 	{
-		source: "neighbor_edges", target: "neighbor_edges",
-		loaded:    []string{"neighbor_edges: loaded"},
-		accounted: []string{"neighbor_edges: merged, keys collided after lowercasing"},
-	},
-	{
 		source: "observer_metrics", target: "observer_metrics",
 		loaded: []string{"observer_metrics: loaded"},
 		accounted: []string{

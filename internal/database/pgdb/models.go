@@ -198,13 +198,6 @@ type IataBoundary struct {
 	Boundary interface{}
 }
 
-type NeighborEdge struct {
-	NodeA    string
-	NodeB    string
-	Count    int32
-	LastSeen time.Time
-}
-
 type NeighborLinksDaily struct {
 	ID                 int64
 	Day                time.Time
@@ -227,6 +220,7 @@ type NeighborLinksDaily struct {
 	RssiMax            pgtype.Float8
 	FirstSeen          time.Time
 	LastSeen           time.Time
+	Observers          []string
 }
 
 type NetworkNodesDaily struct {
@@ -235,6 +229,7 @@ type NetworkNodesDaily struct {
 	ActiveNodes      int32
 	AllNodes         int32
 	ActiveWindowSecs int32
+	Estimated        bool
 }
 
 type NetworkRegionNodesDaily struct {
@@ -243,6 +238,7 @@ type NetworkRegionNodesDaily struct {
 	Role             string
 	ActiveNodes      int32
 	ActiveWindowSecs int32
+	Estimated        bool
 }
 
 type Node struct {

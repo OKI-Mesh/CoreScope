@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sync"
 	"time"
@@ -148,6 +149,40 @@ func (r *Runner) RunScopeAudit(ctx context.Context, now time.Time, windows ...sc
 		}
 	}
 	return first
+}
+
+// BackfillNetworkHistory estimates the network-size snapshots of the days
+// before the first real one, from the rollups the hourly job has just filled, and
+// logs what happened. It is part of RunOnce only: the scheduled jobs never need
+// it, since they take a real snapshot every day.
+func (r *Runner) BackfillNetworkHistory(ctx context.Context, now time.Time) error {
+	started := time.Now()
+	run, err := r.db.BackfillNetworkHistory(ctx, now, r.options)
+	r.metrics.record("network_backfill", jobResult(ctx, err, run.Skipped), started, time.Now())
+	switch {
+	case err != nil && ctx.Err() != nil:
+		log.Printf("[network] backfill stopped before the run finished")
+	case err != nil:
+		log.Printf("[network] backfill failed: %v", err)
+	case run.Skipped:
+		log.Printf("[network] backfill skipped: another runner holds the lock")
+	default:
+		log.Printf("[network] estimated the network history before %s", run.Before.Format("2006-01-02"))
+	}
+	return err
+}
+
+// RunOnce runs every job once, in the order Start begins them, and returns what
+// went wrong joined into one error. A job that fails does not stop the others.
+func (r *Runner) RunOnce(ctx context.Context, now time.Time) error {
+	return errors.Join(
+		r.RunRollup(ctx, now),
+		r.BackfillNetworkHistory(ctx, now),
+		r.RunNeighbors(ctx, now),
+		r.RefreshNodeRegions(ctx, now),
+		r.RunScopeAudit(ctx, now, scopes.Window1h, scopes.Window24h),
+		r.RunScopeAudit(ctx, now, scopes.Window7d),
+	)
 }
 
 // Start runs every job once at once, in the background so a large first rollup

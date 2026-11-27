@@ -7,6 +7,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgtest"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 // TestNeighborGraphRecomputerLoadsStoredLinks: the server builds its in-memory
@@ -75,7 +76,7 @@ func TestNeighborGraphReloadKeepsTheGraphWhenTheStoreCannotBeRead(t *testing.T) 
 
 // The graph covers the configured number of UTC days, today included.
 func TestNeighborGraphWindowEndsTomorrowAndStartsDaysBack(t *testing.T) {
-	store := &PacketStore{config: &Config{NeighborGraph: &NeighborGraphConfig{MaxAgeDays: 3}}}
+	store := &PacketStore{config: &Config{NeighborGraph: &neighbors.Settings{MaxAgeDays: 3}}}
 	at := time.Date(2026, 3, 10, 15, 30, 0, 0, time.UTC)
 	from, to := store.neighborGraphWindow(at)
 	if want := time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC); !from.Equal(want) {

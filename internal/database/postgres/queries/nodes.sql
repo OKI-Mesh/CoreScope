@@ -56,10 +56,10 @@ WHERE n.public_key = v.public_key
 -- name: DeleteNodesByPubkeys :execrows
 -- The deleted nodes are written to removed_nodes in the same statement, and the
 -- count returned is the number logged.
-WITH edges AS (
-    DELETE FROM neighbor_edges
-    WHERE node_a = ANY(sqlc.arg(pubkeys)::text[])
-       OR node_b = ANY(sqlc.arg(pubkeys)::text[])
+WITH links AS (
+    DELETE FROM neighbor_links_daily
+    WHERE sender = ANY(sqlc.arg(pubkeys)::text[])
+       OR receiver = ANY(sqlc.arg(pubkeys)::text[])
 ), regions AS (
     DELETE FROM node_declared_regions
     WHERE target = ANY(sqlc.arg(pubkeys)::text[])
@@ -70,9 +70,6 @@ WITH edges AS (
 )
 INSERT INTO removed_nodes (public_key, removed_at, name, role, lat, lon, first_seen, last_seen, advert_count)
 SELECT public_key, now(), name, role, lat, lon, first_seen, last_seen, advert_count FROM gone;
-
--- name: ListNodePublicKeys :many
-SELECT public_key FROM nodes;
 
 -- name: ListLocatedNodes :many
 SELECT public_key, lat::float8 AS lat, lon::float8 AS lon

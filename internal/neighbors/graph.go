@@ -62,6 +62,8 @@ type Edge struct {
 	// ambiguous.
 	Considered []string
 	Anchor     string
+	// Observers are the keys of the observers that reported the edge, sorted.
+	Observers []string
 	// CountsByMode tallies transmissions by the hop size in bytes, 1 to 3, with
 	// bucket 0 for links that name both ends by key. The values add up to
 	// Transmissions. A 1-byte prefix collides about 8-way across a typical mesh
@@ -114,6 +116,7 @@ func (e *Edge) add(l Link) {
 		e.LastSeen = l.LastSeen
 	}
 	e.SNR = e.SNR.Merge(l.SNR)
+	e.Observers = unionKeys(e.Observers, l.Observers)
 	e.CountsByMode[modeOf(l)] += l.Transmissions
 }
 
@@ -129,6 +132,7 @@ func (e *Edge) merge(o *Edge) {
 		e.LastSeen = o.LastSeen
 	}
 	e.SNR = e.SNR.Merge(o.SNR)
+	e.Observers = unionKeys(e.Observers, o.Observers)
 	for mode, n := range o.CountsByMode {
 		e.CountsByMode[mode] += n
 	}
@@ -567,4 +571,14 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// unionKeys is the sorted keys of a and b, each once.
+func unionKeys(a, b []string) []string {
+	if len(b) == 0 {
+		return a
+	}
+	out := slices.Concat(a, b)
+	slices.Sort(out)
+	return slices.Compact(out)
 }

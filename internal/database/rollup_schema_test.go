@@ -176,7 +176,7 @@ func TestRollupDayKeysTreatANullScopeAsOneValue(t *testing.T) {
 		{"idx_relay_stats_daily_key", `INSERT INTO relay_stats_daily (day, node_pubkey, payload_type, scope_name, observations) VALUES ('2026-03-01', 'aa', 4, NULL, 1)`},
 		{"idx_discovery_stats_daily_key", `INSERT INTO discovery_stats_daily (day, subtype, node_pubkey, node_type, transmissions, observations, ctrl_snr_x4_count) VALUES ('2026-03-01', 'DISCOVER_REQ', NULL, NULL, 1, 1, 0)`},
 		{"idx_discovery_responders_daily_key", `INSERT INTO discovery_responders_daily (day, tag, node_pubkey, node_type, responses, snr_x4_count) VALUES ('2026-03-01', 1, NULL, NULL, 1, 0)`},
-		{"idx_neighbor_links_daily_key", `INSERT INTO neighbor_links_daily (day, kind, sender, receiver, transmissions, observations, snr_count, rssi_count, first_seen, last_seen) VALUES ('2026-03-01', 'zero_hop', '` + strings.Repeat("a", 64) + `', '` + strings.Repeat("b", 64) + `', 1, 1, 0, 0, '2026-03-01 10:00:00+00', '2026-03-01 10:00:00+00')`},
+		{"idx_neighbor_links_daily_key", `INSERT INTO neighbor_links_daily (day, kind, sender, receiver, transmissions, observations, snr_count, rssi_count, first_seen, last_seen, observers) VALUES ('2026-03-01', 'zero_hop', '` + strings.Repeat("a", 64) + `', '` + strings.Repeat("b", 64) + `', 1, 1, 0, 0, '2026-03-01 10:00:00+00', '2026-03-01 10:00:00+00', ARRAY['` + strings.Repeat("b", 64) + `'])`},
 		{"idx_scope_code_stats_hourly_key", `INSERT INTO scope_code_stats_hourly (hour, route_type, code1, scope_name, transmissions, observations) VALUES ('2026-03-01 10:00:00+00', 0, NULL, NULL, 1, 1)`},
 	} {
 		if _, err := db.Pool().Exec(ctx, c.statement); err != nil {
@@ -232,10 +232,19 @@ func TestNeighborLinksRejectBadRows(t *testing.T) {
 	c := "'" + strings.Repeat("c", 64) + "'"
 	const unmeasured = "1, 1, 0, NULL, NULL, NULL, 0, NULL, NULL, NULL"
 	const noTimes = "'2026-03-01 10:00:00+00', '2026-03-01 10:00:00+00'"
-	link := func(kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts, times string) string {
+	reported := func(kind, receiver string) string {
+		if kind == "'zero_hop'" || kind == "'last_hop'" {
+			return "ARRAY[" + receiver + "]"
+		}
+		return "'{}'"
+	}
+	observing := func(observers, kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts, times string) string {
 		return `INSERT INTO neighbor_links_daily (day, kind, sender, receiver, sender_prefix, receiver_prefix, sender_candidates, receiver_candidates,
-			transmissions, observations, snr_count, snr_sum, snr_min, snr_max, rssi_count, rssi_sum, rssi_min, rssi_max, first_seen, last_seen)
-			VALUES ('2026-03-01', ` + strings.Join([]string{kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts, times}, ", ") + `)`
+			transmissions, observations, snr_count, snr_sum, snr_min, snr_max, rssi_count, rssi_sum, rssi_min, rssi_max, first_seen, last_seen, observers)
+			VALUES ('2026-03-01', ` + strings.Join([]string{kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts, times, observers}, ", ") + `)`
+	}
+	link := func(kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts, times string) string {
+		return observing(reported(kind, receiver), kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts, times)
 	}
 	cases := []struct{ name, statement, constraint string }{
 		{"unknown kind", link("'sideways'", a, b, "'aa'", "'bb'", "'{}', '{}'", unmeasured, noTimes), "neighbor_links_daily_kind"},
@@ -263,6 +272,13 @@ func TestNeighborLinksRejectBadRows(t *testing.T) {
 		{"SNR measured more than observed", link("'last_hop'", "NULL", b, "'aa'", "NULL", "'{}', '{}'", "1, 1, 2, 1, 1, 1, 0, NULL, NULL, NULL", noTimes), "neighbor_links_daily_counts"},
 		{"SNR sum without a count", link("'last_hop'", "NULL", b, "'aa'", "NULL", "'{}', '{}'", "1, 1, 0, 1, NULL, NULL, 0, NULL, NULL, NULL", noTimes), "neighbor_links_daily_snr_shape"},
 		{"RSSI minimum without a count", link("'last_hop'", "NULL", b, "'aa'", "NULL", "'{}', '{}'", "1, 1, 0, NULL, NULL, NULL, 0, NULL, -90, NULL", noTimes), "neighbor_links_daily_rssi_shape"},
+		{"observer that is not a key", observing("ARRAY['zz']", "'first_hop'", a, b, "NULL", "'bb'", "'{}', '{}'", unmeasured, noTimes), "neighbor_links_daily_observers_keys"},
+		{"observer key in upper case", observing("ARRAY['"+strings.Repeat("C", 64)+"']", "'first_hop'", a, b, "NULL", "'bb'", "'{}', '{}'", unmeasured, noTimes), "neighbor_links_daily_observers_keys"},
+		{"observer that is null", observing("ARRAY[NULL]::text[]", "'first_hop'", a, b, "NULL", "'bb'", "'{}', '{}'", unmeasured, noTimes), "neighbor_links_daily_observers_keys"},
+		{"more observers than observations", observing("ARRAY["+a+", "+c+"]", "'first_hop'", a, b, "NULL", "'bb'", "'{}', '{}'", unmeasured, noTimes), "neighbor_links_daily_observers_count"},
+		{"trace-hop link with an observer", observing("ARRAY["+c+"]", "'trace_hop'", a, b, "'aa'", "'bb'", "'{}', '{}'", "1, 1, 1, 1, 1, 1, 0, NULL, NULL, NULL", noTimes), "neighbor_links_daily_observers_trace"},
+		{"zero-hop link reported by another observer", observing("ARRAY["+c+"]", "'zero_hop'", a, b, "NULL", "NULL", "'{}', '{}'", unmeasured, noTimes), "neighbor_links_daily_observers_receiver"},
+		{"last-hop link with no observer", observing("'{}'", "'last_hop'", a, b, "'aa'", "NULL", "'{}', '{}'", unmeasured, noTimes), "neighbor_links_daily_observers_receiver"},
 		{"first seen after last seen", link("'zero_hop'", a, b, "NULL", "NULL", "'{}', '{}'", unmeasured, "'2026-03-01 11:00:00+00', '2026-03-01 10:00:00+00'"), "neighbor_links_daily_seen"},
 	}
 	for _, c := range cases {
@@ -285,14 +301,23 @@ func TestNeighborLinksAcceptEachKindWithItsEnds(t *testing.T) {
 	const measured = "1, 1, 1, 5, 5, 5, 1, -90, -90, -90"
 	const snrOnly = "1, 1, 1, 5, 5, 5, 0, NULL, NULL, NULL"
 	const times = "'2026-03-01 10:00:00+00', '2026-03-01 10:00:00+00'"
-	link := func(kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts string) string {
+	observing := func(observers, kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts string) string {
 		return `INSERT INTO neighbor_links_daily (day, kind, sender, receiver, sender_prefix, receiver_prefix, sender_candidates, receiver_candidates,
-			transmissions, observations, snr_count, snr_sum, snr_min, snr_max, rssi_count, rssi_sum, rssi_min, rssi_max, first_seen, last_seen)
-			VALUES ('2026-03-01', ` + strings.Join([]string{kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts, times}, ", ") + `)`
+			transmissions, observations, snr_count, snr_sum, snr_min, snr_max, rssi_count, rssi_sum, rssi_min, rssi_max, first_seen, last_seen, observers)
+			VALUES ('2026-03-01', ` + strings.Join([]string{kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts, times, observers}, ", ") + `)`
+	}
+	link := func(kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts string) string {
+		observers := "'{}'"
+		if kind == "'zero_hop'" || kind == "'last_hop'" {
+			observers = "ARRAY[" + receiver + "]"
+		}
+		return observing(observers, kind, sender, receiver, senderPrefix, receiverPrefix, candidates, counts)
 	}
 	for name, statement := range map[string]string{
 		"zero hop":                        link("'zero_hop'", a, b, "NULL", "NULL", "'{}', '{}'", measured),
 		"first hop resolved":              link("'first_hop'", a, b, "NULL", "'bb'", "'{}', '{}'", unmeasured),
+		"first hop with an observer":      observing("ARRAY["+c+"]", "'first_hop'", a, b, "NULL", "'bb'", "'{}', '{}'", unmeasured),
+		"mid hop with two observers":      observing("ARRAY["+a+", "+b+"]", "'mid_hop'", a, "NULL", "'aa'", "'bb'", "'{}', ARRAY["+b+", "+c+"]", "2, 2, 0, NULL, NULL, NULL, 0, NULL, NULL, NULL"),
 		"first hop with candidates":       link("'first_hop'", a, "NULL", "NULL", "'cc'", "'{}', ARRAY["+b+", "+c+"]", unmeasured),
 		"first hop that names no one":     link("'first_hop'", a, "NULL", "NULL", "'dd'", "'{}', '{}'", unmeasured),
 		"mid hop with an open receiver":   link("'mid_hop'", a, "NULL", "'aa'", "'bb'", "'{}', ARRAY["+b+", "+c+"]", unmeasured),

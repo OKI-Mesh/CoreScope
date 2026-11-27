@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 func seedEverything(t *testing.T) *Source {
@@ -20,10 +19,6 @@ func seedEverything(t *testing.T) *Source {
 		`INSERT INTO observations (id, transmission_id, observer_idx, path_json, timestamp, raw_hex) VALUES
 			(1, 1, 1, '["AA"]', 1773532800, '010199AA99'),
 			(2, 1, 2, '[]', 1773532801, NULL)`,
-		`INSERT INTO neighbor_edges (node_a, node_b, count, last_seen) VALUES
-			('AA01', 'BB02', 3, '2026-03-01T00:00:00Z'),
-			('aa01', 'bb02', 2, '2026-03-02T00:00:00Z'),
-			('bb02', 'ffff', NULL, NULL)`,
 		`INSERT INTO observer_metrics (observer_id, timestamp, noise_floor, battery_mv) VALUES
 			('AB01', '2026-03-01T00:00:00Z', -110.5, 4000),
 			('ab01', '2026-03-01T00:00:00Z', -111, 4001),
@@ -46,9 +41,6 @@ func TestLoadEndToEnd(t *testing.T) {
 	}
 
 	counts := map[string]int64{
-		"neighbor_edges: loaded":                                         2,
-		"neighbor_edges: merged, keys collided after lowercasing":        1,
-		"neighbor_edges: no last_seen, set to the epoch":                 1,
 		"observer_metrics: loaded":                                       2,
 		"observer_metrics: duplicate after lowercasing, dropped":         1,
 		"observer_metrics: skipped, observer not loaded":                 1,
@@ -62,23 +54,6 @@ func TestLoadEndToEnd(t *testing.T) {
 		if got := report.Count(name); got != want {
 			t.Errorf("report %q = %d, want %d", name, got, want)
 		}
-	}
-
-	var edgeCount int64
-	var edgeSeen time.Time
-	if err := tx.QueryRow(ctx, `SELECT count, last_seen FROM neighbor_edges WHERE node_a = 'aa01' AND node_b = 'bb02'`).Scan(&edgeCount, &edgeSeen); err != nil {
-		t.Fatalf("merged edge: %v", err)
-	}
-	if edgeCount != 5 || !edgeSeen.Equal(time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)) {
-		t.Errorf("merged edge = (%d, %v), want (5, 2026-03-02)", edgeCount, edgeSeen)
-	}
-	var unknownSeen time.Time
-	var unknownCount int64
-	if err := tx.QueryRow(ctx, `SELECT count, last_seen FROM neighbor_edges WHERE node_b = 'ffff'`).Scan(&unknownCount, &unknownSeen); err != nil {
-		t.Fatalf("unknown-endpoint edge: %v", err)
-	}
-	if unknownCount != 1 || !unknownSeen.Equal(epoch) {
-		t.Errorf("edge with no data = (%d, %v), want (1, epoch)", unknownCount, unknownSeen)
 	}
 
 	type drop struct {
@@ -125,12 +100,12 @@ func TestValidateCatchesMissingRows(t *testing.T) {
 	if err := load(ctx, src, tx, Cutoff{}, report); err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM neighbor_edges WHERE node_b = 'ffff'`); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM dropped_packets WHERE id = 9`); err != nil {
 		t.Fatalf("tamper: %v", err)
 	}
 	err := validate(ctx, src, tx, Cutoff{}, newRollups(), report)
-	if err == nil || !strings.Contains(err.Error(), "neighbor_edges") {
-		t.Fatalf("validate = %v, want an error naming neighbor_edges", err)
+	if err == nil || !strings.Contains(err.Error(), "dropped_packets") {
+		t.Fatalf("validate = %v, want an error naming dropped_packets", err)
 	}
 }
 

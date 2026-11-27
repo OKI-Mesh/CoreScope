@@ -2104,8 +2104,8 @@ paths:
         the hop count its flood.max check saw (the node's zero-based index in
         the path) and tags: flood, scoped or unscoped, advert. DIRECT packets
         are excluded. Every observation in the window is read. A colliding path
-        prefix is attributed only when the previous hop's neighbor_edges
-        neighbors leave this node as the one candidate; the server's
+        prefix is attributed only when the previous hop's stored
+        neighbor links leave this node as the one candidate; the server's
         resolved-path pick is not used. Packets that carry this node's prefix
         but cannot be attributed are counted in ambiguous.
       parameters:

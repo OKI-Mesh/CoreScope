@@ -206,17 +206,6 @@ CREATE TABLE IF NOT EXISTS dropped_packets (
 
 CREATE INDEX IF NOT EXISTS idx_dropped_packets_dropped_at ON dropped_packets (dropped_at DESC, id DESC);
 
--- Undirected: one row per pair, node_a <= node_b, with one count and one
--- last_seen for the pair. It does not say who heard whom, so it cannot show
--- that a link is one-way; the directed history (epic 1.6) is a separate table.
-CREATE TABLE IF NOT EXISTS neighbor_edges (
-    node_a     TEXT NOT NULL,
-    node_b     TEXT NOT NULL,
-    count      INTEGER NOT NULL DEFAULT 1,
-    last_seen  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (node_a, node_b)
-);
-
 CREATE TABLE IF NOT EXISTS client_rx_observations (
     id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     rx_pubkey      TEXT NOT NULL,
@@ -585,7 +574,10 @@ CREATE TABLE IF NOT EXISTS trace_stats_daily (
 -- one on either end is not stored. Rows are never rewritten after the day is rolled.
 -- transmissions counts distinct packets and observations counts the copies
 -- observers reported, so a packet heard by ten observers is 1 and 10; a trace counts
--- once for each link it measured. SNR and RSSI are the receiver's reception:
+-- once for each link it measured. observers lists, sorted, the observers that reported
+-- the link that day, by key: for zero_hop and last_hop only the receiver, for first_hop
+-- and mid_hop the observers whose copies carried the path, and none for trace_hop,
+-- which no observer reported. SNR and RSSI are the receiver's reception:
 -- zero_hop and last_hop have both (the observer is the receiver), trace_hop has SNR
 -- only, first_hop and mid_hop have neither.
 CREATE TABLE IF NOT EXISTS neighbor_links_daily (
@@ -610,6 +602,7 @@ CREATE TABLE IF NOT EXISTS neighbor_links_daily (
     rssi_max         DOUBLE PRECISION,
     first_seen       TIMESTAMPTZ NOT NULL,
     last_seen        TIMESTAMPTZ NOT NULL,
+    observers        TEXT[] NOT NULL DEFAULT '{}',
     CONSTRAINT neighbor_links_daily_ends_by_kind CHECK (CASE kind
         WHEN 'zero_hop'  THEN sender IS NOT NULL AND receiver IS NOT NULL AND sender_prefix IS NULL AND receiver_prefix IS NULL
         WHEN 'first_hop' THEN sender IS NOT NULL AND sender_prefix IS NULL AND receiver_prefix IS NOT NULL
@@ -632,7 +625,11 @@ CREATE TABLE IF NOT EXISTS neighbor_links_daily (
     CONSTRAINT neighbor_links_daily_trace_signal CHECK (kind <> 'trace_hop' OR rssi_count = 0),
     CONSTRAINT neighbor_links_daily_snr_shape CHECK ((snr_count = 0) = (snr_sum IS NULL AND snr_min IS NULL AND snr_max IS NULL)),
     CONSTRAINT neighbor_links_daily_rssi_shape CHECK ((rssi_count = 0) = (rssi_sum IS NULL AND rssi_min IS NULL AND rssi_max IS NULL)),
-    CONSTRAINT neighbor_links_daily_seen CHECK (first_seen <= last_seen)
+    CONSTRAINT neighbor_links_daily_seen CHECK (first_seen <= last_seen),
+    CONSTRAINT neighbor_links_daily_observers_keys CHECK (array_position(observers, NULL) IS NULL AND array_to_string(observers, '') ~ '^([0-9a-f]{64})*$'),
+    CONSTRAINT neighbor_links_daily_observers_count CHECK (cardinality(observers) <= observations),
+    CONSTRAINT neighbor_links_daily_observers_trace CHECK (kind <> 'trace_hop' OR observers = '{}'),
+    CONSTRAINT neighbor_links_daily_observers_receiver CHECK (kind NOT IN ('zero_hop', 'last_hop') OR observers = ARRAY[receiver])
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_neighbor_links_daily_key
     ON neighbor_links_daily (day, kind, sender, receiver, sender_prefix, receiver_prefix) NULLS NOT DISTINCT;
@@ -892,7 +889,11 @@ CREATE TABLE IF NOT EXISTS observer_metrics_hourly (
 
 -- The state of the network, one snapshot a day. "Active" means heard within
 -- active_window_secs of the snapshot. The nodes table keeps only the latest
--- state, so this history cannot be rebuilt. A node heard in several regions
+-- state, so a real snapshot cannot be rebuilt. For days before the first one,
+-- the job derives an estimate from node_stats_daily, observer_heard_daily and
+-- the node first_seen and removed_at dates, and marks it estimated: a node
+-- counts as active when an ADVERT of it was heard on a day inside the window,
+-- and a node's role is the role it has now. A node heard in several regions
 -- counts in each, so region rows do not sum to the network total.
 CREATE TABLE IF NOT EXISTS network_nodes_daily (
     day                 DATE NOT NULL,
@@ -900,6 +901,7 @@ CREATE TABLE IF NOT EXISTS network_nodes_daily (
     active_nodes        INTEGER NOT NULL CHECK (active_nodes >= 0),
     all_nodes           INTEGER NOT NULL CHECK (all_nodes >= active_nodes),
     active_window_secs  INTEGER NOT NULL CHECK (active_window_secs > 0),
+    estimated           BOOLEAN NOT NULL DEFAULT false,
     PRIMARY KEY (day, role)
 );
 CREATE TABLE IF NOT EXISTS network_region_nodes_daily (
@@ -908,6 +910,7 @@ CREATE TABLE IF NOT EXISTS network_region_nodes_daily (
     role                TEXT NOT NULL,
     active_nodes        INTEGER NOT NULL CHECK (active_nodes >= 0),
     active_window_secs  INTEGER NOT NULL CHECK (active_window_secs > 0),
+    estimated           BOOLEAN NOT NULL DEFAULT false,
     PRIMARY KEY (day, iata, role)
 );
 
@@ -979,8 +982,6 @@ CREATE INDEX IF NOT EXISTS idx_cro_forwarder ON client_rx_observations(forwarder
 CREATE INDEX IF NOT EXISTS idx_cro_scope ON client_rx_observations(scope_name, rx_at);
 CREATE INDEX IF NOT EXISTS idx_ndr_target ON node_declared_regions(target, observed_at);
 CREATE INDEX IF NOT EXISTS idx_ndr_prune ON node_declared_regions(observed_at) WHERE source = 'client';
-CREATE INDEX IF NOT EXISTS idx_neighbor_edges_node_b ON neighbor_edges(node_b);
-CREATE INDEX IF NOT EXISTS idx_neighbor_edges_last_seen ON neighbor_edges(last_seen);
 CREATE INDEX IF NOT EXISTS idx_observers_iata ON observers(iata) WHERE iata IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_iata_boundaries_iata ON iata_boundaries(iata);
 CREATE INDEX IF NOT EXISTS idx_iata_boundaries_boundary ON iata_boundaries USING GIST (boundary);
@@ -1024,7 +1025,6 @@ DROP TABLE IF EXISTS observation_frames;
 DROP TABLE IF EXISTS observations;
 DROP TABLE IF EXISTS observer_metrics;
 DROP TABLE IF EXISTS dropped_packets;
-DROP TABLE IF EXISTS neighbor_edges;
 DROP TABLE IF EXISTS client_rx_observations;
 DROP TABLE IF EXISTS client_rf_samples;
 DROP TABLE IF EXISTS client_receptions;

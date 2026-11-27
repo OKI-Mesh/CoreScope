@@ -37,6 +37,7 @@ func (db *DB) ListNeighborLinks(ctx context.Context, from, to time.Time) ([]neig
 			RSSI:               neighbors.Signal{Count: r.RssiCount, Sum: r.RssiSum, Min: r.RssiMin, Max: r.RssiMax},
 			FirstSeen:          r.FirstSeen.UTC(),
 			LastSeen:           r.LastSeen.UTC(),
+			Observers:          candidatesOrNil(r.Observers),
 		}
 	}
 	return links, nil
@@ -64,4 +65,24 @@ func (db *DB) ListNodePubkeysByRegion(ctx context.Context, regionParam string) (
 		return nil, fmt.Errorf("list nodes for region %q: %w", regionParam, err)
 	}
 	return keys, nil
+}
+
+// NodeDegree is how many distinct nodes a node has been linked to.
+type NodeDegree struct {
+	Pubkey string
+	Degree int
+}
+
+// ListNodeDegrees returns the degree of every node that appears in a stored link
+// with both ends known, counted over every stored day.
+func (db *DB) ListNodeDegrees(ctx context.Context) ([]NodeDegree, error) {
+	rows, err := db.q.ListNodeDegrees(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]NodeDegree, len(rows))
+	for i, r := range rows {
+		out[i] = NodeDegree{Pubkey: r.Pubkey, Degree: int(r.Degree)}
+	}
+	return out, nil
 }

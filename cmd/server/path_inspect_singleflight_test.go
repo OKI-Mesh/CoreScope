@@ -11,7 +11,7 @@ import (
 
 // TestEnsureNeighborGraph_Singleflight (issue #1203 Pair A) asserts that N
 // concurrent callers over a stale graph trigger at most ONE buildGraphFn
-// invocation. On master the handler spawns one BuildFromStore goroutine per
+// invocation. On master the handler spawns one graph-build goroutine per
 // request — wasted CPU and the rebuild-storm that produces the 503 loop.
 //
 // Anti-tautology: revert singleflight and this test fails (it observes 10).
