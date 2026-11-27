@@ -1082,7 +1082,7 @@ func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
 		// issuing per-hop DB queries (fixes N+1 pattern, see #369).
 		var candidates []api.HopCandidate
 		if pm != nil {
-			if matched, ok := pm.m[hopLower]; ok {
+			if matched := pm.matching(hopLower); len(matched) > 0 {
 				for _, ni := range matched {
 					// Skip blacklisted nodes from resolution results.
 					if s.cfg != nil && s.cfg.IsBlacklisted(ni.PublicKey) {

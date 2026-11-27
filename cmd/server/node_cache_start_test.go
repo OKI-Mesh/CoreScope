@@ -42,12 +42,12 @@ func TestStartNodeCache_PopulatesSnapshotBeforeReturning(t *testing.T) {
 		t.Fatalf("want 2 nodes as soon as StartNodeCache returns, got %d", len(nodes))
 	}
 	for _, prefix := range []string{"a1", "a1b2"} {
-		got := pm.m[prefix]
+		got := pm.matching(prefix)
 		if len(got) != 1 || got[0].PublicKey != pubkeyA {
 			t.Errorf("prefix %s: want only %s, got %+v", prefix, pubkeyA, got)
 		}
 	}
-	if got := pm.m["c3"]; len(got) != 1 || got[0].PublicKey != pubkeyB {
+	if got := pm.matching("c3"); len(got) != 1 || got[0].PublicKey != pubkeyB {
 		t.Errorf("prefix c3: want only %s, got %+v", pubkeyB, got)
 	}
 }

@@ -185,3 +185,21 @@ func TestPathPicksTheOnlyCandidateLeftAfterSetAsideNodesOnThePath(t *testing.T) 
 		t.Errorf("Path = %v", got)
 	}
 }
+
+func TestDirectoryMatchingKeepsListenersThatCandidatesDrops(t *testing.T) {
+	list := []nodes.Node{relay("aa11", 1, nil, nil), relay("aa22", 1, nil, nil), companion("aa44")}
+	d := neighbors.NewDirectory(list, []string{key("aa22")})
+
+	if got := d.Matching("aa"); !slices.Equal(got, []string{key("aa11"), key("aa22")}) {
+		t.Errorf("Matching(aa) = %v, want both relays, the listener included and the companion left out", got)
+	}
+	if got := d.Candidates("aa"); !slices.Equal(got, []string{key("aa11")}) {
+		t.Errorf("Candidates(aa) = %v, want the listener left out", got)
+	}
+	if got := d.Matching("AA2"); len(got) != 0 {
+		t.Errorf("an odd-length hop names a node: %v", got)
+	}
+	if got := d.Matching("AA22"); !slices.Equal(got, []string{key("aa22")}) {
+		t.Errorf("Matching(AA22) = %v, want the match whatever the case", got)
+	}
+}

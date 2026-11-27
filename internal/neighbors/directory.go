@@ -55,6 +55,16 @@ func (d *Directory) Relays(key string) bool {
 	return !listener
 }
 
+// Matching lists, in key order, every node of a relay role whose key starts
+// with the hop, listeners included. Candidates is the subset that can be a hop
+// on a path; Matching is for the callers that must see a node whether or not it
+// relays, such as hiding a blacklisted node. A hop that is not whole bytes (an
+// odd number of characters) names no node. The slice belongs to the index:
+// callers must not change it.
+func (d *Directory) Matching(hop string) []string {
+	return d.relays.Matches(hop)
+}
+
 // Candidates lists, in order, the keys of the nodes a hop could name.
 func (d *Directory) Candidates(hop string) []string {
 	matches := d.relays.Matches(hop)

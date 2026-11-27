@@ -821,17 +821,16 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		return r
 	}
 	// nodeByPK caches pubkey → *nodeInfo lookups when rendering canonical
-	// resolved_path entries. Cheap O(1) hit against pm.m (the prefix map
-	// stores the full pubkey as a key for pubkeys >= maxPrefixLen).
+	// resolved_path entries. A map hit on the full public key.
 	nodeByPK := make(map[string]*nodeInfo)
 	lookupNode := func(pk string) *nodeInfo {
 		key := strings.ToLower(pk)
 		if cached, ok := nodeByPK[key]; ok {
 			return cached
 		}
-		// Use plain resolve(); we have the full pubkey, no ambiguity.
-		n := pm.resolve(key)
-		if n == nil || !strings.EqualFold(n.PublicKey, key) {
+		// We have the full pubkey, so there is no ambiguity.
+		n := pm.node(key)
+		if n == nil {
 			// Full pubkey may not be present in pm (role filter, eviction).
 			// Fall through with nil; caller renders prefix-only entry.
 			nodeByPK[key] = nil
@@ -925,18 +924,17 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 				// #1352 guard helper. We treat as "unique/safe" when the
 				// hop's prefix candidate set has EXACTLY ONE member: no
 				// sibling collision, so the biased resolver had no choice
-				// to bias. len(pm.m[lowerHop]) == 0 is also accepted as
+				// to bias. No match at all is also accepted as
 				// safe-by-default in the resolvable arm because the
 				// resolver returned a non-nil candidate from somewhere
-				// (e.g. a full-pubkey hop longer than maxPrefixLen, or a
-				// hop indexed under a different prefix length); there's
-				// no collision to resolve away. In the unresolvable arm
+				// (e.g. a full-pubkey hop); there's no collision to resolve
+				// away. In the unresolvable arm
 				// below, len==0 is the ONLY reachable case (resolveHop
-				// returns nil iff pm.m[lowerHop] is empty — see
+				// returns nil iff the hop matches no node — see
 				// resolveWithContext priority chain), so the guard there
 				// is intentionally permissive on len==0 and the
 				// `preconfirmed ||` clause is the meaningful gate.
-				uniquePrefix := len(pm.m[lowerHop]) <= 1
+				uniquePrefix := len(pm.matchingKeys(lowerHop)) <= 1
 				if resolved != nil {
 					entry.Name = resolved.Name
 					entry.Pubkey = ptr(resolved.PublicKey)

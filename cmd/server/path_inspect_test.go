@@ -317,23 +317,21 @@ func BenchmarkBeamSearch(b *testing.B) {
 	// Setup: 100 nodes, 10-hop prefix input, realistic neighbor graph.
 	// Anti-tautology: removing beam pruning makes this ~625x slower.
 	store := &PacketStore{}
-	pm := &prefixMap{m: make(map[string][]nodeInfo)}
 	var links []neighbors.Link
 	nodes := make([]nodeInfo, 100)
 
 	now := time.Now()
 	for i := 0; i < 100; i++ {
-		pk := fmt.Sprintf("%064x", i)
-		prefix := fmt.Sprintf("%02x", i%256)
+		pk := fmt.Sprintf("%02x%062x", i, i)
 		node := nodeInfo{PublicKey: pk, Name: fmt.Sprintf("Node%d", i), Role: "repeater", Lat: 37.0 + float64(i)*0.01, Lon: -122.0 + float64(i)*0.01}
 		nodes[i] = node
-		pm.m[prefix] = append(pm.m[prefix], node)
 		// Add neighbor edges to create a connected graph.
 		if i > 0 {
-			prevPK := fmt.Sprintf("%064x", i-1)
+			prevPK := fmt.Sprintf("%02x%062x", i-1, i-1)
 			links = append(links, heardLink(prevPK, pk, 10, now))
 		}
 	}
+	pm := buildPrefixMap(nodes)
 	graph := graphFrom(nil, links...)
 
 	// 10-hop input using prefixes that map to multiple candidates.
