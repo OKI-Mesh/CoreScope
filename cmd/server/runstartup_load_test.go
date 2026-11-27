@@ -19,6 +19,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -275,8 +276,7 @@ func TestLoadBackgroundChunks_PanicsOnOldestLoadedEmpty_Invariant(t *testing.T) 
 	})
 	store.mu.Lock()
 	store.packets = append(store.packets, &StoreTx{
-		ID: 1, Hash: "deadbeef", FirstSeen: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
-	})
+		Transmission: transmissions.Transmission{ID: 1, Hash: "deadbeef", FirstSeen: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}})
 	store.oldestLoaded = time.Time{}
 	store.mu.Unlock()
 

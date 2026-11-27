@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -134,10 +135,7 @@ func ingestAdvert(t *testing.T, s *PacketStore, hash, decodedJSON string) {
 	t.Helper()
 	pt := types.PayloadADVERT
 	tx := &StoreTx{
-		Hash:        hash,
-		FirstSeen:   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		PayloadType: &pt,
-		DecodedJSON: decodedJSON,
+		Transmission: transmissions.Transmission{Hash: hash, FirstSeen: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), PayloadType: pt, DecodedJSON: decodedJSON},
 	}
 	s.mu.Lock()
 	s.packets = append(s.packets, tx)
@@ -196,10 +194,7 @@ func ingestChanMsg(t *testing.T, s *PacketStore, hash, senderPK string, chanHash
 	pt := types.PayloadGRP_TXT
 	decodedJSON := fmt.Sprintf(`{"public_key":%q,"channelHash":%d}`, senderPK, chanHash)
 	tx := &StoreTx{
-		Hash:        hash,
-		FirstSeen:   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		PayloadType: &pt,
-		DecodedJSON: decodedJSON,
+		Transmission: transmissions.Transmission{Hash: hash, FirstSeen: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), PayloadType: pt, DecodedJSON: decodedJSON},
 	}
 	s.mu.Lock()
 	s.packets = append(s.packets, tx)

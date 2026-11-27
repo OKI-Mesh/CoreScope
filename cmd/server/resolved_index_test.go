@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -91,7 +92,7 @@ func newBareStore(db *database.DB) *PacketStore {
 }
 
 func addEvictableToStore(store *PacketStore, txID int, hash string, firstSeen time.Time) *StoreTx {
-	tx := &StoreTx{ID: txID, Hash: hash, FirstSeen: firstSeen}
+	tx := &StoreTx{Transmission: transmissions.Transmission{ID: int64(txID), Hash: hash, FirstSeen: firstSeen}}
 	obs := &StoreObs{ID: txID, TransmissionID: txID, ObserverID: "obs0", Timestamp: firstSeen}
 	tx.Observations = []*StoreObs{obs}
 	store.packets = append(store.packets, tx)
@@ -319,7 +320,7 @@ func TestAddToByNode_WithoutResolvedPathField(t *testing.T) {
 		nodeHashes: make(map[string]map[string]bool),
 	}
 
-	tx := &StoreTx{ID: 1, Hash: "h1"}
+	tx := &StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "h1"}}
 
 	// Simulate decode-window feeding relay pubkeys
 	store.addToByNode(tx, "relay_pk_1")
@@ -510,7 +511,7 @@ func TestDecodeWindow_LockHoldTimeBounded(t *testing.T) {
 	// Simulate decode-window for 100 observations with 5 hops each
 	start := time.Now()
 	for i := 0; i < 100; i++ {
-		tx := &StoreTx{ID: i, Hash: "h", PathJSON: `["a","b","c","d","e"]`}
+		tx := &StoreTx{Transmission: transmissions.Transmission{ID: int64(i), Hash: "h"}, PathJSON: `["a","b","c","d","e"]`}
 		pks := []string{"pk1", "pk2", "pk3", "pk4", "pk5"}
 		for _, pk := range pks {
 			store.addToByNode(tx, pk)
@@ -581,9 +582,8 @@ func BenchmarkLoad_BeforeAfter(b *testing.B) {
 
 		for i := 0; i < numTx; i++ {
 			tx := &StoreTx{
-				ID:       i,
-				Hash:     string(rune(i)),
-				PathJSON: `["aa","bb","cc"]`,
+				Transmission: transmissions.Transmission{ID: int64(i), Hash: string(rune(i))},
+				PathJSON:     `["aa","bb","cc"]`,
 			}
 			store.packets = append(store.packets, tx)
 			store.byHash[tx.Hash] = tx
@@ -638,9 +638,8 @@ func BenchmarkLoad_OldFieldStorage(b *testing.B) {
 
 		for i := 0; i < numTx; i++ {
 			tx := &StoreTx{
-				ID:       i,
-				Hash:     string(rune(i)),
-				PathJSON: `["aa","bb","cc"]`,
+				Transmission: transmissions.Transmission{ID: int64(i), Hash: string(rune(i))},
+				PathJSON:     `["aa","bb","cc"]`,
 			}
 			packets = append(packets, tx)
 			byHash[tx.Hash] = tx

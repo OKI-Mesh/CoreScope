@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -27,18 +28,14 @@ func TestGetChannelMessagesPerfLargeChannel(t *testing.T) {
 	for i := 0; i < numTx; i++ {
 		seen := base.Add(time.Duration(i) * time.Second)
 		tx := &StoreTx{
-			ID:           i + 1,
-			Hash:         fmt.Sprintf("perfhash%08d", i),
-			FirstSeen:    seen,
+			Transmission: transmissions.Transmission{ID: int64(i + 1), Hash: fmt.Sprintf("perfhash%08d", i), FirstSeen: seen, PayloadType: payload, DecodedJSON: fmt.Sprintf(`{"type":"CHAN","channel":"#perf","text":"Sender%d: msg %d","sender":"Sender%d"}`, i%10, i, i%10)},
 			LatestSeen:   seen,
-			PayloadType:  &payload,
-			DecodedJSON:  fmt.Sprintf(`{"type":"CHAN","channel":"#perf","text":"Sender%d: msg %d","sender":"Sender%d"}`, i%10, i, i%10),
 			Observations: make([]*StoreObs, obsPerTx),
 		}
 		for j := range tx.Observations {
 			tx.Observations[j] = &StoreObs{
 				ID:             i*obsPerTx + j + 1,
-				TransmissionID: tx.ID,
+				TransmissionID: tx.Key(),
 				ObserverID:     fmt.Sprintf("obs_perf_%d", j),
 				Timestamp:      seen,
 			}

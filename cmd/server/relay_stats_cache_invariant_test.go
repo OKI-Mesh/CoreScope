@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"testing"
 )
 
@@ -22,10 +24,9 @@ func TestAddResolvedPubkeysToPathHopIndex_InvalidatesRelayStatsCache(t *testing.
 	}
 
 	tx := &StoreTx{
-		ID:          1,
-		parsedPath:  []string{"a3"},
-		pathParsed:  true,
-		PayloadType: nil,
+		Transmission: transmissions.Transmission{ID: 1, PayloadType: types.PayloadUnknown},
+		parsedPath:   []string{"a3"},
+		pathParsed:   true,
 	}
 
 	hopsSeen := make(map[string]bool, 8)
@@ -52,9 +53,9 @@ func TestAddResolvedPubkeysToPathHopIndex_NoMutation_PreservesCache(t *testing.T
 	}
 
 	tx := &StoreTx{
-		ID:         1,
-		parsedPath: []string{"deadbeefcafef00d"},
-		pathParsed: true,
+		Transmission: transmissions.Transmission{ID: 1},
+		parsedPath:   []string{"deadbeefcafef00d"},
+		pathParsed:   true,
 	}
 
 	hopsSeen := make(map[string]bool, 8)

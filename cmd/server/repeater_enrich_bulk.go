@@ -97,15 +97,15 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 			if tx == nil {
 				continue
 			}
-			if _, ok := parseCache[tx.ID]; ok {
+			if _, ok := parseCache[tx.Key()]; ok {
 				continue
 			}
 			pt := types.PayloadType(1)
-			if tx.PayloadType != nil {
-				pt = *tx.PayloadType
+			if tx.PayloadType.Known() {
+				pt = tx.PayloadType
 			}
 			t, ok := tx.FirstSeen, true
-			parseCache[tx.ID] = parsedTx{t: t, ok: ok, pt: pt}
+			parseCache[tx.Key()] = parsedTx{t: t, ok: ok, pt: pt}
 		}
 	}
 	s.mu.RUnlock()
@@ -148,12 +148,12 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 					continue
 				}
 				if seen != nil {
-					if seen[tx.ID] {
+					if seen[tx.Key()] {
 						continue
 					}
-					seen[tx.ID] = true
+					seen[tx.Key()] = true
 				}
-				p, ok := parseCache[tx.ID]
+				p, ok := parseCache[tx.Key()]
 				if !ok {
 					continue
 				}
@@ -180,7 +180,7 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 				}
 				if p.t.After(cutoff24h) {
 					info.RelayCount24h++
-					if tx.RouteType != nil && *tx.RouteType == routeTypeFlood {
+					if tx.RouteType == routeTypeFlood {
 						info.UnscopedRelayCount24h++
 					}
 					if p.t.After(cutoff1h) {
@@ -256,7 +256,7 @@ func (s *PacketStore) computeRepeaterUsefulnessScoreMap() map[string]float64 {
 			if tx == nil {
 				continue
 			}
-			if tx.PayloadType != nil && *tx.PayloadType == payloadTypeAdvert {
+			if tx.PayloadType == payloadTypeAdvert {
 				continue
 			}
 			relayed++

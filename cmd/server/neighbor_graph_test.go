@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +46,7 @@ func hopLink(sender, prefix string, transmissions int64, lastSeen time.Time, can
 }
 
 func TestParsedDecoded_Caching(t *testing.T) {
-	tx := &StoreTx{DecodedJSON: `{"pubKey":"abc123","name":"test"}`}
+	tx := &StoreTx{Transmission: transmissions.Transmission{DecodedJSON: `{"pubKey":"abc123","name":"test"}`}}
 	// First call parses
 	d1 := tx.ParsedDecoded()
 	if d1 == nil {
@@ -68,7 +69,7 @@ func TestParsedDecoded_Caching(t *testing.T) {
 }
 
 func TestParsedDecoded_EmptyJSON(t *testing.T) {
-	tx := &StoreTx{DecodedJSON: ""}
+	tx := &StoreTx{Transmission: transmissions.Transmission{DecodedJSON: ""}}
 	d := tx.ParsedDecoded()
 	if d != nil {
 		t.Errorf("expected nil for empty DecodedJSON, got %v", d)
@@ -76,7 +77,7 @@ func TestParsedDecoded_EmptyJSON(t *testing.T) {
 }
 
 func TestParsedDecoded_InvalidJSON(t *testing.T) {
-	tx := &StoreTx{DecodedJSON: "not json"}
+	tx := &StoreTx{Transmission: transmissions.Transmission{DecodedJSON: "not json"}}
 	d := tx.ParsedDecoded()
 	if d != nil {
 		t.Errorf("expected nil for invalid JSON, got %v", d)
@@ -84,7 +85,7 @@ func TestParsedDecoded_InvalidJSON(t *testing.T) {
 }
 
 func TestExtractFromNode_UsesCachedParse(t *testing.T) {
-	tx := &StoreTx{DecodedJSON: `{"pubKey":"aabb1122"}`}
+	tx := &StoreTx{Transmission: transmissions.Transmission{DecodedJSON: `{"pubKey":"aabb1122"}`}}
 	// First call to extractFromNode should use ParsedDecoded
 	from := extractFromNode(tx)
 	if from != "aabb1122" {

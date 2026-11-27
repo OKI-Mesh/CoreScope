@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -30,10 +31,7 @@ func hashAdvertTx(pk string, hs int, firstSeen time.Time) *StoreTx {
 		pathByte = "41"
 	}
 	return &StoreTx{
-		RawHex:      "11" + pathByte + "aabb", // header 0x11 → routeType FLOOD
-		FirstSeen:   firstSeen,
-		PayloadType: &pt,
-		DecodedJSON: `{"pubKey":"` + pk + `","name":"DK_3400_RAK_TEST","type":"ADVERT"}`,
+		Transmission: transmissions.Transmission{RawHex: "11" + pathByte + "aabb", FirstSeen: firstSeen, PayloadType: pt, DecodedJSON: `{"pubKey":"` + pk + `","name":"DK_3400_RAK_TEST","type":"ADVERT"}`}, // header 0x11 → routeType FLOOD
 	}
 }
 
@@ -109,10 +107,7 @@ func TestIssue1726_OrderingRobustToTimestampFormat(t *testing.T) {
 	pt := types.PayloadType(4)
 	mk := func(pathByte string, firstSeen time.Time) *StoreTx {
 		return &StoreTx{
-			RawHex:      "11" + pathByte + "aabb",
-			FirstSeen:   firstSeen,
-			PayloadType: &pt,
-			DecodedJSON: `{"pubKey":"` + pk + `","type":"ADVERT"}`,
+			Transmission: transmissions.Transmission{RawHex: "11" + pathByte + "aabb", FirstSeen: firstSeen, PayloadType: pt, DecodedJSON: `{"pubKey":"` + pk + `","type":"ADVERT"}`},
 		}
 	}
 	ps.byPayloadType[types.PayloadType(4)] = []*StoreTx{

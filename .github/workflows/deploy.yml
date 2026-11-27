@@ -318,6 +318,12 @@ jobs:
           go build -o ../../corescope-migrate .
           echo "Go migrate tool built successfully"
 
+      - name: Build Go analytics tool
+        run: |
+          cd cmd/analytics
+          go build -o ../../corescope-analytics .
+          echo "Go analytics tool built successfully"
+
       - name: Install npm dependencies
         run: npm ci --production=false
 

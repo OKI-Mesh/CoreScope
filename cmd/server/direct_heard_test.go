@@ -54,9 +54,7 @@ func dhPayload(pt types.PayloadType) *types.PayloadType { return &pt }
 
 func dhTx(routeType types.RouteType, payloadType types.PayloadType, decoded string) *StoreTx {
 	return &StoreTx{
-		RouteType:   dhRoute(routeType),
-		PayloadType: dhPayload(payloadType),
-		DecodedJSON: decoded,
+		Transmission: transmissions.Transmission{RouteType: *dhRoute(routeType) /* CHECK POINTER */, PayloadType: *dhPayload(payloadType) /* CHECK POINTER */, DecodedJSON: decoded},
 	}
 }
 

@@ -13,10 +13,11 @@ import (
 )
 
 // Reception is one observer's copy of one transmission, as the direct-heard rule
-// reads it. A route or payload type that is not known is nil.
+// reads it. A route or payload type that is not known is types.RouteUnknown or
+// types.PayloadUnknown.
 type Reception struct {
-	RouteType   *types.RouteType
-	PayloadType *types.PayloadType
+	RouteType   types.RouteType
+	PayloadType types.PayloadType
 	// Origin is the pubkey an ADVERT announces, as AdvertOrigin returns it, so a
 	// caller with several observations of one transmission reads it once.
 	Origin string
@@ -28,8 +29,8 @@ type Reception struct {
 
 // AdvertOrigin returns the lowercase pubkey an ADVERT announces, or "" when the
 // transmission is not an ADVERT or its payload carries no pubkey.
-func AdvertOrigin(payloadType *types.PayloadType, decodedJSON string) string {
-	if payloadType == nil || *payloadType != types.PayloadADVERT || decodedJSON == "" {
+func AdvertOrigin(payloadType types.PayloadType, decodedJSON string) string {
+	if payloadType != types.PayloadADVERT || decodedJSON == "" {
 		return ""
 	}
 	var advert struct {
@@ -82,11 +83,8 @@ func NewHeard(resolver *neighbors.Resolver, now time.Time) *Heard {
 // Node returns the lowercase pubkey of the node whose transmission r received
 // off the air, or "" when that cannot be established.
 func (h *Heard) Node(r Reception) string {
-	if r.RouteType == nil {
-		return ""
-	}
 	hop := packetpath.LastHop(r.Path)
-	switch *r.RouteType {
+	switch r.RouteType {
 	case types.RouteFlood, types.RouteTransportFlood:
 		// An empty path is the originator; otherwise the last hop was heard.
 	case types.RouteDirect, types.RouteTransportDirect:

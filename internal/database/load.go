@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -20,24 +21,6 @@ type ChunkQuery struct {
 	Limit   int
 }
 
-// LoadedTransmission is a transmission as the in-memory store loads it.
-type LoadedTransmission struct {
-	ID          int64
-	Hash        string
-	RawHex      string
-	FirstSeen   time.Time
-	RouteType   *types.RouteType   // nil = unknown (stored as -1)
-	PayloadType *types.PayloadType // nil = unknown (stored as -1)
-	DecodedJSON string
-	ScopeName   *string // nil = unscoped, "" = scoped but unmatched
-}
-
-// PathHop is one hop of an observation's path.
-type PathHop struct {
-	Prefix         string  // hop prefix as transmitted
-	ResolvedPubkey *string // nil if unresolved or ambiguous
-}
-
 func sinceParam(t *time.Time) pgtype.Timestamptz {
 	if t == nil {
 		return pgtype.Timestamptz{}
@@ -45,21 +28,7 @@ func sinceParam(t *time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: *t, Valid: true}
 }
 
-func routeTypeOrNil(v types.RouteType) *types.RouteType {
-	if v < 0 {
-		return nil
-	}
-	return &v
-}
-
-func payloadTypeOrNil(v types.PayloadType) *types.PayloadType {
-	if v < 0 {
-		return nil
-	}
-	return &v
-}
-
-func (db *DB) ListTransmissionsChunk(ctx context.Context, q ChunkQuery) ([]LoadedTransmission, error) {
+func (db *DB) ListTransmissionsChunk(ctx context.Context, q ChunkQuery) ([]transmissions.Transmission, error) {
 	rows, err := db.q.ListTransmissionsChunk(ctx, pgdb.ListTransmissionsChunkParams{
 		AfterID:  q.AfterID,
 		Since:    sinceParam(q.Since),
@@ -69,15 +38,15 @@ func (db *DB) ListTransmissionsChunk(ctx context.Context, q ChunkQuery) ([]Loade
 	if err != nil {
 		return nil, err
 	}
-	out := make([]LoadedTransmission, 0, len(rows))
+	out := make([]transmissions.Transmission, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, LoadedTransmission{
+		out = append(out, transmissions.Transmission{
 			ID:          int64(r.ID),
 			Hash:        r.Hash,
 			RawHex:      types.RawFrame(r.RawHex).Hex(),
 			FirstSeen:   r.FirstSeen.UTC(),
-			RouteType:   routeTypeOrNil(r.RouteType),
-			PayloadType: payloadTypeOrNil(r.PayloadType),
+			RouteType:   r.RouteType,
+			PayloadType: r.PayloadType,
 			DecodedJSON: textValue(r.DecodedJson),
 			ScopeName:   scopeNameOf(r.ScopeName, r.ScopeMatch),
 		})
@@ -91,15 +60,15 @@ func (db *DB) CountTransmissionsSince(ctx context.Context, since *time.Time) (in
 
 // ListObservationsForTransmissions groups the observations of txIDs by
 // transmission id, newest first within each, with their path hops attached.
-func (db *DB) ListObservationsForTransmissions(ctx context.Context, txIDs []int64) (map[int64][]Observation, error) {
+func (db *DB) ListObservationsForTransmissions(ctx context.Context, txIDs []int64) (map[int64][]transmissions.Observation, error) {
 	rows, err := db.q.ListObservationsByTransmissionIDs(ctx, txIDs)
 	if err != nil {
 		return nil, err
 	}
 
-	out := make(map[int64][]Observation, len(txIDs))
+	out := make(map[int64][]transmissions.Observation, len(txIDs))
 	for _, r := range rows {
-		out[r.TransmissionID] = append(out[r.TransmissionID], Observation{
+		out[r.TransmissionID] = append(out[r.TransmissionID], transmissions.Observation{
 			ID:             r.ID,
 			TransmissionID: r.TransmissionID,
 			ObserverID:     r.ObserverID,
@@ -125,7 +94,7 @@ func textValue(v pgtype.Text) string {
 }
 
 // ListObservationsAfterID returns up to limit observations with id > afterID, oldest first.
-func (db *DB) ListObservationsAfterID(ctx context.Context, afterID int64, limit int) ([]Observation, error) {
+func (db *DB) ListObservationsAfterID(ctx context.Context, afterID int64, limit int) ([]transmissions.Observation, error) {
 	rows, err := db.q.ListObservationsAfterID(ctx, pgdb.ListObservationsAfterIDParams{
 		AfterID:  afterID,
 		RowLimit: int32(limit),
@@ -133,9 +102,9 @@ func (db *DB) ListObservationsAfterID(ctx context.Context, afterID int64, limit 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Observation, len(rows))
+	out := make([]transmissions.Observation, len(rows))
 	for i, r := range rows {
-		out[i] = Observation{
+		out[i] = transmissions.Observation{
 			ID:             r.ID,
 			TransmissionID: r.TransmissionID,
 			ObserverID:     r.ObserverID,
@@ -153,13 +122,13 @@ func (db *DB) ListObservationsAfterID(ctx context.Context, afterID int64, limit 
 }
 
 // pathHops pairs the two parallel hop arrays; "" in resolved means unresolved.
-func pathHops(prefixes, resolved []string) []PathHop {
+func pathHops(prefixes, resolved []string) []transmissions.PathHop {
 	if len(prefixes) == 0 {
 		return nil
 	}
-	hops := make([]PathHop, len(prefixes))
+	hops := make([]transmissions.PathHop, len(prefixes))
 	for i, p := range prefixes {
-		hops[i] = PathHop{Prefix: p}
+		hops[i] = transmissions.PathHop{Prefix: p}
 		if i < len(resolved) && resolved[i] != "" {
 			r := resolved[i]
 			hops[i].ResolvedPubkey = &r

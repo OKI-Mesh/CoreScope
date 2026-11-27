@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"maps"
 	"math"
 	"net/http"
@@ -835,7 +836,7 @@ func TestIndexByNode(t *testing.T) {
 	store := newPacketStoreForTest(t, db)
 
 	t.Run("empty decoded_json", func(t *testing.T) {
-		tx := &StoreTx{Hash: "h1"}
+		tx := &StoreTx{Transmission: transmissions.Transmission{Hash: "h1"}}
 		store.indexByNode(tx)
 		if len(store.byNode) != 0 {
 			t.Error("expected no index entries")
@@ -844,8 +845,7 @@ func TestIndexByNode(t *testing.T) {
 
 	t.Run("valid decoded_json", func(t *testing.T) {
 		tx := &StoreTx{
-			Hash:        "h2",
-			DecodedJSON: `{"pubKey":"aabbccdd11223344","destPubKey":"eeff00112233aabb"}`,
+			Transmission: transmissions.Transmission{Hash: "h2", DecodedJSON: `{"pubKey":"aabbccdd11223344","destPubKey":"eeff00112233aabb"}`},
 		}
 		store.indexByNode(tx)
 		if len(store.byNode["aabbccdd11223344"]) != 1 {
@@ -858,8 +858,7 @@ func TestIndexByNode(t *testing.T) {
 
 	t.Run("duplicate hash skipped", func(t *testing.T) {
 		tx := &StoreTx{
-			Hash:        "h2",
-			DecodedJSON: `{"pubKey":"aabbccdd11223344"}`,
+			Transmission: transmissions.Transmission{Hash: "h2", DecodedJSON: `{"pubKey":"aabbccdd11223344"}`},
 		}
 		store.indexByNode(tx)
 		// Should not add duplicate
@@ -869,7 +868,7 @@ func TestIndexByNode(t *testing.T) {
 	})
 
 	t.Run("invalid json", func(t *testing.T) {
-		tx := &StoreTx{Hash: "h3", DecodedJSON: "not json"}
+		tx := &StoreTx{Transmission: transmissions.Transmission{Hash: "h3", DecodedJSON: "not json"}}
 		store.indexByNode(tx)
 		// Should not panic or add anything
 	})
@@ -1706,13 +1705,7 @@ func TestTxPacket(t *testing.T) {
 	pt := types.PayloadType(4)
 	rt := types.RouteType(1)
 	tx := &StoreTx{
-		ID:               1,
-		RawHex:           "AABB",
-		Hash:             "abc123",
-		FirstSeen:        time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
-		RouteType:        &rt,
-		PayloadType:      &pt,
-		DecodedJSON:      `{"type":"ADVERT"}`,
+		Transmission:     transmissions.Transmission{ID: 1, RawHex: "AABB", Hash: "abc123", FirstSeen: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), RouteType: rt, PayloadType: pt, DecodedJSON: `{"type":"ADVERT"}`},
 		ObservationCount: 2,
 		ObserverID:       "obs1",
 		ObserverName:     "Obs One",
@@ -1737,8 +1730,7 @@ func TestTxPacketLazyObservations(t *testing.T) {
 	snr := 10.5
 	rssi := -90.0
 	tx := &StoreTx{
-		ID:   1,
-		Hash: "abc",
+		Transmission: transmissions.Transmission{ID: 1, Hash: "abc"},
 		Observations: []*StoreObs{
 			{ID: 10, ObserverID: "obs1", ObserverName: "O1", SNR: &snr, RSSI: &rssi, Timestamp: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)},
 			{ID: 11, ObserverID: "obs2", ObserverName: "O2", SNR: &snr, RSSI: &rssi, Timestamp: time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)},
@@ -1769,9 +1761,9 @@ func TestTxPacketLazyObservations(t *testing.T) {
 
 func TestFilterTxSlice(t *testing.T) {
 	txs := []*StoreTx{
-		{ID: 1, Hash: "a"},
-		{ID: 2, Hash: "b"},
-		{ID: 3, Hash: "a"},
+		{Transmission: transmissions.Transmission{ID: 1, Hash: "a"}},
+		{Transmission: transmissions.Transmission{ID: 2, Hash: "b"}},
+		{Transmission: transmissions.Transmission{ID: 3, Hash: "a"}},
 	}
 	result := filterTxSlice(txs, func(tx *StoreTx) bool {
 		return tx.Hash == "a"
@@ -2743,17 +2735,17 @@ func TestStoreGetPacketByHash(t *testing.T) {
 
 func TestResolvePayloadTypeNameUnknown(t *testing.T) {
 	// nil → UNKNOWN
-	if got := resolvePayloadTypeName(nil); got != "UNKNOWN" {
+	if got := resolvePayloadTypeName(types.PayloadUnknown); got != "UNKNOWN" {
 		t.Errorf("expected UNKNOWN for nil, got %s", got)
 	}
 	// known type
 	pt4 := types.PayloadType(4)
-	if got := resolvePayloadTypeName(&pt4); got != "ADVERT" {
+	if got := resolvePayloadTypeName(pt4); got != "ADVERT" {
 		t.Errorf("expected ADVERT, got %s", got)
 	}
 	// unknown type → UNK(N) format
 	pt99 := types.PayloadType(99)
-	if got := resolvePayloadTypeName(&pt99); got != "UNK(99)" {
+	if got := resolvePayloadTypeName(pt99); got != "UNK(99)" {
 		t.Errorf("expected UNK(99), got %s", got)
 	}
 }
@@ -4140,7 +4132,7 @@ func TestIndexByNodePreCheck(t *testing.T) {
 	}
 
 	t.Run("indexes ADVERT with pubKey", func(t *testing.T) {
-		tx := &StoreTx{Hash: "h1", DecodedJSON: `{"pubKey":"AABBCC","type":"ADVERT"}`}
+		tx := &StoreTx{Transmission: transmissions.Transmission{Hash: "h1", DecodedJSON: `{"pubKey":"AABBCC","type":"ADVERT"}`}}
 		store.indexByNode(tx)
 		if len(store.byNode["AABBCC"]) != 1 {
 			t.Errorf("expected 1 entry for pubKey AABBCC, got %d", len(store.byNode["AABBCC"]))
@@ -4148,7 +4140,7 @@ func TestIndexByNodePreCheck(t *testing.T) {
 	})
 
 	t.Run("indexes destPubKey", func(t *testing.T) {
-		tx := &StoreTx{Hash: "h2", DecodedJSON: `{"destPubKey":"DDEEFF","type":"MSG"}`}
+		tx := &StoreTx{Transmission: transmissions.Transmission{Hash: "h2", DecodedJSON: `{"destPubKey":"DDEEFF","type":"MSG"}`}}
 		store.indexByNode(tx)
 		if len(store.byNode["DDEEFF"]) != 1 {
 			t.Errorf("expected 1 entry for destPubKey DDEEFF, got %d", len(store.byNode["DDEEFF"]))
@@ -4156,7 +4148,7 @@ func TestIndexByNodePreCheck(t *testing.T) {
 	})
 
 	t.Run("indexes srcPubKey", func(t *testing.T) {
-		tx := &StoreTx{Hash: "h2b", DecodedJSON: `{"srcPubKey":"112233","type":"TXT_MSG"}`}
+		tx := &StoreTx{Transmission: transmissions.Transmission{Hash: "h2b", DecodedJSON: `{"srcPubKey":"112233","type":"TXT_MSG"}`}}
 		store.indexByNode(tx)
 		if len(store.byNode["112233"]) != 1 {
 			t.Errorf("expected 1 entry for srcPubKey 112233, got %d", len(store.byNode["112233"]))
@@ -4165,7 +4157,7 @@ func TestIndexByNodePreCheck(t *testing.T) {
 
 	t.Run("skips channel message without pubKey", func(t *testing.T) {
 		beforeLen := len(store.byNode)
-		tx := &StoreTx{Hash: "h3", DecodedJSON: `{"type":"CHAN","channel":"#test","text":"hello"}`}
+		tx := &StoreTx{Transmission: transmissions.Transmission{Hash: "h3", DecodedJSON: `{"type":"CHAN","channel":"#test","text":"hello"}`}}
 		store.indexByNode(tx)
 		if len(store.byNode) != beforeLen {
 			t.Errorf("expected byNode unchanged for channel packet, got %d new entries", len(store.byNode)-beforeLen)
@@ -4174,7 +4166,7 @@ func TestIndexByNodePreCheck(t *testing.T) {
 
 	t.Run("skips empty DecodedJSON", func(t *testing.T) {
 		beforeLen := len(store.byNode)
-		tx := &StoreTx{Hash: "h4", DecodedJSON: ""}
+		tx := &StoreTx{Transmission: transmissions.Transmission{Hash: "h4", DecodedJSON: ""}}
 		store.indexByNode(tx)
 		if len(store.byNode) != beforeLen {
 			t.Error("expected byNode unchanged for empty DecodedJSON")
@@ -4182,7 +4174,7 @@ func TestIndexByNodePreCheck(t *testing.T) {
 	})
 
 	t.Run("deduplicates same hash", func(t *testing.T) {
-		tx := &StoreTx{Hash: "h1", DecodedJSON: `{"pubKey":"AABBCC","type":"ADVERT"}`}
+		tx := &StoreTx{Transmission: transmissions.Transmission{Hash: "h1", DecodedJSON: `{"pubKey":"AABBCC","type":"ADVERT"}`}}
 		store.indexByNode(tx) // second call for same hash
 		if len(store.byNode["AABBCC"]) != 1 {
 			t.Errorf("expected dedup to keep 1 entry, got %d", len(store.byNode["AABBCC"]))
@@ -4201,8 +4193,7 @@ func TestIndexByNodeResolvedPath(t *testing.T) {
 	t.Run("decoded JSON pubkeys still indexed", func(t *testing.T) {
 		pk := "aabb1122334455ff"
 		tx := &StoreTx{
-			Hash:        "rp1",
-			DecodedJSON: `{"pubKey":"` + pk + `"}`,
+			Transmission: transmissions.Transmission{Hash: "rp1", DecodedJSON: `{"pubKey":"` + pk + `"}`},
 		}
 		store.indexByNode(tx)
 		if len(store.byNode[pk]) != 1 {
@@ -4214,8 +4205,8 @@ func TestIndexByNodeResolvedPath(t *testing.T) {
 		// After #800, indexByNode only handles decoded JSON fields.
 		// Resolved path pubkeys are handled by the decode-window.
 		tx := &StoreTx{
-			Hash:        "rp2",
-			DecodedJSON: `{"type":"CHAN","text":"hello"}`, // no pubKey fields
+			Transmission: transmissions.Transmission{Hash: "rp2", DecodedJSON: `{"type":"CHAN","text":"hello"}`},
+			// no pubKey fields
 		}
 		store.indexByNode(tx)
 		// No new entries expected since there are no decoded pubkeys
@@ -4224,8 +4215,7 @@ func TestIndexByNodeResolvedPath(t *testing.T) {
 	t.Run("dedup within decoded JSON", func(t *testing.T) {
 		pk := "dedup0test0pk1234"
 		tx := &StoreTx{
-			Hash:        "rp4",
-			DecodedJSON: `{"pubKey":"` + pk + `","destPubKey":"` + pk + `"}`,
+			Transmission: transmissions.Transmission{Hash: "rp4", DecodedJSON: `{"pubKey":"` + pk + `","destPubKey":"` + pk + `"}`},
 		}
 		store.indexByNode(tx)
 		if len(store.byNode[pk]) != 1 {
@@ -4250,8 +4240,7 @@ func BenchmarkIndexByNode(b *testing.B) {
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
 			tx := &StoreTx{
-				Hash:        fmt.Sprintf("hash-%d", i),
-				DecodedJSON: noPubkey,
+				Transmission: transmissions.Transmission{Hash: fmt.Sprintf("hash-%d", i), DecodedJSON: noPubkey},
 			}
 			store.indexByNode(tx)
 		}
@@ -4265,8 +4254,7 @@ func BenchmarkIndexByNode(b *testing.B) {
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
 			tx := &StoreTx{
-				Hash:        fmt.Sprintf("hash-%d", i),
-				DecodedJSON: withPubkey,
+				Transmission: transmissions.Transmission{Hash: fmt.Sprintf("hash-%d", i), DecodedJSON: withPubkey},
 			}
 			store.indexByNode(tx)
 		}
@@ -4369,7 +4357,7 @@ func TestDistanceIncrementalUpdate(t *testing.T) {
 	txSeen := make(map[int]int)
 	for _, r := range store.distPaths {
 		if r.tx != nil {
-			txSeen[r.tx.ID]++
+			txSeen[r.tx.Key()]++
 		}
 	}
 	for txID, count := range txSeen {

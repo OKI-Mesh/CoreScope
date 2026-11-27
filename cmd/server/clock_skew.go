@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"math"
 	"sort"
 	"strings"
@@ -549,7 +550,7 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 	var tsSkews []tsSkewPair
 
 	for _, tx := range txs {
-		if tx.PayloadType == nil || *tx.PayloadType != types.PayloadADVERT {
+		if tx.PayloadType != types.PayloadADVERT {
 			continue
 		}
 		if !txOriginatedBy(tx, pubkey) {
@@ -719,7 +720,7 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 	}
 	var evidenceHashes []hashMeta
 	for _, tx := range txs {
-		if tx.PayloadType == nil || *tx.PayloadType != types.PayloadADVERT {
+		if tx.PayloadType != types.PayloadADVERT {
 			continue
 		}
 		if !txOriginatedBy(tx, pubkey) {
@@ -1076,9 +1077,7 @@ func seedIssue1094Repro(t *testing.T) (*PacketStore, []string, []int64) {
 		obsTime := baseObs.Add(time.Duration(i) * time.Minute)
 		advTS := obsTime.Add(-20 * time.Second).Unix()
 		txs = append(txs, &StoreTx{
-			Hash:        "healthy-1094-" + formatInt64(int64(i)),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"BADTS1094"}`,
+			Transmission: transmissions.Transmission{Hash: "healthy-1094-" + formatInt64(int64(i)), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"BADTS1094"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: obsTime},
 			},
@@ -1092,9 +1091,7 @@ func seedIssue1094Repro(t *testing.T) (*PacketStore, []string, []int64) {
 		advTS := obsTS.Add(-2 * time.Hour).Unix()
 		hash := "bad-1094-" + formatInt64(int64(i))
 		txs = append(txs, &StoreTx{
-			Hash:        hash,
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"BADTS1094"}`,
+			Transmission: transmissions.Transmission{Hash: hash, PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"BADTS1094"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: obsTS},
 			},
@@ -1186,9 +1183,7 @@ func seedIssue1285Repro(t *testing.T) *PacketStore {
 		obsTime := baseObs.Add(time.Duration(i) * time.Minute)
 		advTS := obsTime.Add(skew).Unix()
 		tx := &StoreTx{
-			Hash:        "healthy-" + formatInt64(int64(i)),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"RTCRESET"}`,
+			Transmission: transmissions.Transmission{Hash: "healthy-" + formatInt64(int64(i)), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"RTCRESET"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: obsTime},
 			},
@@ -1201,9 +1196,7 @@ func seedIssue1285Repro(t *testing.T) *PacketStore {
 	// on master). Its advertTS is from 2024 → corrected skew ≈ -60M sec.
 	rtcResetObs := baseObs.Add(31 * time.Minute) // 30*60 + 60 seconds after base
 	rtcTx := &StoreTx{
-		Hash:        "rtc-reset-0001",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":` + formatInt64(rtcResetAdv) + `},"pubKey":"RTCRESET"}`,
+		Transmission: transmissions.Transmission{Hash: "rtc-reset-0001", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(rtcResetAdv) + `},"pubKey":"RTCRESET"}`},
 		Observations: []*StoreObs{
 			{ObserverID: "obs1", Timestamp: rtcResetObs},
 		},
@@ -1304,24 +1297,16 @@ func abs(v float64) float64 {
 func TestTxOriginatedBy(t *testing.T) {
 	pt := types.PayloadADVERT
 	selfTx := &StoreTx{
-		Hash:        "self-1",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":1700000000},"pubKey":"AABBCC"}`,
+		Transmission: transmissions.Transmission{Hash: "self-1", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":1700000000},"pubKey":"AABBCC"}`},
 	}
 	foreignTx := &StoreTx{
-		Hash:        "foreign-1",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":1700000000},"pubKey":"DDEEFF"}`,
+		Transmission: transmissions.Transmission{Hash: "foreign-1", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":1700000000},"pubKey":"DDEEFF"}`},
 	}
 	noPubkeyTx := &StoreTx{
-		Hash:        "nopk-1",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":1700000000}}`,
+		Transmission: transmissions.Transmission{Hash: "nopk-1", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":1700000000}}`},
 	}
 	mixedCaseTx := &StoreTx{
-		Hash:        "case-1",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":1700000000},"pubKey":"aabbcc"}`,
+		Transmission: transmissions.Transmission{Hash: "case-1", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":1700000000},"pubKey":"aabbcc"}`},
 	}
 
 	if !txOriginatedBy(selfTx, "AABBCC") {
@@ -1360,9 +1345,7 @@ func TestIssue1816_RelayDoesNotInheritOriginatorSkew(t *testing.T) {
 		obsTime := baseObs.Add(time.Duration(i) * 5 * time.Minute)
 		advTS := obsTime.Add(-2 * time.Second).Unix() // 2s behind, trivially healthy
 		tx := &StoreTx{
-			Hash:        "relay-self-" + formatInt64(int64(i)),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"RELAY001"}`,
+			Transmission: transmissions.Transmission{Hash: "relay-self-" + formatInt64(int64(i)), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"RELAY001"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: obsTime},
 			},
@@ -1378,9 +1361,7 @@ func TestIssue1816_RelayDoesNotInheritOriginatorSkew(t *testing.T) {
 		obsTime := baseObs.Add(time.Duration(100+i) * 5 * time.Minute)
 		advTS := obsTime.Add(100500 * time.Second).Unix()
 		tx := &StoreTx{
-			Hash:        "relayed-foreign-" + formatInt64(int64(i)),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"BROKENORIG"}`,
+			Transmission: transmissions.Transmission{Hash: "relayed-foreign-" + formatInt64(int64(i)), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"BROKENORIG"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: obsTime},
 			},
@@ -1432,9 +1413,7 @@ func TestIssue1816_PureRelaysReportNoSkew_NoBitIdenticalCluster(t *testing.T) {
 	advTS := obsTime.Add(201000 * time.Second).Unix() // matches the #1816 report's +201k s band
 
 	originatorTx := &StoreTx{
-		Hash:        "originator-advert-1",
-		PayloadType: &pt,
-		DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"` + originator + `"}`,
+		Transmission: transmissions.Transmission{Hash: "originator-advert-1", PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"` + originator + `"}`},
 		Observations: []*StoreObs{
 			{ObserverID: "obs1", Timestamp: obsTime},
 		},
@@ -1499,9 +1478,7 @@ func TestIssue1818_TwoForeignAdvertsDoNotPoisonIslandNode(t *testing.T) {
 		obsTime := baseObs.Add(time.Duration(i) * 5 * time.Minute)
 		advTS := obsTime.Add(-1 * time.Second).Unix() // ~0s skew
 		tx := &StoreTx{
-			Hash:        "island-self-" + formatInt64(int64(i)),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"` + island + `"}`,
+			Transmission: transmissions.Transmission{Hash: "island-self-" + formatInt64(int64(i)), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"` + island + `"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: obsTime},
 			},
@@ -1516,9 +1493,7 @@ func TestIssue1818_TwoForeignAdvertsDoNotPoisonIslandNode(t *testing.T) {
 		obsTime := baseObs.Add(time.Duration(100+i) * 5 * time.Minute)
 		advTS := obsTime.Add(10 * 24 * time.Hour).Unix()
 		tx := &StoreTx{
-			Hash:        "island-foreign-" + formatInt64(int64(i)),
-			PayloadType: &pt,
-			DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"OFFCLOCKORIG"}`,
+			Transmission: transmissions.Transmission{Hash: "island-foreign-" + formatInt64(int64(i)), PayloadType: pt, DecodedJSON: `{"payload":{"timestamp":` + formatInt64(advTS) + `},"pubKey":"OFFCLOCKORIG"}`},
 			Observations: []*StoreObs{
 				{ObserverID: "obs1", Timestamp: obsTime},
 			},

@@ -10,6 +10,8 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 func ptrTo[T any](v T) *T { return &v }
@@ -25,7 +27,7 @@ func seedLoadTransmissions(tb testing.TB, db *database.DB, base time.Time) []int
 	return ids
 }
 
-func loadedIDs(txs []database.LoadedTransmission) []int64 {
+func loadedIDs(txs []transmissions.Transmission) []int64 {
 	ids := make([]int64, len(txs))
 	for i, tx := range txs {
 		ids[i] = tx.ID
@@ -130,10 +132,10 @@ func TestListTransmissionsChunk_Fields_DB(t *testing.T) {
 	if !tx.FirstSeen.Equal(base) || tx.FirstSeen.Location() != time.UTC {
 		t.Errorf("want FirstSeen %v in UTC, got %v (%v)", base, tx.FirstSeen, tx.FirstSeen.Location())
 	}
-	if tx.RouteType == nil || *tx.RouteType != 1 {
+	if tx.RouteType != types.RouteFlood {
 		t.Errorf("want RouteType 1, got %v", tx.RouteType)
 	}
-	if tx.PayloadType == nil || *tx.PayloadType != 5 {
+	if tx.PayloadType != 5 {
 		t.Errorf("want PayloadType 5, got %v", tx.PayloadType)
 	}
 	if strings.ReplaceAll(tx.DecodedJSON, " ", "") != `{"n":0}` {
@@ -255,7 +257,7 @@ func TestListObservationsForTransmissions_GroupsNewestFirstWithPaths_DB(t *testi
 	}
 
 	wantResolved := "aaaa"
-	wantPath := []database.PathHop{
+	wantPath := []transmissions.PathHop{
 		{Prefix: "a1", ResolvedPubkey: &wantResolved},
 		{Prefix: "b2", ResolvedPubkey: nil},
 	}
@@ -360,7 +362,7 @@ func TestLoadedObservations_BothListingsAgree_DB(t *testing.T) {
 	}
 
 	for _, n := range after {
-		var match *database.Observation
+		var match *transmissions.Observation
 		for i := range byTx[n.TransmissionID] {
 			if byTx[n.TransmissionID][i].ID == n.ID {
 				match = &byTx[n.TransmissionID][i]

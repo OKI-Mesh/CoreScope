@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -50,11 +51,7 @@ func TestNodeHealth_CanRelayCaseInsensitive_Issue1290(t *testing.T) {
 	routeFlood := types.RouteType(types.RouteFlood)
 	payloadAdvert := types.PayloadType(types.PayloadADVERT)
 	tx := &StoreTx{
-		Hash:             "1290casebadge00",
-		FirstSeen:        now,
-		RouteType:        &routeFlood,
-		PayloadType:      &payloadAdvert,
-		DecodedJSON:      `{"type":"ADVERT","pubKey":"` + nodePubkey + `"}`,
+		Transmission:     transmissions.Transmission{Hash: "1290casebadge00", FirstSeen: now, RouteType: routeFlood, PayloadType: payloadAdvert, DecodedJSON: `{"type":"ADVERT","pubKey":"` + nodePubkey + `"}`},
 		ObservationCount: 1,
 		Observations: []*StoreObs{{
 			ObserverID:   obsIDMixed,

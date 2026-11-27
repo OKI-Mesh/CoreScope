@@ -71,13 +71,13 @@ func txCore(tx *StoreTx) api.PacketCore {
 	firstSeen := optionalWireSeconds(&tx.FirstSeen)
 	timestamp := optionalWireSeconds(&tx.FirstSeen)
 	return api.PacketCore{
-		Id:               tx.ID,
+		Id:               tx.Key(),
 		RawHex:           optString(tx.RawHex),
 		Hash:             optString(tx.Hash),
 		FirstSeen:        firstSeen,
 		Timestamp:        timestamp,
-		RouteType:        tx.RouteType,
-		PayloadType:      tx.PayloadType,
+		RouteType:        tx.RouteType.OrNil(),
+		PayloadType:      tx.PayloadType.OrNil(),
 		DecodedJson:      optString(tx.DecodedJSON),
 		ObservationCount: tx.ObservationCount,
 		ObserverId:       optString(tx.ObserverID),
@@ -129,7 +129,7 @@ func packetFromCore(c api.PacketCore, parsedPath []string, observations []api.Pa
 // paths the caller fetched with DB.ResolvedPaths. It never queries.
 func txPacket(tx *StoreTx, paths database.ResolvedPaths, includeObservations bool) api.Packet {
 	c := txCore(tx)
-	if rp := paths.ByTx[tx.ID]; rp != nil {
+	if rp := paths.ByTx[tx.Key()]; rp != nil {
 		c.ResolvedPath = &rp
 	}
 	// Only build observations when the caller asks (avoids allocations that get stripped).
@@ -166,8 +166,8 @@ func groupedPacket(tx *StoreTx) api.GroupedPacket {
 		ObserverIata:     optString(tx.ObserverIATA),
 		DistinctIatas:    storeTxDistinctIatas(tx),
 		PathJson:         optString(tx.PathJSON),
-		PayloadType:      tx.PayloadType,
-		RouteType:        tx.RouteType,
+		PayloadType:      tx.PayloadType.OrNil(),
+		RouteType:        tx.RouteType.OrNil(),
 		RawHex:           optString(tx.RawHex),
 		DecodedJson:      optString(tx.DecodedJSON),
 		Snr:              tx.SNR,

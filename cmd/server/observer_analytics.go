@@ -102,10 +102,10 @@ func buildPacketTypes(filtered []*StoreObs, txByID map[int]*StoreTx) map[types.P
 	out := map[types.PayloadType]int{}
 	for _, obs := range filtered {
 		tx := txByID[obs.TransmissionID]
-		if tx == nil || tx.PayloadType == nil {
+		if tx == nil || !tx.PayloadType.Known() {
 			continue
 		}
-		out[*tx.PayloadType]++
+		out[tx.PayloadType]++
 	}
 	return out
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"math"
 	"strings"
 	"testing"
@@ -38,12 +39,12 @@ func newRelayAirtimeShareTestStore(packets []*StoreTx) *PacketStore {
 	ps.useResolvedPathIndex = true
 	ps.initResolvedPathIndex()
 	for _, tx := range packets {
-		ps.byTxID[tx.ID] = tx
+		ps.byTxID[tx.Key()] = tx
 		if tx.Hash != "" {
 			ps.byHash[tx.Hash] = tx
 		}
-		if tx.PayloadType != nil {
-			pt := *tx.PayloadType
+		if tx.PayloadType.Known() {
+			pt := tx.PayloadType
 			ps.byPayloadType[pt] = append(ps.byPayloadType[pt], tx)
 		}
 	}
@@ -55,11 +56,7 @@ func newRelayAirtimeShareTestStore(packets []*StoreTx) *PacketStore {
 func makeRelayAirtimeTx(id int, payloadType types.PayloadType, payloadBytes int, hashPrefix string) *StoreTx {
 	pt := payloadType
 	return &StoreTx{
-		ID:          id,
-		Hash:        hashPrefix,
-		FirstSeen:   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		PayloadType: &pt,
-		RawHex:      strings.Repeat("ab", payloadBytes),
+		Transmission: transmissions.Transmission{ID: int64(id), Hash: hashPrefix, FirstSeen: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), PayloadType: pt, RawHex: strings.Repeat("ab", payloadBytes)},
 	}
 }
 
@@ -83,7 +80,7 @@ func TestRelayAirtimeShare_ADVERTvsACKDivergence(t *testing.T) {
 	}
 	store := newRelayAirtimeShareTestStore(packets)
 	relayPks := []string{"r01", "r02", "r03", "r04", "r05", "r06", "r07", "r08"}
-	store.addToResolvedPubkeyIndex(advert.ID, relayPks)
+	store.addToResolvedPubkeyIndex(advert.Key(), relayPks)
 
 	if got := store.distinctRelayCount(advert); got != 8 {
 		t.Fatalf("distinctRelayCount(ADVERT) = %d, want 8", got)
@@ -184,8 +181,8 @@ func TestRelayAirtimeShare_ToAReplacesByteProxy(t *testing.T) {
 	ack := makeRelayAirtimeTx(2, types.PayloadACK, ackBytes, "ac000001")
 
 	store := newRelayAirtimeShareTestStore([]*StoreTx{advert, ack})
-	store.addToResolvedPubkeyIndex(advert.ID, []string{"relay-A"})
-	store.addToResolvedPubkeyIndex(ack.ID, []string{"relay-B"})
+	store.addToResolvedPubkeyIndex(advert.Key(), []string{"relay-A"})
+	store.addToResolvedPubkeyIndex(ack.Key(), []string{"relay-B"})
 
 	result := store.computeRelayAirtimeShare(TimeWindow{})
 	rows := result.Rows

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -25,29 +26,6 @@ type ObservationInput struct {
 	PathHash       string
 	Timestamp      time.Time
 	RawHex         string
-}
-
-// Observation is one observer's received copy of a transmission.
-type Observation struct {
-	ID             int64
-	TransmissionID int64
-	ObserverID     string // observer pubkey; empty when observer_idx is NULL
-	ObserverName   string
-	ObserverIATA   string
-	Direction      string
-	SNR, RSSI      *float64
-	Score          *float64
-	Path           []PathHop // hop order
-	Timestamp      time.Time
-}
-
-// HopPrefixes returns the hop prefixes in path order. It is never nil.
-func (o Observation) HopPrefixes() []string {
-	prefixes := make([]string, len(o.Path))
-	for i, hop := range o.Path {
-		prefixes[i] = hop.Prefix
-	}
-	return prefixes
 }
 
 func (db *DB) InsertObservationWithHops(ctx context.Context, obs ObservationInput, hops []string, resolved []*string) (obsID int64, inserted bool, err error) {
@@ -193,10 +171,10 @@ func (db *DB) ListObserverReceptions(ctx context.Context, txIDs []int64) (map[in
 
 // GetObservationsForHash lists every observation of a transmission, newest
 // first. An unknown hash is an empty slice, not an error.
-func (db *DB) GetObservationsForHash(ctx context.Context, hash string) ([]Observation, error) {
+func (db *DB) GetObservationsForHash(ctx context.Context, hash string) ([]transmissions.Observation, error) {
 	id, err := db.q.GetTransmissionIDByHash(ctx, strings.ToLower(hash))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return []Observation{}, nil
+		return []transmissions.Observation{}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get transmission id for hash %q: %w", hash, err)
@@ -207,7 +185,7 @@ func (db *DB) GetObservationsForHash(ctx context.Context, hash string) ([]Observ
 	}
 	obs := byTx[id]
 	if obs == nil {
-		obs = []Observation{}
+		obs = []transmissions.Observation{}
 	}
 	return obs, nil
 }

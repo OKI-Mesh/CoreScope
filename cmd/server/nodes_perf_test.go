@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -73,10 +74,7 @@ func TestHandleNodesPerfLargeFleet(t *testing.T) {
 	for i := 0; i < numTx; i++ {
 		txID := 100000 + i
 		stx := &StoreTx{
-			ID:          txID,
-			Hash:        fmt.Sprintf("h%d", txID),
-			FirstSeen:   now.Add(-time.Duration(i) * time.Second),
-			PayloadType: &pt2,
+			Transmission: transmissions.Transmission{ID: int64(txID), Hash: fmt.Sprintf("h%d", txID), FirstSeen: now.Add(-time.Duration(i) * time.Second), PayloadType: pt2},
 		}
 		store.byPayloadType[pt2] = append(store.byPayloadType[pt2], stx)
 		store.byPathHop["pk"] = append(store.byPathHop["pk"], stx)

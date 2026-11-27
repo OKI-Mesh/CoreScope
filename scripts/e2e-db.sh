@@ -48,10 +48,21 @@ e2e_build_template() {
   e2e_psql "$E2E_TEMPLATE_DB" -f - < test-fixtures/e2e-seed.sql
 }
 
-# e2e_new_db replaces the E2E database with a fresh copy of the template and
-# freshens its timestamps. Stop any server using it first.
+# e2e_new_db ANALYTICS_BINARY replaces the E2E database with a fresh copy of the
+# template, freshens its timestamps, and runs every analytics job once so the
+# rollup tables (neighbor links among them) hold what the service would have
+# stored. The fixture carries raw rows only. Stop any server using the database
+# first.
 e2e_new_db() {
+  local analytics="$1"
   e2e_psql postgres -c "DROP DATABASE IF EXISTS $E2E_DB_NAME WITH (FORCE)"
   e2e_psql postgres -c "CREATE DATABASE $E2E_DB_NAME TEMPLATE $E2E_TEMPLATE_DB"
   e2e_psql "$E2E_DB_NAME" -f - < tools/freshen-fixture.sql
+  # An empty config, so a config.json in the working directory cannot point the
+  # jobs at another database.
+  local config
+  config="$(mktemp)"
+  echo '{}' > "$config"
+  DATABASE_URL="$(e2e_dsn "$E2E_DB_NAME")" "$analytics" -config "$config" -once
+  rm -f "$config"
 }

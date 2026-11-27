@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ import (
 
 func TestTxPacketScopeNameMatchedRegion(t *testing.T) {
 	scope := "#belgium"
-	p := txPacket(&StoreTx{ID: 1, Hash: "aa", ScopeName: &scope}, database.ResolvedPaths{}, false)
+	p := txPacket(&StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "aa", ScopeName: &scope}}, database.ResolvedPaths{}, false)
 	if p.ScopeName == nil || *p.ScopeName != "#belgium" {
 		t.Errorf("scope_name = %#v, want %q", p.ScopeName, "#belgium")
 	}
@@ -28,7 +29,7 @@ func TestTxPacketScopeNameMatchedRegion(t *testing.T) {
 
 func TestTxPacketScopeNameUnknownScope(t *testing.T) {
 	scope := ""
-	p := txPacket(&StoreTx{ID: 1, Hash: "aa", ScopeName: &scope}, database.ResolvedPaths{}, false)
+	p := txPacket(&StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "aa", ScopeName: &scope}}, database.ResolvedPaths{}, false)
 	if p.ScopeName == nil {
 		t.Fatal("scope_name missing for a transport-scoped packet with an unmatched region")
 	}
@@ -38,7 +39,7 @@ func TestTxPacketScopeNameUnknownScope(t *testing.T) {
 }
 
 func TestTxPacketScopeNameNotTransportScoped(t *testing.T) {
-	p := txPacket(&StoreTx{ID: 1, Hash: "aa", ScopeName: nil}, database.ResolvedPaths{}, false)
+	p := txPacket(&StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "aa", ScopeName: nil}}, database.ResolvedPaths{}, false)
 	if p.ScopeName != nil {
 		t.Errorf("scope_name = %#v, want nil for a non-transport-scoped packet", p.ScopeName)
 	}
@@ -142,9 +143,9 @@ func TestGroupedTxsToPageCarriesScopeName(t *testing.T) {
 	matched := "#belgium"
 	unmatched := ""
 	txs := []*StoreTx{
-		{ID: 1, Hash: "aa", ScopeName: &matched},
-		{ID: 2, Hash: "bb", ScopeName: &unmatched},
-		{ID: 3, Hash: "cc", ScopeName: nil},
+		{Transmission: transmissions.Transmission{ID: 1, Hash: "aa", ScopeName: &matched}},
+		{Transmission: transmissions.Transmission{ID: 2, Hash: "bb", ScopeName: &unmatched}},
+		{Transmission: transmissions.Transmission{ID: 3, Hash: "cc", ScopeName: nil}},
 	}
 	res := groupedTxsToPage(txs, len(txs), 0, len(txs))
 	want := []interface{}{"#belgium", "", nil}

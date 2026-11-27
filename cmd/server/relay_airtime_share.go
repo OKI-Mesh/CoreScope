@@ -111,7 +111,7 @@ func (s *PacketStore) distinctRelayCount(tx *StoreTx) int {
 	if tx == nil || !s.useResolvedPathIndex {
 		return 0
 	}
-	return len(s.resolvedPubkeyReverse[tx.ID])
+	return len(s.resolvedPubkeyReverse[tx.Key()])
 }
 
 // computeRelayAirtimeShare aggregates relay-airtime-share per payload_type.
@@ -135,7 +135,7 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) api.RelayAirti
 	var totalScore int64
 
 	for _, tx := range s.packets {
-		if tx == nil || tx.PayloadType == nil {
+		if tx == nil || !tx.PayloadType.Known() {
 			continue
 		}
 		if !window.Includes(tx.FirstSeen) {
@@ -150,7 +150,7 @@ func (s *PacketStore) computeRelayAirtimeShare(window TimeWindow) api.RelayAirti
 			}
 			seenHash[tx.Hash] = true
 		}
-		pt := *tx.PayloadType
+		pt := tx.PayloadType
 		b := buckets[pt]
 		if b == nil {
 			b = &bucket{}

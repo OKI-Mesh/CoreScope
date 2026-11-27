@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -32,11 +33,7 @@ func setupIssue673Store(t *testing.T) (*PacketStore, *database.DB) {
 
 	advertDecoded, _ := json.Marshal(map[string]interface{}{"pubKey": issue673NodePK})
 	advert := &StoreTx{
-		ID:          1,
-		Hash:        "advert_hash_673",
-		PayloadType: &pt4,
-		DecodedJSON: string(advertDecoded),
-		FirstSeen:   now,
+		Transmission: transmissions.Transmission{ID: 1, Hash: "advert_hash_673", PayloadType: pt4, DecodedJSON: string(advertDecoded), FirstSeen: now},
 	}
 
 	otherPK := "aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd"
@@ -45,19 +42,15 @@ func setupIssue673Store(t *testing.T) (*PacketStore, *database.DB) {
 		"text":      "Check out node " + issue673NodePK + " on the analyzer",
 	})
 	chat := &StoreTx{
-		ID:          2,
-		Hash:        "chat_hash_673",
-		PayloadType: &pt5,
-		DecodedJSON: string(chatDecoded),
-		FirstSeen:   now,
+		Transmission: transmissions.Transmission{ID: 2, Hash: "chat_hash_673", PayloadType: pt5, DecodedJSON: string(chatDecoded), FirstSeen: now},
 	}
 
 	ps.mu.Lock()
 	ps.packets = append(ps.packets, advert, chat)
 	ps.byHash[advert.Hash] = advert
 	ps.byHash[chat.Hash] = chat
-	ps.byTxID[advert.ID] = advert
-	ps.byTxID[chat.ID] = chat
+	ps.byTxID[advert.Key()] = advert
+	ps.byTxID[chat.Key()] = chat
 	ps.byNode[issue673NodePK] = []*StoreTx{advert}
 	ps.mu.Unlock()
 
