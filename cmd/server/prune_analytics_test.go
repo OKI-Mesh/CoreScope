@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/OKI-Mesh/CoreScope/internal/analyticsapi"
@@ -13,18 +14,38 @@ import (
 
 const analyticsTestToken = "test-token"
 
+// askedDeletes records the deletes the analytics service was asked to run. The
+// service runs them on its own goroutines, so the record is guarded.
+type askedDeletes struct {
+	mu    sync.Mutex
+	calls [][]string
+}
+
+func (a *askedDeletes) add(pubkeys []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, pubkeys)
+}
+
+// Count is how many deletes have been asked for so far.
+func (a *askedDeletes) Count() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.calls)
+}
+
 // startAnalytics serves the real internal API for srv to call. Each delete
 // waits for hold to be closed, so a request stays pending until the test lets
-// it finish; a nil hold lets deletes finish at once. It returns what the
-// deletes were asked to remove.
-func startAnalytics(t *testing.T, srv *Server, hold chan struct{}, deleted int64) *[][]string {
+// it finish; a nil hold lets deletes finish at once. It returns the record of
+// what the deletes were asked to remove.
+func startAnalytics(t *testing.T, srv *Server, hold chan struct{}, deleted int64) *askedDeletes {
 	t.Helper()
-	var asked [][]string
+	asked := &askedDeletes{}
 	jobs := analyticsapi.NewJobs(func(ctx context.Context, pubkeys []string) (int64, error) {
 		if hold != nil {
 			<-hold
 		}
-		asked = append(asked, pubkeys)
+		asked.add(pubkeys)
 		return deleted, nil
 	})
 	h, err := analyticsapi.NewHandler(context.Background(), jobs, analyticsTestToken, nil, func(context.Context, multibyte.Snapshot) (multibyte.Result, error) {
@@ -50,7 +71,7 @@ func startAnalytics(t *testing.T, srv *Server, hold chan struct{}, deleted int64
 		jobs.Wait()
 		ts.Close()
 	})
-	return &asked
+	return asked
 }
 
 // stubAnalyticsStatus answers every status request with st, so a test can pin

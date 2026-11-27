@@ -141,8 +141,8 @@ func TestPruneGeoFilterMatchesSpec(t *testing.T) {
 		t.Errorf("status = %+v", status)
 	}
 	close(hold)
-	if len(*asked) > 1 {
-		t.Errorf("analytics was asked %d times", len(*asked))
+	if n := asked.Count(); n > 1 {
+		t.Errorf("analytics was asked %d times", n)
 	}
 
 	// A pubkey that was not in the preview is not queued, and an empty queue
