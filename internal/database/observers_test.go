@@ -1,12 +1,12 @@
 package database_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
-	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 func TestSoftDeleteBlacklistedObservers(t *testing.T) {
@@ -98,7 +98,7 @@ func TestCreateOrUpdateObserver_RejectsBatteryThatDoesNotFitInt4_DB(t *testing.T
 
 	_, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
 		ID: "obsbat", Name: ptr("Battery"), IATA: "CVG", LastSeen: seen, IngestNow: seen,
-		Meta: &types.ObserverMeta{BatteryMv: ptr(3_000_000_000)},
+		Meta: &observers.Meta{BatteryMv: ptr(3_000_000_000)},
 	})
 	if err == nil {
 		t.Fatal("want an error for a battery reading above the 32-bit range")

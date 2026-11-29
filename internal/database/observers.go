@@ -5,8 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
-	"strings"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
@@ -21,7 +21,7 @@ type ObserverInput struct {
 	ID        string
 	Name      *string
 	IATA      string
-	Meta      *types.ObserverMeta
+	Meta      *observers.Meta
 	LastSeen  time.Time // envelope/receive time
 	IngestNow time.Time // wall clock at ingest; caps how far last_seen may advance
 }
@@ -32,38 +32,7 @@ type ObserverMetadataInput struct {
 	ID   string
 	Name *string
 	IATA string
-	Meta *types.ObserverMeta
-}
-
-// Observer mirrors the observers table. No JSON tags: the server owns the wire shape.
-type Observer struct {
-	ID                int64
-	Pubkey            string
-	Name              *string
-	IATA              *string
-	LastSeen          time.Time
-	FirstSeen         time.Time
-	PacketCount       int64
-	Model             *string
-	Firmware          *string
-	ClientVersion     *string
-	Radio             *string
-	BatteryMv         *int
-	UptimeSecs        *int
-	NoiseFloor        *float64
-	LastPacketAt      *time.Time
-	ClockSkewSeconds  *int64
-	ClockSkewCount24h int
-	ClockLastNaiveAt  *time.Time
-	CanRelay          bool
-	CanRelaySeen      bool
-}
-
-// ObserverRelayState partitions active observers by what they have reported about
-// repeating (#1290, #1624). Observers that never reported are in neither list.
-type ObserverRelayState struct {
-	Seen     []string // reported a repeat value (badge shown)
-	NonRelay []string // subset of Seen that advertised repeat:off
+	Meta *observers.Meta
 }
 
 // ResolveObserverAndTouch looks up the observer's internal id by its
@@ -98,7 +67,7 @@ func (db *DB) CreateOrUpdateObserver(ctx context.Context, o ObserverInput) (int6
 	if o.ID == "" {
 		return 0, errors.New("observer ID is empty")
 	}
-	meta := types.ObserverMeta{}
+	meta := observers.Meta{}
 	if o.Meta != nil {
 		meta = *o.Meta
 	}
@@ -145,7 +114,7 @@ func (db *DB) ReactivateObserver(ctx context.Context, pubkey string) error {
 // last_seen, and never clears inactive: a retained message is not a sign
 // of life.
 func (db *DB) UpdateObserverMetadataIfRetained(ctx context.Context, in ObserverMetadataInput) error {
-	meta := types.ObserverMeta{}
+	meta := observers.Meta{}
 	if in.Meta != nil {
 		meta = *in.Meta
 	}
@@ -220,20 +189,20 @@ func (db *DB) GetObserverPacketCounts(ctx context.Context, since time.Time) (map
 	return counts, nil
 }
 
-func (d *DB) GetObservers(ctx context.Context) ([]Observer, error) {
+func (d *DB) GetObservers(ctx context.Context) ([]observers.Observer, error) {
 	rows, err := d.q.ListActiveObservers(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active observers: %w", err)
 	}
-	out := make([]Observer, len(rows))
+	out := make([]observers.Observer, len(rows))
 	for i, r := range rows {
 		out[i] = observerFromRow(r)
 	}
 	return out, nil
 }
 
-func observerFromRow(r pgdb.Observer) Observer {
-	o := Observer{
+func observerFromRow(r pgdb.Observer) observers.Observer {
+	o := observers.Observer{
 		ID:                r.ID,
 		Pubkey:            r.Pubkey,
 		Name:              fromPgText(r.Name),
@@ -267,12 +236,12 @@ func observerFromRow(r pgdb.Observer) Observer {
 	return o
 }
 
-func (d *DB) GetObserverRelayState(ctx context.Context) (ObserverRelayState, error) {
+func (d *DB) GetObserverRelayState(ctx context.Context) (observers.RelayState, error) {
 	rows, err := d.q.ListReportedRelayObservers(ctx)
 	if err != nil {
-		return ObserverRelayState{}, fmt.Errorf("list reported relay observers: %w", err)
+		return observers.RelayState{}, fmt.Errorf("list reported relay observers: %w", err)
 	}
-	var st ObserverRelayState
+	var st observers.RelayState
 	for _, r := range rows {
 		st.Seen = append(st.Seen, r.Pubkey)
 		if !r.CanRelay {
@@ -284,7 +253,7 @@ func (d *DB) GetObserverRelayState(ctx context.Context) (ObserverRelayState, err
 
 // GetObserverByID returns a single observer by pubkey, active or not. A missing observer
 // is reported as ErrNotFound.
-func (d *DB) GetObserverByID(ctx context.Context, pubkey string) (*Observer, error) {
+func (d *DB) GetObserverByID(ctx context.Context, pubkey string) (*observers.Observer, error) {
 	r, err := d.q.GetObserverByPubkey(ctx, pubkey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("get observer %q: %w", pubkey, ErrNotFound)
@@ -297,10 +266,10 @@ func (d *DB) GetObserverByID(ctx context.Context, pubkey string) (*Observer, err
 }
 
 // GetObserverIdsForRegion returns the pubkeys of observers whose IATA code matches any
-// of the codes in regionParam (a comma-separated list, normalized by normalizeRegionCodes).
+// of the codes in regionParam (a comma-separated list, normalized by observers.RegionCodes).
 // An empty or blank region returns nil.
 func (d *DB) GetObserverIdsForRegion(ctx context.Context, regionParam string) ([]string, error) {
-	codes := NormalizeRegionCodes(regionParam)
+	codes := observers.RegionCodes(regionParam)
 	if len(codes) == 0 {
 		return nil, nil
 	}
@@ -309,36 +278,6 @@ func (d *DB) GetObserverIdsForRegion(ctx context.Context, regionParam string) ([
 		return nil, fmt.Errorf("list observers for region %q: %w", regionParam, err)
 	}
 	return ids, nil
-}
-
-// normalizeRegionCodes parses a region query parameter into a list of upper-case
-// IATA codes. Returns nil to signal "no filter" (match all regions).
-//
-// Sentinel handling (issue #770): the frontend region filter dropdown labels its
-// catch-all option "All". When that option is selected the UI may send
-// ?region=All; older code interpreted that literally and tried to match an
-// IATA code "ALL", which never exists, returning an empty result set. Treat
-// "All" / "ALL" / "all" (case-insensitive, optionally surrounded by whitespace
-// or mixed with empty CSV slots) as equivalent to an empty value.
-//
-// Real IATA codes (e.g. "SJC", "PDX") still pass through unchanged.
-func NormalizeRegionCodes(regionParam string) []string {
-	if regionParam == "" {
-		return nil
-	}
-	tokens := strings.Split(regionParam, ",")
-	codes := make([]string, 0, len(tokens))
-	for _, token := range tokens {
-		code := strings.TrimSpace(strings.ToUpper(token))
-		if code == "" || code == "ALL" {
-			continue
-		}
-		codes = append(codes, code)
-	}
-	if len(codes) == 0 {
-		return nil
-	}
-	return codes
 }
 
 // GetDistinctIATAs returns the distinct, non-NULL IATA codes across all observers, sorted.

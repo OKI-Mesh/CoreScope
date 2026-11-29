@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"regexp"
 	"strings"
@@ -330,83 +329,4 @@ func (s *Store) InsertClientDeclaredRegions(ctx context.Context, o *types.Client
 func (s *Store) CurrentDeclaredRegions(ctx context.Context, target string) (*types.ClientDeclaredRegions, error) {
 	target = strings.ToLower(strings.TrimSpace(target))
 	return s.db.GetCurrentDeclaredRegions(ctx, target)
-}
-
-// PruneOldClientDeclaredRegions deletes declared-region observation rows
-// (node_declared_regions) older than `days` (by observed_at). Independent of
-// clientRxDays/clientRxObsDays/clientRfDays. 0 disables.
-func (s *Store) PruneOldClientReceptions(ctx context.Context, days int) (int64, error) {
-	if days <= 0 {
-		return 0, nil // disabled
-	}
-	cutoff := time.Now().UTC().AddDate(0, 0, -days)
-
-	n, err := s.db.PruneClientReceptions(ctx, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	if n > 0 {
-		log.Printf("[prune] deleted %d client_receptions older than %d days", n, days)
-	}
-	return n, nil
-}
-
-// PruneOldClientRxObservations deletes diagnostic client_rx_observations rows
-// older than `days` (by rx_at). Unlike client_receptions this table is
-// diagnostic, not archival, so it gets its own (typically shorter) window.
-// 0 disables.
-func (s *Store) PruneOldClientRxObservations(ctx context.Context, days int) (int64, error) {
-	if days <= 0 {
-		return 0, nil // disabled
-	}
-	n, err := s.pruneOldClientRxObservationsAt(ctx, time.Now().UTC().AddDate(0, 0, -days))
-	if err != nil {
-		return 0, err
-	}
-	if n > 0 {
-		log.Printf("[prune] deleted %d client_rx_observations older than %d days", n, days)
-	}
-	return n, nil
-}
-
-// pruneOldClientRxObservationsAt is the cutoff-instant seam behind
-// PruneOldClientRxObservations, so tests can place a row on a specific side of
-// the cutoff without racing time.Now().
-func (s *Store) pruneOldClientRxObservationsAt(ctx context.Context, cutoff time.Time) (int64, error) {
-	n, err := s.db.PruneClientRxObservations(ctx, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("prune client_rx_observations: %w", err)
-	}
-	return n, nil
-}
-
-// PruneOldClientDeclaredRegions deletes declared-region observation rows
-// (node_declared_regions) older than `days` (by observed_at). Independent of
-// clientRxDays/clientRxObsDays/clientRfDays. 0 disables. Owned by the
-// ingestor writer (#1283). observed_at is a timestamptz, so the cutoff is
-// compared as an instant at full sub-second resolution.
-func (s *Store) PruneOldClientDeclaredRegions(ctx context.Context, days int) (int64, error) {
-	if days <= 0 {
-		return 0, nil
-	}
-	n, err := s.pruneOldClientDeclaredRegionsAt(ctx, time.Now().UTC().AddDate(0, 0, -days))
-	if err != nil {
-		return 0, err
-	}
-	if n > 0 {
-		log.Printf("[prune] deleted %d node_declared_regions older than %d days", n, days)
-	}
-	return n, nil
-}
-
-// pruneOldClientDeclaredRegionsAt is the cutoff-instant seam behind
-// PruneOldClientDeclaredRegions: it exists so tests can pin the cutoff
-// deterministically instead of racing time.Now() to place a fixture row on a
-// specific side of it.
-func (s *Store) pruneOldClientDeclaredRegionsAt(ctx context.Context, cutoffInstant time.Time) (int64, error) {
-	n, err := s.db.PruneDeclaredRegions(ctx, cutoffInstant)
-	if err != nil {
-		return 0, fmt.Errorf("prune node_declared_regions: %w", err)
-	}
-	return n, nil
 }

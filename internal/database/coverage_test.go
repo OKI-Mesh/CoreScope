@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/coverage"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -34,7 +35,7 @@ func seedCoverage(tb testing.TB, db *database.DB, base time.Time) {
 	}
 }
 
-func latsOf(points []database.CoveragePoint) []float64 {
+func latsOf(points []coverage.Reception) []float64 {
 	lats := make([]float64, len(points))
 	for i, p := range points {
 		lats[i] = p.Lat

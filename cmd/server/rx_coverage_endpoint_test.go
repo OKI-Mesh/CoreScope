@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/coverage"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
@@ -51,14 +52,14 @@ func TestQueryCoverageRowsByPrefixAndBBox(t *testing.T) {
 	srv := &Server{db: db, cfg: &Config{ClientRxCoverage: &ClientRxCoverageConfig{Enabled: true}}}
 	target := "aabbccddeeff0011" + strings.Repeat("0", 48)
 
-	rows, err := srv.queryCoverageRows(ctx, target, bbox{MinLat: 50, MinLon: 3, MaxLat: 52, MaxLon: 4})
+	rows, err := srv.queryCoverageRows(ctx, target, coverage.BBox{MinLat: 50, MinLon: 3, MaxLat: 52, MaxLon: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 row by prefix, got %d", len(rows))
 	}
-	rows, err = srv.queryCoverageRows(ctx, target, bbox{MinLat: 0, MinLon: 0, MaxLat: 1, MaxLon: 1})
+	rows, err = srv.queryCoverageRows(ctx, target, coverage.BBox{MinLat: 0, MinLon: 0, MaxLat: 1, MaxLon: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

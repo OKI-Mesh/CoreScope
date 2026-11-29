@@ -80,9 +80,12 @@ func main() {
 	}
 
 	runner := NewRunner(db, cfg, metrics)
+	for _, w := range runner.retention.Warnings() {
+		log.Print(w)
+	}
 	stop := runner.Start(ctx)
-	log.Printf("running: rollup every %s, neighbors every %s, node regions every %s",
-		runner.schedule.Rollup, runner.schedule.Neighbors, runner.schedule.NodeRegions)
+	log.Printf("running: rollup every %s, neighbors every %s, node regions every %s, retention every %s",
+		runner.schedule.Rollup, runner.schedule.Neighbors, runner.schedule.NodeRegions, runner.schedule.Retention)
 
 	<-ctx.Done()
 	log.Printf("stopping")

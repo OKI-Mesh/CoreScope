@@ -31,7 +31,7 @@ The PostGIS extension must be available on the Postgres server.
 
 ## Maintenance
 
-Postgres reclaims space with autovacuum, so there are no vacuum settings in CoreScope and no one-time maintenance step. Retention (`retention.*` in `config.json`) deletes old rows from the ingestor; autovacuum then makes that space reusable.
+Postgres reclaims space with autovacuum, so there are no vacuum settings in CoreScope and no one-time maintenance step. Retention (`retention.*` in `config.json`) deletes old rows (the analytics service runs it); autovacuum then makes that space reusable.
 
 ## Backups
 

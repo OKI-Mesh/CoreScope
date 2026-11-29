@@ -499,19 +499,19 @@ func TestBestResolvedPaths_KeepsUnresolvedHopsAsNilAndOmitsBareTransmissions_DB(
 	ctx := t.Context()
 	f := seedResolvedPaths(t, db)
 
-	got, err := db.BestResolvedPaths(ctx, []int{int(f.txA), int(f.txB), int(f.txC)})
+	got, err := db.BestResolvedPaths(ctx, []int64{f.txA, f.txB, f.txC})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pathA := got[int(f.txA)]
+	pathA := got[f.txA]
 	if len(pathA) != 3 || pathA[1] != nil || !slices.Equal(resolvedStrings(pathA), []string{"aaaa", "", "bbbb"}) {
 		t.Errorf("txA: want [aaaa nil bbbb], got %v", resolvedStrings(pathA))
 	}
-	if pathB := got[int(f.txB)]; len(pathB) == 0 || pathB[0] == nil || *pathB[0] != "aaaa" {
+	if pathB := got[f.txB]; len(pathB) == 0 || pathB[0] == nil || *pathB[0] != "aaaa" {
 		t.Errorf("txB: want a path starting with aaaa, got %v", resolvedStrings(pathB))
 	}
-	if _, present := got[int(f.txC)]; present {
-		t.Errorf("txC resolved nothing and must be absent, got %v", got[int(f.txC)])
+	if _, present := got[f.txC]; present {
+		t.Errorf("txC resolved nothing and must be absent, got %v", got[f.txC])
 	}
 
 	empty, err := db.BestResolvedPaths(ctx, nil)
@@ -525,20 +525,20 @@ func TestResolvedPubkeysForTransmissions_DistinctAcrossObservations_DB(t *testin
 	ctx := t.Context()
 	f := seedResolvedPaths(t, db)
 
-	got, err := db.ResolvedPubkeysForTransmissions(ctx, []int{int(f.txA), int(f.txB), int(f.txC)})
+	got, err := db.ResolvedPubkeysForTransmissions(ctx, []int64{f.txA, f.txB, f.txC})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubkeysA := slices.Clone(got[int(f.txA)])
+	pubkeysA := slices.Clone(got[f.txA])
 	slices.Sort(pubkeysA)
 	if !slices.Equal(pubkeysA, []string{"aaaa", "bbbb"}) {
-		t.Errorf("txA: want [aaaa bbbb], got %v", got[int(f.txA)])
+		t.Errorf("txA: want [aaaa bbbb], got %v", got[f.txA])
 	}
-	if !slices.Equal(got[int(f.txB)], []string{"aaaa"}) {
-		t.Errorf("txB: two observations resolve aaaa, want it once, got %v", got[int(f.txB)])
+	if !slices.Equal(got[f.txB], []string{"aaaa"}) {
+		t.Errorf("txB: two observations resolve aaaa, want it once, got %v", got[f.txB])
 	}
-	if _, present := got[int(f.txC)]; present {
-		t.Errorf("txC resolved nothing and must be absent, got %v", got[int(f.txC)])
+	if _, present := got[f.txC]; present {
+		t.Errorf("txC resolved nothing and must be absent, got %v", got[f.txC])
 	}
 
 	empty, err := db.ResolvedPubkeysForTransmissions(ctx, nil)
@@ -591,7 +591,7 @@ func resolvedStrings(path []*string) []string {
 	return out
 }
 
-func sortedInts(ids []int) []int {
+func sortedIDs(ids []int64) []int64 {
 	out := slices.Clone(ids)
 	slices.Sort(out)
 	return out
@@ -601,13 +601,13 @@ func TestTransmissionIDsWithResolvedPubkey_OnlyRequestedIDsAndCaseInsensitive_DB
 	db := newDB(t)
 	ctx := t.Context()
 	f := seedResolvedPaths(t, db)
-	all := []int{int(f.txA), int(f.txB), int(f.txC)}
+	all := []int64{f.txA, f.txB, f.txC}
 
 	got, err := db.TransmissionIDsWithResolvedPubkey(ctx, all, "BBBB")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []int{int(f.txA)}; !slices.Equal(sortedInts(got), want) {
+	if want := []int64{f.txA}; !slices.Equal(sortedIDs(got), want) {
 		t.Errorf("bbbb (upper-case lookup): want %v, got %v", want, got)
 	}
 
@@ -615,11 +615,11 @@ func TestTransmissionIDsWithResolvedPubkey_OnlyRequestedIDsAndCaseInsensitive_DB
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := sortedInts([]int{int(f.txA), int(f.txB)}); !slices.Equal(sortedInts(got), want) {
+	if want := sortedIDs([]int64{f.txA, f.txB}); !slices.Equal(sortedIDs(got), want) {
 		t.Errorf("aaaa: want %v, got %v", want, got)
 	}
 
-	got, err = db.TransmissionIDsWithResolvedPubkey(ctx, []int{int(f.txB), int(f.txC)}, "bbbb")
+	got, err = db.TransmissionIDsWithResolvedPubkey(ctx, []int64{f.txB, f.txC}, "bbbb")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,23 +638,23 @@ func TestBestResolvedPaths_LongestPathWinsThenLowestID_DB(t *testing.T) {
 	ctx := t.Context()
 	f := seedResolvedPaths(t, db)
 
-	got, err := db.BestResolvedPaths(ctx, []int{int(f.txA), int(f.txB), int(f.txC), int(f.txD)})
+	got, err := db.BestResolvedPaths(ctx, []int64{f.txA, f.txB, f.txC, f.txD})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	pathA := got[int(f.txA)]
+	pathA := got[f.txA]
 	if len(pathA) != 3 || pathA[1] != nil || !slices.Equal(resolvedStrings(pathA), []string{"aaaa", "", "bbbb"}) {
 		t.Errorf("txA: want [aaaa nil bbbb] with a nil middle hop, got %v", resolvedStrings(pathA))
 	}
-	if want := []string{"aaaa", ""}; !slices.Equal(resolvedStrings(got[int(f.txB)]), want) {
-		t.Errorf("txB: the longer observation wins, want %v, got %v", want, resolvedStrings(got[int(f.txB)]))
+	if want := []string{"aaaa", ""}; !slices.Equal(resolvedStrings(got[f.txB]), want) {
+		t.Errorf("txB: the longer observation wins, want %v, got %v", want, resolvedStrings(got[f.txB]))
 	}
-	if want := []string{"aaaa", ""}; !slices.Equal(resolvedStrings(got[int(f.txD)]), want) {
-		t.Errorf("txD: equal lengths are broken by the lowest observation id, want %v, got %v", want, resolvedStrings(got[int(f.txD)]))
+	if want := []string{"aaaa", ""}; !slices.Equal(resolvedStrings(got[f.txD]), want) {
+		t.Errorf("txD: equal lengths are broken by the lowest observation id, want %v, got %v", want, resolvedStrings(got[f.txD]))
 	}
-	if _, present := got[int(f.txC)]; present {
-		t.Errorf("txC resolved nothing and must be absent, got %v", got[int(f.txC)])
+	if _, present := got[f.txC]; present {
+		t.Errorf("txC resolved nothing and must be absent, got %v", got[f.txC])
 	}
 
 	empty, err := db.BestResolvedPaths(ctx, nil)
@@ -668,19 +668,19 @@ func TestResolvedPaths_ByTransmissionAndByObservation_DB(t *testing.T) {
 	ctx := t.Context()
 	f := seedResolvedPaths(t, db)
 
-	got, err := db.ResolvedPaths(ctx, []int{int(f.txA)}, []int{int(f.obsA)})
+	got, err := db.ResolvedPaths(ctx, []int64{f.txA}, []int64{f.obsA})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"aaaa", "", "bbbb"}; !slices.Equal(resolvedStrings(got.ByTx[int(f.txA)]), want) {
-		t.Errorf("ByTx[txA]: want %v, got %v", want, resolvedStrings(got.ByTx[int(f.txA)]))
+	if want := []string{"aaaa", "", "bbbb"}; !slices.Equal(resolvedStrings(got.ByTx[f.txA]), want) {
+		t.Errorf("ByTx[txA]: want %v, got %v", want, resolvedStrings(got.ByTx[f.txA]))
 	}
-	byObs := got.ByObs[int(f.obsA)]
+	byObs := got.ByObs[f.obsA]
 	if want := []string{"aaaa", "", "bbbb"}; !slices.Equal(resolvedStrings(byObs), want) || byObs[1] != nil {
 		t.Errorf("ByObs[obsA]: want %v with a nil middle hop, got %v", want, resolvedStrings(byObs))
 	}
 
-	onlyTx, err := db.ResolvedPaths(ctx, []int{int(f.txA)}, nil)
+	onlyTx, err := db.ResolvedPaths(ctx, []int64{f.txA}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,18 +699,18 @@ func TestResolvedPubkeysForTransmissions_DistinctAndSorted_DB(t *testing.T) {
 	ctx := t.Context()
 	f := seedResolvedPaths(t, db)
 
-	got, err := db.ResolvedPubkeysForTransmissions(ctx, []int{int(f.txA), int(f.txB), int(f.txC)})
+	got, err := db.ResolvedPubkeysForTransmissions(ctx, []int64{f.txA, f.txB, f.txC})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got[int(f.txA)], []string{"aaaa", "bbbb"}) {
-		t.Errorf("txA: want [aaaa bbbb] sorted, got %v", got[int(f.txA)])
+	if !slices.Equal(got[f.txA], []string{"aaaa", "bbbb"}) {
+		t.Errorf("txA: want [aaaa bbbb] sorted, got %v", got[f.txA])
 	}
-	if !slices.Equal(got[int(f.txB)], []string{"aaaa"}) {
-		t.Errorf("txB: two observations resolve aaaa, want it once, got %v", got[int(f.txB)])
+	if !slices.Equal(got[f.txB], []string{"aaaa"}) {
+		t.Errorf("txB: two observations resolve aaaa, want it once, got %v", got[f.txB])
 	}
-	if _, present := got[int(f.txC)]; present {
-		t.Errorf("txC resolved nothing and must be absent, got %v", got[int(f.txC)])
+	if _, present := got[f.txC]; present {
+		t.Errorf("txC resolved nothing and must be absent, got %v", got[f.txC])
 	}
 
 	empty, err := db.ResolvedPubkeysForTransmissions(ctx, nil)
@@ -732,7 +732,7 @@ func TestResolvedPaths_AResolvedPubkeyWithoutANodeStaysUnresolved_DB(t *testing.
 		t.Fatalf("want the observation inserted even though node ffff does not exist: inserted=%v err=%v", inserted, err)
 	}
 
-	paths, err := db.ResolvedPaths(ctx, []int{int(tx)}, []int{int(obsID)})
+	paths, err := db.ResolvedPaths(ctx, []int64{tx}, []int64{obsID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +740,7 @@ func TestResolvedPaths_AResolvedPubkeyWithoutANodeStaysUnresolved_DB(t *testing.
 		t.Errorf("a pubkey with no node row must not resolve, got %+v", paths)
 	}
 
-	confirmed, err := db.TransmissionIDsWithResolvedPubkey(ctx, []int{int(tx)}, "ffff")
+	confirmed, err := db.TransmissionIDsWithResolvedPubkey(ctx, []int64{tx}, "ffff")
 	if err != nil || len(confirmed) != 0 {
 		t.Errorf("want no transmission confirmed for an unknown node, got %v (%v)", confirmed, err)
 	}

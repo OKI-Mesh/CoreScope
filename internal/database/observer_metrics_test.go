@@ -1,6 +1,7 @@
 package database_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"math"
 	"slices"
 	"strings"
@@ -30,41 +31,21 @@ func storeMetrics(tb testing.TB, db *database.DB, inputs ...database.ObserverMet
 	}
 }
 
-func rawMetrics(tb testing.TB, db *database.DB, pubkey string) []database.ObserverMetric {
+func rawMetrics(tb testing.TB, db *database.DB, pubkey string) []observers.Metric {
 	tb.Helper()
-	got, err := db.GetObserverMetrics(tb.Context(), pubkey, nil, nil, database.MetricsRaw)
+	got, err := db.GetObserverMetrics(tb.Context(), pubkey, nil, nil, observers.Raw)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	return got
 }
 
-func noiseFloors(metrics []database.ObserverMetric) []float64 {
+func noiseFloors(metrics []observers.Metric) []float64 {
 	floors := make([]float64, len(metrics))
 	for i, m := range metrics {
 		floors[i] = *m.NoiseFloor
 	}
 	return floors
-}
-
-func TestParseMetricsResolution(t *testing.T) {
-	for in, want := range map[string]database.MetricsResolution{
-		"": database.MetricsRaw, "5m": database.MetricsRaw,
-		"1h": database.MetricsHourly, "1d": database.MetricsDaily,
-	} {
-		got, err := database.ParseMetricsResolution(in)
-		if err != nil || got != want {
-			t.Errorf("%q: want %q, got %q (%v)", in, want, got, err)
-		}
-	}
-	for _, in := range []string{"raw", "1H", "hourly", "15m", "1d "} {
-		_, err := database.ParseMetricsResolution(in)
-		if err == nil {
-			t.Errorf("%q: want an error", in)
-		} else if want := "invalid resolution: " + in + ". Must be 5m, 1h, or 1d"; err.Error() != want {
-			t.Errorf("%q: want message %q, got %q", in, want, err.Error())
-		}
-	}
 }
 
 func TestGetObserverMetrics_RawRoundTripOldestFirst_DB(t *testing.T) {
@@ -168,7 +149,7 @@ func TestGetObserverMetrics_SinceAndUntilAreInclusive_DB(t *testing.T) {
 		{"window with nothing", ptr(b.Add(time.Hour)), nil, []float64{}},
 	}
 	for _, c := range cases {
-		got, err := db.GetObserverMetrics(t.Context(), "obs1", c.since, c.until, database.MetricsRaw)
+		got, err := db.GetObserverMetrics(t.Context(), "obs1", c.since, c.until, observers.Raw)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -192,7 +173,7 @@ func TestGetObserverMetrics_BucketsKeepLastSamplePerUTCHourAndDay_DB(t *testing.
 		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: day.Add(24*time.Hour + 30*time.Minute), NoiseFloor: ptr(-105.0)},
 	)
 
-	hourly, err := db.GetObserverMetrics(t.Context(), "obs1", nil, nil, database.MetricsHourly)
+	hourly, err := db.GetObserverMetrics(t.Context(), "obs1", nil, nil, observers.Hourly)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +187,7 @@ func TestGetObserverMetrics_BucketsKeepLastSamplePerUTCHourAndDay_DB(t *testing.
 		}
 	}
 
-	daily, err := db.GetObserverMetrics(t.Context(), "obs1", nil, nil, database.MetricsDaily)
+	daily, err := db.GetObserverMetrics(t.Context(), "obs1", nil, nil, observers.Daily)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +231,7 @@ func TestGetMetricsSummary_RanksByMaxNoiseFloorThenPubkey_DB(t *testing.T) {
 		t.Fatalf("want obs0 and obs2 tied at -90 (by pubkey), then obs1 at -100, then obs3 with no noise floor; got %v", order)
 	}
 
-	byID := map[string]database.MetricsSummary{}
+	byID := map[string]observers.MetricsSummary{}
 	for _, s := range got {
 		byID[s.ObserverID] = s
 	}
@@ -416,7 +397,7 @@ func TestGetObserverMetrics_DailyBucketsAreUTCWhateverTheSessionTimezone_DB(t *t
 		t.Fatalf("precondition failed: want a new session in America/Los_Angeles, got %q", zone)
 	}
 
-	daily, err := db.GetObserverMetrics(ctx, "obs1", nil, nil, database.MetricsDaily)
+	daily, err := db.GetObserverMetrics(ctx, "obs1", nil, nil, observers.Daily)
 	if err != nil {
 		t.Fatal(err)
 	}

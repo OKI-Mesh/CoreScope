@@ -12,7 +12,7 @@ import (
 // A retained MQTT status message is a snapshot the broker replays on every
 // subscribe — it says what the observer last published, not that the observer
 // is alive now. Treating the replay as liveness makes dead observers immortal:
-// last_seen jumps to the ingestor's restart time, RemoveStaleObservers can
+// last_seen jumps to the ingestor's restart time, the stale-observer prune can
 // never age them out, and any row it did mark gets reactivated on the next
 // restart. Observed on live 2026-08-11: 23 observers, all stamped 15s after
 // container start, 18 of them with no real packet in over a month.

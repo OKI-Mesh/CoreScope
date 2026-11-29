@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/OKI-Mesh/CoreScope/internal/ingestorapi"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
 	"log"
 	"math"
@@ -27,7 +28,6 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
-	"github.com/OKI-Mesh/CoreScope/internal/types"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
@@ -118,7 +118,7 @@ func main() {
 
 	// Subscribe-early + buffer (#1608): the MQTT subscription is brought up
 	// before startup maintenance so no packets are missed while it holds
-	// the write path (prunes, observer cleanup). Received
+	// the write path (observer cleanup). Received
 	// messages are buffered here and drained once Ready() is called below.
 	ingestBuffer := NewIngestBuffer(cfg.IngestBufferSizeOrDefault())
 	ingestBuffer.Start()
@@ -256,178 +256,11 @@ func main() {
 		log.Printf("Running — %d MQTT source(s) connected", connectedCount)
 	}
 
-	// Observer retention: remove stale observers on startup
-	observerDays := cfg.ObserverDaysOrDefault()
-	store.RemoveStaleObservers(ctx, observerDays)
-
-	// Observer purge: second stage, hard-deletes long-inactive observers whose
-	// packets have already aged out. Always runs after the soft-delete so a row
-	// crossing both thresholds is finalised in a single pass. 0 = disabled.
-	observerPurgeDays := cfg.ObserverPurgeDaysOrZero()
-	if _, err := store.PurgeStaleObservers(ctx, observerPurgeDays); err != nil {
-		log.Printf("[prune] error: %v", err)
-	}
-
-	// Metrics retention: prune old metrics on startup
-	metricsDays := cfg.MetricsRetentionDays()
-	store.PruneOldMetrics(ctx, metricsDays)
-	store.PruneDroppedPackets(ctx, metricsDays)
-
-	// Packet (transmissions) retention: previously lived in cmd/server,
-	// moved to ingestor in #1283 to eliminate cross-process write
-	// contention. 0 = disabled.
-	packetDays := cfg.PacketDaysOrZero()
-	if packetDays > 0 {
-		if n, err := store.PruneOldPackets(ctx, packetDays); err != nil {
-			log.Printf("[prune] error: %v", err)
-		} else if n > 0 {
-			log.Printf("[prune] startup pruned %d transmissions older than %d days", n, packetDays)
-		}
-	}
-
-	// Client-RX coverage retention: bound the opt-in coverage tables (#1727).
-	// Independent of the feature flag, so data persists are reaped even after
-	// the feature is turned off. 0 = disabled.
-	clientRxDays := cfg.ClientRxDaysOrZero()
-	if clientRxDays > 0 {
-		if n, err := store.PruneOldClientReceptions(ctx, clientRxDays); err != nil {
-			log.Printf("[prune] error: %v", err)
-		} else if n > 0 {
-			log.Printf("[prune] startup pruned %d client_receptions older than %d days", n, clientRxDays)
-		}
-	}
-
-	// Diagnostic client_rx_observations retention: separate, typically
-	// shorter window than clientRxDays — this table is diagnostic, not
-	// archival. 0 = disabled.
-	clientRxObsDays := cfg.ClientRxObsDaysOrZero()
-	if clientRxObsDays > 0 {
-		if n, err := store.PruneOldClientRxObservations(ctx, clientRxObsDays); err != nil {
-			log.Printf("[prune] client_rx_observations: %v", err)
-		} else if n > 0 {
-			log.Printf("[prune] startup pruned %d client_rx_observations older than %d days", n, clientRxObsDays)
-		}
-	}
-
-	// Diagnostic client_rf_samples retention: separate window, independent
-	// of clientRxDays/clientRxObsDays. 0 = disabled.
-	clientRfDays := cfg.ClientRfDaysOrZero()
-	if clientRfDays > 0 {
-		if n, err := store.PruneOldClientRfSamples(ctx, clientRfDays); err != nil {
-			log.Printf("[prune] client_rf_samples: %v", err)
-		} else if n > 0 {
-			log.Printf("[prune] startup pruned %d client_rf_samples older than %d days", n, clientRfDays)
-		}
-	}
-
-	// Declared-region retention: bounds the opt-in node_declared_regions
-	// table (Task 6), independent of clientRxDays/clientRxObsDays/clientRfDays.
-	// 0 = disabled.
-	clientRegionsDays := cfg.ClientRegionsDaysOrZero()
-	if clientRegionsDays > 0 {
-		if n, err := store.PruneOldClientDeclaredRegions(ctx, clientRegionsDays); err != nil {
-			log.Printf("[prune] node_declared_regions: %v", err)
-		} else if n > 0 {
-			log.Printf("[prune] startup pruned %d node_declared_regions older than %d days", n, clientRegionsDays)
-		}
-	}
-
 	ingestBuffer.Ready()
 	if d := ingestBuffer.Dropped(); d > 0 {
 		log.Printf("[ingest-buffer] write path ready; draining backlog (dropped %d during startup — consider raising ingestBufferSize)", d)
 	} else {
 		log.Printf("[ingest-buffer] write path ready; draining backlog (0 dropped)")
-	}
-
-	// Daily ticker for observer retention (every 24h, staggered 90s after startup)
-	observerRetentionTicker := time.NewTicker(24 * time.Hour)
-	go func() {
-		time.Sleep(90 * time.Second) // stagger after metrics prune
-		store.RemoveStaleObservers(ctx, observerDays)
-		store.PurgeStaleObservers(ctx, observerPurgeDays)
-		for range observerRetentionTicker.C {
-			store.RemoveStaleObservers(ctx, observerDays)
-			store.PurgeStaleObservers(ctx, observerPurgeDays)
-
-		}
-	}()
-
-	// Daily ticker for metrics retention (every 24h)
-	metricsRetentionTicker := time.NewTicker(24 * time.Hour)
-	go func() {
-		for range metricsRetentionTicker.C {
-			store.PruneOldMetrics(ctx, metricsDays)
-			store.PruneDroppedPackets(ctx, metricsDays)
-		}
-	}()
-
-	// Daily ticker for transmission retention (#1283).
-	var packetRetentionTicker *time.Ticker
-	if packetDays > 0 {
-		packetRetentionTicker = time.NewTicker(24 * time.Hour)
-		go func() {
-			for range packetRetentionTicker.C {
-				if n, err := store.PruneOldPackets(ctx, packetDays); err != nil {
-					log.Printf("[prune] error: %v", err)
-				} else if n > 0 {
-					continue
-				}
-			}
-		}()
-		log.Printf("[prune] auto-prune enabled: packets older than %d days will be removed daily", packetDays)
-	}
-
-	// Daily ticker for client-RX coverage retention (#1727), reused for the
-	// diagnostic client_rx_observations, client_rf_samples, and
-	// node_declared_regions retention (Task 6) rather than starting a second
-	// ticker — the four flags are independent (0 disables each separately),
-	// so the ticker itself must run when any is set.
-	if clientRxDays > 0 || clientRxObsDays > 0 || clientRfDays > 0 || clientRegionsDays > 0 {
-		clientRxRetentionTicker := time.NewTicker(24 * time.Hour)
-		go func() {
-			for range clientRxRetentionTicker.C {
-				if clientRxDays > 0 {
-					if n, err := store.PruneOldClientReceptions(ctx, clientRxDays); err != nil {
-						log.Printf("[prune] error: %v", err)
-					} else if n > 0 {
-						continue
-					}
-				}
-				if clientRxObsDays > 0 {
-					if n, err := store.PruneOldClientRxObservations(ctx, clientRxObsDays); err != nil {
-						log.Printf("[prune] client_rx_observations: %v", err)
-					} else if n > 0 {
-						continue
-					}
-				}
-				if clientRfDays > 0 {
-					if n, err := store.PruneOldClientRfSamples(ctx, clientRfDays); err != nil {
-						log.Printf("[prune] client_rf_samples: %v", err)
-					} else if n > 0 {
-						continue
-					}
-				}
-				if clientRegionsDays > 0 {
-					if n, err := store.PruneOldClientDeclaredRegions(ctx, clientRegionsDays); err != nil {
-						log.Printf("[prune] node_declared_regions: %v", err)
-					} else if n > 0 {
-						continue
-					}
-				}
-			}
-		}()
-		if clientRxDays > 0 {
-			log.Printf("[prune] auto-prune enabled: client_receptions older than %d days will be removed daily", clientRxDays)
-		}
-		if clientRxObsDays > 0 {
-			log.Printf("[prune] auto-prune enabled: client_rx_observations older than %d days will be removed daily", clientRxObsDays)
-		}
-		if clientRfDays > 0 {
-			log.Printf("[prune] auto-prune enabled: client_rf_samples older than %d days will be removed daily", clientRfDays)
-		}
-		if clientRegionsDays > 0 {
-			log.Printf("[prune] auto-prune enabled: node_declared_regions older than %d days will be removed daily", clientRegionsDays)
-		}
 	}
 
 	// Derived region keys refresh on their own ticker rather than the daily
@@ -486,11 +319,6 @@ func main() {
 	defer stopResolverRefresh()
 	log.Printf("[resolver] enabled (refresh every %s)", ResolverRefreshInterval)
 
-	// The hourly rollups run in cmd/analytics. The prune below never deletes a
-	// row whose hour is not final there, so without that service running the
-	// raw rows are kept.
-	warnIfRetentionIsShort(packetDays)
-
 	// #1212: per-source stall watchdog. Detects "silently dead" sources
 	// where the client reports connected but no messages have flowed. Logs
 	// a WARN line every minute for any source silent for >5m. Scan every
@@ -503,10 +331,6 @@ func main() {
 	<-sig
 
 	log.Println("Shutting down...")
-	metricsRetentionTicker.Stop()
-	if packetRetentionTicker != nil {
-		packetRetentionTicker.Stop()
-	}
 	statsTicker.Stop()
 	stopWatchdog()
 	store.LogStats() // final stats on shutdown
@@ -1262,8 +1086,8 @@ func stripUnitSuffix(s string) string {
 
 // extractObserverMeta extracts hardware metadata from an MQTT status message.
 // Casts battery_mv and uptime_secs to integers (they're always whole numbers).
-func extractObserverMeta(msg map[string]interface{}) *types.ObserverMeta {
-	meta := &types.ObserverMeta{}
+func extractObserverMeta(msg map[string]interface{}) *observers.Meta {
+	meta := &observers.Meta{}
 	hasData := false
 
 	if v, ok := msg["model"].(string); ok && v != "" {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"os"
 	"slices"
 	"strings"
@@ -102,7 +103,7 @@ func TestUpsertObserverWithMeta(t *testing.T) {
 	firmware := "v1.2.3"
 	clientVersion := "2.4.1"
 	radio := "SX1262"
-	meta := &types.ObserverMeta{
+	meta := &observers.Meta{
 		Model:         &model,
 		Firmware:      &firmware,
 		ClientVersion: &clientVersion,
@@ -155,7 +156,7 @@ func TestUpsertObserverMetaPreservesExisting(t *testing.T) {
 	firmware := "v1.2.3"
 	clientVersion := "2.4.1"
 	radio := "SX1262"
-	meta := &types.ObserverMeta{
+	meta := &observers.Meta{
 		Model:         &model,
 		Firmware:      &firmware,
 		ClientVersion: &clientVersion,
@@ -1510,32 +1511,6 @@ func TestInsertMetricsNullFields(t *testing.T) {
 	}
 	if gotTx.Valid {
 		t.Errorf("tx_air_secs should be NULL, got %v", gotTx.Int64)
-	}
-}
-
-func TestPruneOldMetrics(t *testing.T) {
-	store := newTestStore(t)
-	defer store.Close()
-	ctx := t.Context()
-	observerID := strings.Repeat("c4", 32)
-	seedObserver(t, store, observerID, 0)
-
-	oldTs := time.Now().UTC().AddDate(0, 0, -40)
-	newTs := time.Now().UTC()
-	dbtest.Exec(t, store.db, "INSERT INTO observer_metrics (observer_id, timestamp, noise_floor) VALUES ($1, $2, $3)", observerID, oldTs, -110.0)
-	dbtest.Exec(t, store.db, "INSERT INTO observer_metrics (observer_id, timestamp, noise_floor) VALUES ($1, $2, $3)", observerID, newTs, -112.0)
-
-	n, err := store.PruneOldMetrics(ctx, 30)
-	if err != nil {
-		t.Fatalf("PruneOldMetrics: %v", err)
-	}
-	if n != 1 {
-		t.Errorf("pruned %d rows, want 1", n)
-	}
-
-	count := dbtest.CountRows(t, store.db, "observer_metrics")
-	if count != 1 {
-		t.Errorf("expected 1 row remaining, got %d", count)
 	}
 }
 
