@@ -18,7 +18,7 @@ func resolvedPubkeyHash(pk string) uint64 {
 // Deduplicates both within a single call AND across calls — won't add the
 // same (hash, txID) pair twice even when called multiple times for the same tx.
 // Must be called under s.mu write lock.
-func (s *PacketStore) addToResolvedPubkeyIndex(txID int, resolvedPubkeys []string) {
+func (s *PacketStore) addToResolvedPubkeyIndex(txID int64, resolvedPubkeys []string) {
 	if !s.useResolvedPathIndex {
 		return
 	}
@@ -53,7 +53,7 @@ func (s *PacketStore) addToResolvedPubkeyIndex(txID int, resolvedPubkeys []strin
 
 // removeFromResolvedPubkeyIndex removes all index entries for a txID using the reverse map.
 // Must be called under s.mu write lock.
-func (s *PacketStore) removeFromResolvedPubkeyIndex(txID int) {
+func (s *PacketStore) removeFromResolvedPubkeyIndex(txID int64) {
 	if !s.useResolvedPathIndex {
 		return
 	}
@@ -107,8 +107,8 @@ func mergeResolvedPubkeys(paths ...[]*string) []string {
 
 // initResolvedPathIndex initializes the resolved path index data structures.
 func (s *PacketStore) initResolvedPathIndex() {
-	s.resolvedPubkeyIndex = make(map[uint64][]int, 4096)
-	s.resolvedPubkeyReverse = make(map[int][]uint64, 4096)
+	s.resolvedPubkeyIndex = make(map[uint64][]int64, 4096)
+	s.resolvedPubkeyReverse = make(map[int64][]uint64, 4096)
 }
 
 // CompactResolvedPubkeyIndex reclaims memory from the resolved pubkey index maps
@@ -127,7 +127,7 @@ func (s *PacketStore) CompactResolvedPubkeyIndex() {
 		}
 		// Clip oversized backing arrays: if cap > 2*len, reallocate.
 		if cap(ids) > 2*len(ids)+8 {
-			clipped := make([]int, len(ids))
+			clipped := make([]int64, len(ids))
 			copy(clipped, ids)
 			s.resolvedPubkeyIndex[h] = clipped
 		}

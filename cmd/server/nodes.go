@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"math"
 	"net/http"
@@ -173,7 +174,7 @@ func parseNodeListParams(r *http.Request, now time.Time, nodesMax int) (database
 		Offset:  queryInt(r, "offset", 0),
 		Role:    q.Get("role"),
 		Search:  q.Get("search"),
-		Regions: database.NormalizeRegionCodes(q.Get("region")),
+		Regions: observers.RegionCodes(q.Get("region")),
 		Sort:    database.NodeSort(q.Get("sortBy")),
 	}
 	if d, ok := lastHeardWindows[q.Get("lastHeard")]; ok {
@@ -685,15 +686,15 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 	// Collect candidate transmissions from the index, deduplicating by tx ID.
 	// confirmedByFullKey tracks TXs found via the full-pubkey index key — these are
 	// already resolved_path-confirmed and bypass the hop-level check below.
-	confirmedByFullKey := make(map[int]bool)
-	seen := make(map[int]bool)
+	confirmedByFullKey := make(map[int64]bool)
+	seen := make(map[int64]bool)
 	var candidates []*StoreTx
 	addCandidates := func(key string, confirmed bool) {
 		for _, tx := range s.store.byPathHop[key] {
-			if !seen[tx.Key()] {
-				seen[tx.Key()] = true
+			if !seen[tx.ID] {
+				seen[tx.ID] = true
 				if confirmed {
-					confirmedByFullKey[tx.Key()] = true
+					confirmedByFullKey[tx.ID] = true
 				}
 				candidates = append(candidates, tx)
 			}
@@ -727,12 +728,12 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		cc := candidateCheck{tx: tx}
 		if !s.store.useResolvedPathIndex {
 			cc.inIndex = true // flag off — keep all
-		} else if _, hasRev := s.store.resolvedPubkeyReverse[tx.Key()]; !hasRev {
+		} else if _, hasRev := s.store.resolvedPubkeyReverse[tx.ID]; !hasRev {
 			cc.inIndex = true // no indexed pubkeys — keep (conservative)
 		} else {
 			h := resolvedPubkeyHash(lowerPK)
 			for _, id := range s.store.resolvedPubkeyIndex[h] {
-				if id == tx.Key() {
+				if id == tx.ID {
 					cc.hasReverse = true // needs SQL confirmation
 					break
 				}
@@ -744,10 +745,10 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.RUnlock()
 
 	// Now run SQL checks outside the lock for candidates that need confirmation.
-	var needConfirm []int
+	var needConfirm []int64
 	for _, cc := range checks {
 		if !cc.inIndex && cc.hasReverse {
-			needConfirm = append(needConfirm, cc.tx.Key())
+			needConfirm = append(needConfirm, cc.tx.ID)
 		}
 	}
 	confirmedIDs, err := s.db.TransmissionIDsWithResolvedPubkey(ctx, needConfirm, lowerPK)
@@ -755,7 +756,7 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "Internal error")
 		return
 	}
-	confirmedBySQL := make(map[int]bool, len(confirmedIDs))
+	confirmedBySQL := make(map[int64]bool, len(confirmedIDs))
 	for _, id := range confirmedIDs {
 		confirmedBySQL[id] = true
 	}
@@ -764,7 +765,7 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case cc.inIndex:
 			filtered = append(filtered, cc.tx)
-		case cc.hasReverse && confirmedBySQL[cc.tx.Key()]:
+		case cc.hasReverse && confirmedBySQL[cc.tx.ID]:
 			filtered = append(filtered, cc.tx)
 		}
 		// else: not in the index, or in the index but not confirmed → exclude
@@ -785,9 +786,9 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 	// Falls back to biased re-resolve only when a tx has no persisted
 	// resolved_path (older data / async backfill incomplete); in that case
 	// there's no canonical answer to be consistent with.
-	txIDs := make([]int, len(candidates))
+	txIDs := make([]int64, len(candidates))
 	for i, tx := range candidates {
-		txIDs[i] = tx.Key()
+		txIDs[i] = tx.ID
 	}
 	canonicalRP, err := s.db.BestResolvedPaths(ctx, txIDs)
 	if err != nil {
@@ -845,7 +846,7 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		sigParts := make([]string, len(hops))
 		containsTarget := false
 
-		if rp, ok := canonicalRP[tx.Key()]; ok {
+		if rp, ok := canonicalRP[tx.ID]; ok {
 			// Option A: render hops + decide membership from the CANONICAL
 			// persisted resolved_path. resolved_path is parallel to the
 			// best-obs path_json which may be longer than tx.PathJSON used by
@@ -899,7 +900,7 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 			//       collision, so the resolver had no choice to bias.
 			// Multi-candidate hops with no SQL/index confirmation are
 			// treated as ambiguous and excluded from paths-through.
-			containsTarget = confirmedByFullKey[tx.Key()] || confirmedBySQL[tx.Key()]
+			containsTarget = confirmedByFullKey[tx.ID] || confirmedBySQL[tx.ID]
 			// preconfirmed: SNAPSHOT of containsTarget BEFORE the per-hop
 			// loop runs. Captures only the SQL/full-key index pre-confirmation
 			// signal (independent of biased-resolver output). MUST NOT be

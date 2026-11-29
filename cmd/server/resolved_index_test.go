@@ -66,8 +66,8 @@ func newBareStore(db *database.DB) *PacketStore {
 	store := &PacketStore{
 		packets:              make([]*StoreTx, 0),
 		byHash:               make(map[string]*StoreTx),
-		byTxID:               make(map[int]*StoreTx),
-		byObsID:              make(map[int]*StoreObs),
+		byTxID:               make(map[int64]*StoreTx),
+		byObsID:              make(map[int64]*StoreObs),
 		byObserver:           make(map[string][]*StoreObs),
 		byNode:               make(map[string][]*StoreTx),
 		nodeHashes:           make(map[string]map[string]bool),
@@ -93,12 +93,12 @@ func newBareStore(db *database.DB) *PacketStore {
 
 func addEvictableToStore(store *PacketStore, txID int, hash string, firstSeen time.Time) *StoreTx {
 	tx := &StoreTx{Transmission: transmissions.Transmission{ID: int64(txID), Hash: hash, FirstSeen: firstSeen}}
-	obs := &StoreObs{ID: txID, TransmissionID: txID, ObserverID: "obs0", Timestamp: firstSeen}
+	obs := &StoreObs{ID: int64(txID), TransmissionID: int64(txID), ObserverID: "obs0", Timestamp: firstSeen}
 	tx.Observations = []*StoreObs{obs}
 	store.packets = append(store.packets, tx)
 	store.byHash[hash] = tx
-	store.byTxID[txID] = tx
-	store.byObsID[txID] = obs
+	store.byTxID[int64(txID)] = tx
+	store.byObsID[int64(txID)] = obs
 	store.byObserver["obs0"] = append(store.byObserver["obs0"], obs)
 	return tx
 }
@@ -202,8 +202,8 @@ func TestNodePaths_HashCollisionFilteredBySQL(t *testing.T) {
 		store.mu.Unlock()
 		t.Fatalf("precondition: expected load to index 1 tx under the real pubkey, got %d", got)
 	}
-	store.resolvedPubkeyIndex[collisionHash] = append(store.resolvedPubkeyIndex[collisionHash], int(tx2ID))
-	store.resolvedPubkeyReverse[int(tx2ID)] = append(store.resolvedPubkeyReverse[int(tx2ID)], collisionHash)
+	store.resolvedPubkeyIndex[collisionHash] = append(store.resolvedPubkeyIndex[collisionHash], tx2ID)
+	store.resolvedPubkeyReverse[tx2ID] = append(store.resolvedPubkeyReverse[tx2ID], collisionHash)
 	store.mu.Unlock()
 
 	req := httptest.NewRequest("GET", "/api/nodes/"+realPK+"/paths", nil)
@@ -378,7 +378,7 @@ func TestEviction_ByNodeCleanup_OnDemandSQL(t *testing.T) {
 	tx := addEvictableToStore(store, int(txID), "c0120000000000a1", staleAt)
 
 	store.addToByNode(tx, relayPK)
-	store.addToResolvedPubkeyIndex(int(txID), []string{relayPK})
+	store.addToResolvedPubkeyIndex(txID, []string{relayPK})
 
 	if len(store.byNode[relayPK]) != 1 {
 		t.Fatalf("expected relay in byNode")
@@ -516,7 +516,7 @@ func TestDecodeWindow_LockHoldTimeBounded(t *testing.T) {
 		for _, pk := range pks {
 			store.addToByNode(tx, pk)
 		}
-		store.addToResolvedPubkeyIndex(i, pks)
+		store.addToResolvedPubkeyIndex(int64(i), pks)
 	}
 	elapsed := time.Since(start)
 
@@ -548,7 +548,7 @@ func BenchmarkResolvedPubkeyIndex_Memory(b *testing.B) {
 					pks := []string{string(rune(pk))}
 					for j := 0; j < txsPerPubkey; j++ {
 						txID := pk*txsPerPubkey + j
-						store.addToResolvedPubkeyIndex(txID, pks)
+						store.addToResolvedPubkeyIndex(int64(txID), pks)
 					}
 				}
 			}
@@ -571,8 +571,8 @@ func BenchmarkLoad_BeforeAfter(b *testing.B) {
 		store := &PacketStore{
 			packets:              make([]*StoreTx, 0, numTx),
 			byHash:               make(map[string]*StoreTx, numTx),
-			byTxID:               make(map[int]*StoreTx, numTx),
-			byObsID:              make(map[int]*StoreObs, numTx*numObsPerTx),
+			byTxID:               make(map[int64]*StoreTx, numTx),
+			byObsID:              make(map[int64]*StoreObs, numTx*numObsPerTx),
 			byNode:               make(map[string][]*StoreTx),
 			nodeHashes:           make(map[string]map[string]bool),
 			byPathHop:            make(map[string][]*StoreTx),
@@ -587,12 +587,12 @@ func BenchmarkLoad_BeforeAfter(b *testing.B) {
 			}
 			store.packets = append(store.packets, tx)
 			store.byHash[tx.Hash] = tx
-			store.byTxID[i] = tx
+			store.byTxID[int64(i)] = tx
 
 			for j := 0; j < numObsPerTx; j++ {
 				obs := &StoreObs{
-					ID:             i*numObsPerTx + j,
-					TransmissionID: i,
+					ID:             int64(i*numObsPerTx + j),
+					TransmissionID: int64(i),
 					PathJSON:       `["aa","bb","cc"]`,
 				}
 				tx.Observations = append(tx.Observations, obs)
@@ -604,7 +604,7 @@ func BenchmarkLoad_BeforeAfter(b *testing.B) {
 			for h := 0; h < numHops; h++ {
 				pks[h] = string(rune(i*numHops + h))
 			}
-			store.addToResolvedPubkeyIndex(i, pks)
+			store.addToResolvedPubkeyIndex(int64(i), pks)
 		}
 
 		var m2 runtime.MemStats
@@ -632,7 +632,7 @@ func BenchmarkLoad_OldFieldStorage(b *testing.B) {
 		packets := make([]*StoreTx, 0, numTx)
 		byHash := make(map[string]*StoreTx, numTx)
 		byTxID := make(map[int]*StoreTx, numTx)
-		byObsID := make(map[int]*StoreObs, numTx*numObsPerTx)
+		byObsID := make(map[int64]*StoreObs, numTx*numObsPerTx)
 		// Simulate old per-obs []*string storage — keep slices alive in a map
 		oldResolvedPaths := make(map[int][]*string, numTx*numObsPerTx)
 
@@ -648,8 +648,8 @@ func BenchmarkLoad_OldFieldStorage(b *testing.B) {
 			for j := 0; j < numObsPerTx; j++ {
 				obsID := i*numObsPerTx + j
 				obs := &StoreObs{
-					ID:             obsID,
-					TransmissionID: i,
+					ID:             int64(obsID),
+					TransmissionID: int64(i),
 					PathJSON:       `["aa","bb","cc"]`,
 				}
 				// OLD approach: each observation stores its own []*string
@@ -800,7 +800,7 @@ func TestRemoveFromResolvedPubkeyIndex_RemovesAllOccurrences(t *testing.T) {
 
 	// Manually inject duplicates to simulate pre-fix state
 	h := resolvedPubkeyHash("abc123")
-	store.resolvedPubkeyIndex[h] = []int{1, 2, 1, 1} // txID=1 appears 3 times
+	store.resolvedPubkeyIndex[h] = []int64{1, 2, 1, 1} // txID=1 appears 3 times
 	store.resolvedPubkeyReverse[1] = []uint64{h}
 	store.resolvedPubkeyReverse[2] = []uint64{h}
 
@@ -840,7 +840,7 @@ func TestResolvedPubkeyIndex_BoundedByEviction(t *testing.T) {
 			Hops: []string{"aa"}, Resolved: []*string{sptr(pk)},
 		})
 		addEvictableToStore(store, int(txID), hash, staleAt)
-		store.addToResolvedPubkeyIndex(int(txID), []string{pk})
+		store.addToResolvedPubkeyIndex(txID, []string{pk})
 	}
 
 	if len(store.resolvedPubkeyIndex) != n {
@@ -869,7 +869,7 @@ func TestCompactResolvedPubkeyIndex_DropsEmptyKeys(t *testing.T) {
 
 	h := resolvedPubkeyHash("pk1")
 	// Manually insert an empty slice (simulates a bug where delete wasn't called)
-	store.resolvedPubkeyIndex[h] = []int{}
+	store.resolvedPubkeyIndex[h] = []int64{}
 	store.resolvedPubkeyReverse[99] = []uint64{}
 
 	store.CompactResolvedPubkeyIndex()
@@ -888,9 +888,9 @@ func TestCompactResolvedPubkeyIndex_ClipsOversizedSlices(t *testing.T) {
 
 	h := resolvedPubkeyHash("pk1")
 	// Create a slice with large backing array but small length
-	big := make([]int, 100)
+	big := make([]int64, 100)
 	for i := range big {
-		big[i] = i
+		big[i] = int64(i)
 	}
 	// Shrink to 2 elements but keep cap=100
 	store.resolvedPubkeyIndex[h] = big[:2]
@@ -947,8 +947,8 @@ func TestRunEviction_TriggersCompaction(t *testing.T) {
 	})
 	addEvictableToStore(store, int(freshID), freshHash, now)
 
-	store.addToResolvedPubkeyIndex(int(oldID), []string{pk, pk2})
-	store.addToResolvedPubkeyIndex(int(freshID), []string{pk2})
+	store.addToResolvedPubkeyIndex(oldID, []string{pk, pk2})
+	store.addToResolvedPubkeyIndex(freshID, []string{pk2})
 
 	evicted := runEviction(t, store)
 	if evicted != 1 {
@@ -962,7 +962,7 @@ func TestRunEviction_TriggersCompaction(t *testing.T) {
 
 	hPK2 := resolvedPubkeyHash(pk2)
 	ids := store.resolvedPubkeyIndex[hPK2]
-	if len(ids) != 1 || ids[0] != int(freshID) {
+	if len(ids) != 1 || ids[0] != freshID {
 		t.Errorf("pk2 should only have tx %d, got %v", freshID, ids)
 	}
 }
@@ -995,7 +995,7 @@ func TestResolvedPubkeyIndex_MemoryStableThroughEvictionCycles(t *testing.T) {
 				Hops: []string{"aa"}, Resolved: []*string{sptr(pk)},
 			})
 			addEvictableToStore(store, int(txID), hash, staleAt)
-			store.addToResolvedPubkeyIndex(int(txID), []string{pk})
+			store.addToResolvedPubkeyIndex(txID, []string{pk})
 		}
 
 		evicted := runEviction(t, store)
@@ -1021,7 +1021,7 @@ func TestCheckResolvedPubkeyIndexSize_Warning(t *testing.T) {
 
 	// Add 15 entries — should exceed limit of 10
 	for i := 0; i < 15; i++ {
-		store.addToResolvedPubkeyIndex(i, []string{fmt.Sprintf("pk_%d", i)})
+		store.addToResolvedPubkeyIndex(int64(i), []string{fmt.Sprintf("pk_%d", i)})
 	}
 
 	// Just verify it doesn't panic — the warning is logged, not returned

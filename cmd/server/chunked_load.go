@@ -496,7 +496,7 @@ func (s *PacketStore) mergeChunk(txs []transmissions.Transmission, obsByTx map[i
 	hopsSeen := make(map[string]bool)
 
 	for _, lt := range txs {
-		txID := int(lt.ID)
+		txID := lt.ID
 		tx := s.byHash[lt.Hash]
 		if tx == nil {
 			tx = newStoreTx(lt)

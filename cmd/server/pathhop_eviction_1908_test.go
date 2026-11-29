@@ -68,7 +68,7 @@ func TestPathHopEviction1908(t *testing.T) {
 			} else {
 				store.mu.Lock()
 				if strings.HasPrefix(mode, "memory-") {
-					evicted = store.EvictStaleWithRP(map[int][]string{})
+					evicted = store.EvictStaleWithRP(map[int64][]string{})
 				} else {
 					evicted = store.EvictStale()
 				}
@@ -91,7 +91,7 @@ func TestPathHopEviction1908(t *testing.T) {
 			for key, want := range expected {
 				var ids []int
 				for _, tx := range store.byPathHop[key] {
-					ids = append(ids, tx.Key())
+					ids = append(ids, int(tx.ID))
 				}
 				if !reflect.DeepEqual(ids, want) {
 					t.Errorf("path-hop bucket %q = %v, want %v", key, ids, want)
@@ -161,7 +161,7 @@ func BenchmarkPathHopEviction1908(b *testing.B) {
 						if j < evictCount {
 							tx.FirstSeen = old
 						}
-						tx.Observations = []*StoreObs{{ID: j * 2}, {ID: j*2 + 1}}
+						tx.Observations = []*StoreObs{{ID: int64(j * 2)}, {ID: int64(j*2 + 1)}}
 						resolved := make([]string, hops)
 						for k := range resolved {
 							resolved[k] = pubkeys[(j*17+k*13)%len(pubkeys)]

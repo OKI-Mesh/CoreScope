@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"net/http"
 	"slices"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
@@ -243,7 +243,7 @@ func (s *Server) computeNeighborGraphResponse(ctx context.Context, minCount int,
 
 	// Resolve the nodes of the region if filtering.
 	var regionNodes map[string]bool
-	if len(database.NormalizeRegionCodes(region)) > 0 && s.db != nil {
+	if len(observers.RegionCodes(region)) > 0 && s.db != nil {
 		keys, err := s.db.ListNodePubkeysByRegion(ctx, region)
 		if err != nil {
 			log.Printf("[neighbors] region %q: %v", region, err)

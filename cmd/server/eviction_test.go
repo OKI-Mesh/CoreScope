@@ -19,8 +19,8 @@ func makeTestStore(count int, startTime time.Time, intervalMin int) *PacketStore
 	store := &PacketStore{
 		packets:       make([]*StoreTx, 0, count),
 		byHash:        make(map[string]*StoreTx, count),
-		byTxID:        make(map[int]*StoreTx, count),
-		byObsID:       make(map[int]*StoreObs, count*2),
+		byTxID:        make(map[int64]*StoreTx, count),
+		byObsID:       make(map[int64]*StoreObs, count*2),
 		byObserver:    make(map[string][]*StoreObs),
 		byNode:        make(map[string][]*StoreTx),
 		nodeHashes:    make(map[string]map[string]bool),
@@ -55,22 +55,22 @@ func makeTestStore(count int, startTime time.Time, intervalMin int) *PacketStore
 			obsID++
 			obsIDStr := fmt.Sprintf("obs%d", j)
 			obs := &StoreObs{
-				ID:             obsID,
-				TransmissionID: txID,
+				ID:             int64(obsID),
+				TransmissionID: int64(txID),
 				ObserverID:     obsIDStr,
 				ObserverName:   fmt.Sprintf("Observer%d", j),
 				Timestamp:      ts.UTC(),
 			}
 			tx.Observations = append(tx.Observations, obs)
 			tx.ObservationCount++
-			store.byObsID[obsID] = obs
+			store.byObsID[int64(obsID)] = obs
 			store.byObserver[obsIDStr] = append(store.byObserver[obsIDStr], obs)
 			store.totalObs++
 		}
 
 		store.packets = append(store.packets, tx)
 		store.byHash[hash] = tx
-		store.byTxID[txID] = tx
+		store.byTxID[int64(txID)] = tx
 		store.byPayloadType[pt] = append(store.byPayloadType[pt], tx)
 
 		// Index by node
@@ -257,8 +257,8 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 	store := &PacketStore{
 		packets:              make([]*StoreTx, 0),
 		byHash:               make(map[string]*StoreTx),
-		byTxID:               make(map[int]*StoreTx),
-		byObsID:              make(map[int]*StoreObs),
+		byTxID:               make(map[int64]*StoreTx),
+		byObsID:              make(map[int64]*StoreObs),
 		byObserver:           make(map[string][]*StoreObs),
 		byNode:               make(map[string][]*StoreTx),
 		nodeHashes:           make(map[string]map[string]bool),
@@ -308,8 +308,8 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 	}
 	obsID := int(obsID64)
 	obs := &StoreObs{
-		ID:             obsID,
-		TransmissionID: txID,
+		ID:             int64(obsID),
+		TransmissionID: int64(txID),
 		ObserverID:     "obs0",
 		Timestamp:      tx.FirstSeen,
 	}
@@ -317,13 +317,13 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 
 	store.packets = append(store.packets, tx)
 	store.byHash[tx.Hash] = tx
-	store.byTxID[tx.Key()] = tx
+	store.byTxID[tx.ID] = tx
 	store.byObsID[obs.ID] = obs
 	store.byObserver["obs0"] = append(store.byObserver["obs0"], obs)
 
 	// Index relay via decode-window simulation
 	store.addToByNode(tx, relayPK)
-	store.addToResolvedPubkeyIndex(txID, []string{relayPK})
+	store.addToResolvedPubkeyIndex(int64(txID), []string{relayPK})
 
 	// Verify indexed
 	if len(store.byNode[relayPK]) != 1 {
@@ -350,7 +350,7 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 	if len(store.resolvedPubkeyIndex[h]) != 0 {
 		t.Fatalf("expected resolvedPubkeyIndex to be empty after eviction")
 	}
-	if _, exists := store.resolvedPubkeyReverse[txID]; exists {
+	if _, exists := store.resolvedPubkeyReverse[int64(txID)]; exists {
 		t.Fatalf("expected resolvedPubkeyReverse to be empty after eviction")
 	}
 }

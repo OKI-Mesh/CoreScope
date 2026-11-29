@@ -73,7 +73,7 @@ func TestRelaySnapshotSurvivesEviction1908(t *testing.T) {
 			t.Fatalf("snapshot bucket %q has %d transmissions, want 4", key, len(list))
 		}
 		for i, tx := range list {
-			if tx == nil || tx.Key() != i+1 {
+			if tx == nil || tx.ID != int64(i+1) {
 				t.Errorf("eviction changed snapshot bucket %q at slot %d: got %v, want tx %d", key, i, tx, i+1)
 				break
 			}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"os"
 	"reflect"
 	"strings"
@@ -285,14 +286,14 @@ func TestGetObserverLastPacketAt(t *testing.T) {
 	}
 
 	// Verify via GetObservers
-	observers, err := db.GetObservers(ctx)
+	listed, err := db.GetObservers(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var obs1 *database.Observer
-	for i := range observers {
-		if observers[i].Pubkey == "obs1" {
-			obs1 = &observers[i]
+	var obs1 *observers.Observer
+	for i := range listed {
+		if listed[i].Pubkey == "obs1" {
+			obs1 = &listed[i]
 			break
 		}
 	}
@@ -797,104 +798,6 @@ func TestObserverMetricsAPIEndpoints(t *testing.T) {
 	if len(metrics) != 1 {
 		t.Errorf("expected 1 metric, got %d", len(metrics))
 	}
-}
-
-func TestComputeDeltas(t *testing.T) {
-	int64Ptr := func(v int64) *int64 { return &v }
-	floatPtr := func(v float64) *float64 { return &v }
-	at := func(minute int) time.Time {
-		return time.Date(2026, time.April, 5, 0, minute, 0, 0, time.UTC)
-	}
-
-	t.Run("empty input", func(t *testing.T) {
-		result, reboots := computeDeltas(nil, 300)
-		if result != nil {
-			t.Errorf("expected nil, got %v", result)
-		}
-		if reboots != nil {
-			t.Errorf("expected nil reboots, got %v", reboots)
-		}
-	})
-
-	t.Run("normal delta computation", func(t *testing.T) {
-		raw := []database.ObserverMetric{
-			{Timestamp: at(0), NoiseFloor: floatPtr(-112), TxAirSecs: int64Ptr(100), RxAirSecs: int64Ptr(500), RecvErrors: int64Ptr(3), PacketsRecv: int64Ptr(1000)},
-			{Timestamp: at(5), NoiseFloor: floatPtr(-110), TxAirSecs: int64Ptr(115), RxAirSecs: int64Ptr(525), RecvErrors: int64Ptr(5), PacketsRecv: int64Ptr(1100)},
-		}
-		result, reboots := computeDeltas(raw, 300)
-		if len(result) != 2 {
-			t.Fatalf("expected 2 results, got %d", len(result))
-		}
-		if len(reboots) != 0 {
-			t.Errorf("expected 0 reboots, got %d", len(reboots))
-		}
-		// First sample: no deltas
-		if result[0].TxAirtimePct != nil {
-			t.Errorf("first sample should have nil tx_airtime_pct")
-		}
-		// Second sample: TX delta = 15 secs / 300 secs * 100 = 5%
-		if result[1].TxAirtimePct == nil {
-			t.Fatal("second sample tx_airtime_pct should not be nil")
-		}
-		if *result[1].TxAirtimePct != 5.0 {
-			t.Errorf("tx_airtime_pct = %v, want 5.0", *result[1].TxAirtimePct)
-		}
-		// RX delta = 25 secs / 300 secs * 100 ≈ 8.33%
-		if result[1].RxAirtimePct == nil {
-			t.Fatal("second sample rx_airtime_pct should not be nil")
-		}
-		if *result[1].RxAirtimePct < 8.3 || *result[1].RxAirtimePct > 8.4 {
-			t.Errorf("rx_airtime_pct = %v, want ~8.33", *result[1].RxAirtimePct)
-		}
-		// Error rate: delta_errors=2, delta_recv=100, rate = 2/(100+2)*100 ≈ 1.96%
-		if result[1].RecvErrorRate == nil {
-			t.Fatal("second sample recv_error_rate should not be nil")
-		}
-		if *result[1].RecvErrorRate < 1.9 || *result[1].RecvErrorRate > 2.0 {
-			t.Errorf("recv_error_rate = %v, want ~1.96", *result[1].RecvErrorRate)
-		}
-	})
-
-	t.Run("reboot detection", func(t *testing.T) {
-		raw := []database.ObserverMetric{
-			{Timestamp: at(0), TxAirSecs: int64Ptr(1000), RxAirSecs: int64Ptr(5000)},
-			{Timestamp: at(5), TxAirSecs: int64Ptr(10), RxAirSecs: int64Ptr(20)}, // reboot!
-			{Timestamp: at(10), TxAirSecs: int64Ptr(25), RxAirSecs: int64Ptr(45)},
-		}
-		result, reboots := computeDeltas(raw, 300)
-		if len(reboots) != 1 {
-			t.Fatalf("expected 1 reboot, got %d", len(reboots))
-		}
-		if got := types.FormatWireTimeSeconds(reboots[0].Time); got != "2026-04-05T00:05:00Z" {
-			t.Errorf("reboot timestamp = %s", got)
-		}
-		if result[1].IsRebootSample == nil || !*result[1].IsRebootSample {
-			t.Error("second sample should be marked as reboot")
-		}
-		// Reboot sample should have nil deltas
-		if result[1].TxAirtimePct != nil {
-			t.Error("reboot sample should have nil tx_airtime_pct")
-		}
-		// Third sample should have valid deltas from post-reboot baseline
-		if result[2].TxAirtimePct == nil {
-			t.Fatal("third sample tx_airtime_pct should not be nil")
-		}
-		if *result[2].TxAirtimePct != 5.0 { // 15/300*100
-			t.Errorf("third sample tx_airtime_pct = %v, want 5.0", *result[2].TxAirtimePct)
-		}
-	})
-
-	t.Run("gap detection", func(t *testing.T) {
-		raw := []database.ObserverMetric{
-			{Timestamp: at(0), TxAirSecs: int64Ptr(100)},
-			{Timestamp: at(15), TxAirSecs: int64Ptr(200)}, // 15min gap > 2*300s
-		}
-		result, _ := computeDeltas(raw, 300)
-		// Gap sample should have nil deltas
-		if result[1].TxAirtimePct != nil {
-			t.Error("gap sample should have nil tx_airtime_pct")
-		}
-	})
 }
 
 func TestGetObserverMetricsResolution(t *testing.T) {

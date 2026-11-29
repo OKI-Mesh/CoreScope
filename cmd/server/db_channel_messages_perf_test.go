@@ -34,8 +34,8 @@ func TestGetChannelMessagesPerfLargeChannel(t *testing.T) {
 		}
 		for j := range tx.Observations {
 			tx.Observations[j] = &StoreObs{
-				ID:             i*obsPerTx + j + 1,
-				TransmissionID: tx.Key(),
+				ID:             int64(i*obsPerTx + j + 1),
+				TransmissionID: tx.ID,
 				ObserverID:     fmt.Sprintf("obs_perf_%d", j),
 				Timestamp:      seen,
 			}

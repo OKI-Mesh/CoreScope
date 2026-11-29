@@ -471,11 +471,8 @@ func main() {
 	log.Printf("[neighbor-recompute] graph reload enabled (interval=%s)",
 		NeighborGraphRecomputerDefaultInterval)
 
-	// Packet / metrics / observer retention moved to the ingestor in
-	// #1283 (writes only belong on the writer process). Neighbor-edge
-	// pruning moved to the ingestor in #1287 for the same reason. The
-	// server no longer schedules any of these; the ingestor's tickers
-	// handle them.
+	// Retention is not scheduled here: writes belong to the writer
+	// processes (#1283), and cmd/analytics applies every window.
 
 	// Graceful shutdown
 	var handler http.Handler = router
@@ -507,8 +504,8 @@ func main() {
 		// 1. Stop accepting new WebSocket/poll data
 		poller.Stop()
 
-		// 1b. Auto-prune tickers were all relocated to the ingestor in
-		// #1283/#1287 — nothing to stop here.
+		// 1b. The server schedules no retention (see above) — nothing to
+		// stop here.
 
 		// 1c. Stop steady-state analytics recomputers (issue #1240).
 		// Must happen before dbClose so any in-flight compute that

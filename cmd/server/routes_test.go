@@ -1189,8 +1189,8 @@ func TestObserverAnalytics_ConcurrentByTxIDMutation_1830(t *testing.T) {
 				}
 				srv.store.mu.Lock()
 				id := base*100000 + n
-				srv.store.byTxID[id] = &StoreTx{Transmission: transmissions.Transmission{ID: int64(id), PayloadType: advertType}}
-				delete(srv.store.byTxID, id-1)
+				srv.store.byTxID[int64(id)] = &StoreTx{Transmission: transmissions.Transmission{ID: int64(id), PayloadType: advertType}}
+				delete(srv.store.byTxID, int64(id-1))
 				srv.store.mu.Unlock()
 				n++
 			}
@@ -3985,7 +3985,7 @@ func TestGetNodesForGeoPrune(t *testing.T) {
 }
 
 // TestDeleteNodesByPubkeys was removed in PR #738 follow-up: the DELETE has
-// been relocated to the ingestor (cmd/ingestor/prune_geofilter.go). End-to-end
+// been relocated to cmd/analytics (its internal API). End-to-end
 // TestListLimitsConfigurable verifies that list limits are driven by the configuration.
 func TestListLimitsConfigurable(t *testing.T) {
 	srv, router := setupTestServer(t)

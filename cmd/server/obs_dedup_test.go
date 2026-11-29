@@ -24,7 +24,7 @@ func TestObsDedupCorrectness(t *testing.T) {
 			t.Fatalf("observation %d should not be a duplicate", i)
 		}
 		tx.Observations = append(tx.Observations, &StoreObs{
-			ID:         i,
+			ID:         int64(i),
 			ObserverID: obsID,
 			PathJSON:   pathJSON,
 		})

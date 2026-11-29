@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"math"
 	"runtime"
@@ -32,10 +33,10 @@ import (
 
 // pathIDs lists the transmission IDs (and, when withObs, the observation IDs)
 // whose resolved paths a response build will need. Caller holds s.mu.
-func pathIDs(txs []*StoreTx, withObs bool) (txIDs, obsIDs []int) {
-	txIDs = make([]int, 0, len(txs))
+func pathIDs(txs []*StoreTx, withObs bool) (txIDs, obsIDs []int64) {
+	txIDs = make([]int64, 0, len(txs))
 	for _, tx := range txs {
-		txIDs = append(txIDs, tx.Key())
+		txIDs = append(txIDs, tx.ID)
 		if withObs {
 			for _, o := range tx.Observations {
 				obsIDs = append(obsIDs, o.ID)
@@ -88,13 +89,10 @@ type StoreTx struct {
 	accountedBytes int64
 }
 
-// Key is the transmission id as the store's maps and slices hold it.
-func (tx *StoreTx) Key() int { return int(tx.ID) }
-
 // StoreObs is a lean in-memory observation (no duplication of transmission fields).
 type StoreObs struct {
-	ID             int
-	TransmissionID int
+	ID             int64
+	TransmissionID int64
 	ObserverID     string
 	ObserverName   string
 	ObserverIATA   string
@@ -194,10 +192,10 @@ type PacketStore struct {
 	db            *database.DB
 	packets       []*StoreTx                       // sorted by first_seen ASC (oldest first; newest at tail)
 	byHash        map[string]*StoreTx              // hash → *StoreTx
-	byTxID        map[int]*StoreTx                 // transmission_id → *StoreTx
-	byObsID       map[int]*StoreObs                // observation_id → *StoreObs
-	maxTxID       int                              // highest transmission_id in store
-	maxObsID      int                              // highest observation_id in store
+	byTxID        map[int64]*StoreTx               // transmission_id → *StoreTx
+	byObsID       map[int64]*StoreObs              // observation_id → *StoreObs
+	maxTxID       int64                            // highest transmission_id in store
+	maxObsID      int64                            // highest observation_id in store
 	byObserver    map[string][]*StoreObs           // observer_id → observations
 	byNode        map[string][]*StoreTx            // pubkey → transmissions
 	nodeHashes    map[string]map[string]bool       // pubkey → Set<hash>
@@ -400,10 +398,10 @@ type PacketStore struct {
 
 	// Resolved path membership index: xxhash → []txID (forward) and txID → []hashes (reverse).
 	// Replaces per-StoreTx/StoreObs ResolvedPath []*string field (#800).
-	resolvedPubkeyIndex           map[uint64][]int // hash(pubkey) → []txID
-	resolvedPubkeyReverse         map[int][]uint64 // txID → []hashes indexed under
-	useResolvedPathIndex          bool             // feature flag (default true, off path = conservative)
-	maxResolvedPubkeyIndexEntries int              // hard cap for size warning (0 = use default 5M)
+	resolvedPubkeyIndex           map[uint64][]int64 // hash(pubkey) → []txID
+	resolvedPubkeyReverse         map[int64][]uint64 // txID → []hashes indexed under
+	useResolvedPathIndex          bool               // feature flag (default true, off path = conservative)
+	maxResolvedPubkeyIndexEntries int                // hard cap for size warning (0 = use default 5M)
 
 	// Persisted neighbor graph for hop resolution at ingest time.
 	// Accessed via atomic.Pointer because async rebuilds (path_inspect.go
@@ -732,8 +730,8 @@ func NewPacketStore(db *database.DB, cfg *PacketStoreConfig, cacheTTLs ...map[st
 		db:            db,
 		packets:       make([]*StoreTx, 0, 65536),
 		byHash:        make(map[string]*StoreTx, 65536),
-		byTxID:        make(map[int]*StoreTx, 65536),
-		byObsID:       make(map[int]*StoreObs, 65536),
+		byTxID:        make(map[int64]*StoreTx, 65536),
+		byObsID:       make(map[int64]*StoreObs, 65536),
 		byObserver:    make(map[string][]*StoreObs),
 		byNode:        make(map[string][]*StoreTx),
 		byPathHop:     make(map[string][]*StoreTx),
@@ -798,9 +796,9 @@ func NewPacketStore(db *database.DB, cfg *PacketStoreConfig, cacheTTLs ...map[st
 
 // newStoreObs builds the in-memory observation. pj is pathJSON(lo.Path),
 // passed in because the caller already computed it for the dedup key.
-func newStoreObs(lo transmissions.Observation, txID int, pj string) *StoreObs {
+func newStoreObs(lo transmissions.Observation, txID int64, pj string) *StoreObs {
 	return &StoreObs{
-		ID:             int(lo.ID),
+		ID:             lo.ID,
 		TransmissionID: txID,
 		ObserverID:     lo.ObserverID,
 		ObserverName:   lo.ObserverName,
@@ -860,22 +858,22 @@ func (s *PacketStore) loadChunk(ctx context.Context, from, to time.Time) error {
 	// Local data structures, built without holding the lock.
 	localByHash := make(map[string]*StoreTx)
 	localPackets := make([]*StoreTx, 0)
-	localByTxID := make(map[int]*StoreTx)
-	localByObsID := make(map[int]*StoreObs)
+	localByTxID := make(map[int64]*StoreTx)
+	localByObsID := make(map[int64]*StoreObs)
 	localByObserver := make(map[string][]*StoreObs)
 	// Issue #1558: persisted resolved-hop pubkeys per tx, accumulated and
 	// deduplicated outside the lock; indexed via indexResolvedPathHops at merge.
-	localResolvedPKsByTx := make(map[int][]string)
-	localResolvedSeenByTx := make(map[int]map[string]bool)
+	localResolvedPKsByTx := make(map[int64][]string)
+	localResolvedSeenByTx := make(map[int64]map[string]bool)
 	// Path fallback pubkeys (nothing persisted): indexed into byNode ONLY at
 	// merge, kept separate because they must NOT enter the resolved-path /
 	// path-hop indexes (#1352).
-	localByNodePKsByTx := make(map[int][]string)
-	localByNodeSeenByTx := make(map[int]map[string]bool)
+	localByNodePKsByTx := make(map[int64][]string)
+	localByNodeSeenByTx := make(map[int64]map[string]bool)
 	var localTotalObs int
 	var localTrackedBytes int64
-	var localMaxTxID int
-	var localMaxObsID int
+	var localMaxTxID int64
+	var localMaxObsID int64
 
 	cursor := firstChunkCursor
 	for {
@@ -898,7 +896,7 @@ func (s *PacketStore) loadChunk(ctx context.Context, from, to time.Time) error {
 		}
 
 		for _, lt := range page {
-			txID := int(lt.ID)
+			txID := lt.ID
 			tx := localByHash[lt.Hash]
 			if tx == nil {
 				tx = newStoreTx(lt)
@@ -986,12 +984,12 @@ func (s *PacketStore) loadChunk(ctx context.Context, from, to time.Time) error {
 		// Build the per-batch index views outside the lock so the critical
 		// section below is O(batch), not O(total local).
 		batchHashes := make(map[string]*StoreTx, len(batch))
-		batchTxIDs := make(map[int]*StoreTx, len(batch))
-		batchObsIDs := make(map[int]*StoreObs)
+		batchTxIDs := make(map[int64]*StoreTx, len(batch))
+		batchObsIDs := make(map[int64]*StoreObs)
 		batchByObserver := make(map[string][]*StoreObs)
 		for _, tx := range batch {
 			batchHashes[tx.Hash] = tx
-			batchTxIDs[tx.Key()] = tx
+			batchTxIDs[tx.ID] = tx
 			for _, o := range tx.Observations {
 				batchObsIDs[o.ID] = o
 				if o.ObserverID != "" {
@@ -1004,7 +1002,7 @@ func (s *PacketStore) loadChunk(ctx context.Context, from, to time.Time) error {
 		// Issue #1558: hopsSeen scratch map for indexResolvedPathHops,
 		// allocated once per batch and cleared inside the helper on each call.
 		hopsSeen := make(map[string]bool)
-		newObsIDs := make(map[int]bool, len(batchObsIDs))
+		newObsIDs := make(map[int64]bool, len(batchObsIDs))
 		for k := range batchObsIDs {
 			if s.byObsID[k] == nil {
 				newObsIDs[k] = true
@@ -1042,11 +1040,11 @@ func (s *PacketStore) loadChunk(ctx context.Context, from, to time.Time) error {
 			// Issue #1558: persisted resolved hops index under their relay
 			// pubkeys; without this, per-node stats collapse after restart for
 			// relay-heavy nodes. The pubkey union was built outside the lock.
-			if pks := localResolvedPKsByTx[tx.Key()]; len(pks) > 0 {
+			if pks := localResolvedPKsByTx[tx.ID]; len(pks) > 0 {
 				s.indexResolvedPathHops(tx, pks, hopsSeen)
 			}
 			// Path fallback (nothing persisted): byNode ONLY (#1352).
-			for _, pk := range localByNodePKsByTx[tx.Key()] {
+			for _, pk := range localByNodePKsByTx[tx.ID] {
 				s.addToByNode(tx, pk)
 			}
 		}
@@ -1079,7 +1077,7 @@ func (s *PacketStore) loadChunk(ctx context.Context, from, to time.Time) error {
 // accumulateDedup appends pks to byTx[txID], deduplicating per-tx via the
 // parallel seenByTx set. Used by loadChunk to build the per-tx relay-hop
 // pubkey unions outside the merge critical section.
-func accumulateDedup(byTx map[int][]string, seenByTx map[int]map[string]bool, txID int, pks []string) {
+func accumulateDedup(byTx map[int64][]string, seenByTx map[int64]map[string]bool, txID int64, pks []string) {
 	if len(pks) == 0 {
 		return
 	}
@@ -1334,7 +1332,7 @@ func (s *PacketStore) indexResolvedPathHops(tx *StoreTx, pks []string, hopsSeen 
 		s.addToByNode(tx, pk)
 	}
 	s.addResolvedPubkeysToPathHopIndex(tx, pks, hopsSeen)
-	s.addToResolvedPubkeyIndex(tx.Key(), pks)
+	s.addToResolvedPubkeyIndex(tx.ID, pks)
 }
 
 // indexByNode extracts pubkeys from decoded_json and indexes the transmission.
@@ -2080,10 +2078,10 @@ func (s *PacketStore) GetStoreMemoryBreakdown() *api.StoreMemoryBreakdown {
 
 // pageIDs lists the transmission ids of page and, when expand is set, the ids
 // of their observations. Call with s.mu held.
-func pageIDs(page []*StoreTx, expand bool) (txIDs, obsIDs []int) {
-	txIDs = make([]int, len(page))
+func pageIDs(page []*StoreTx, expand bool) (txIDs, obsIDs []int64) {
+	txIDs = make([]int64, len(page))
 	for i, tx := range page {
-		txIDs[i] = tx.Key()
+		txIDs[i] = tx.ID
 		if expand {
 			for _, o := range tx.Observations {
 				obsIDs = append(obsIDs, o.ID)
@@ -2128,14 +2126,14 @@ func (s *PacketStore) txPacketByLookup(ctx context.Context, find func() *StoreTx
 		return nil, nil
 	}
 	txID := tx.ID
-	obsIDs := make([]int, len(tx.Observations))
+	obsIDs := make([]int64, len(tx.Observations))
 	for i, o := range tx.Observations {
 		obsIDs[i] = o.ID
 	}
 	s.mu.RUnlock()
 
 	// Phase 2 (no lock): fetch the resolved paths.
-	paths, err := s.db.ResolvedPaths(ctx, []int{int(txID)}, obsIDs)
+	paths, err := s.db.ResolvedPaths(ctx, []int64{txID}, obsIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -2154,7 +2152,7 @@ func (s *PacketStore) txPacketByLookup(ctx context.Context, find func() *StoreTx
 }
 
 // GetTransmissionByID returns a transmission by its DB ID, or nil when it is not in memory.
-func (s *PacketStore) GetTransmissionByID(ctx context.Context, id int) (*api.Packet, error) {
+func (s *PacketStore) GetTransmissionByID(ctx context.Context, id int64) (*api.Packet, error) {
 	return s.txPacketByLookup(ctx, func() *StoreTx { return s.byTxID[id] })
 }
 
@@ -2166,7 +2164,7 @@ func (s *PacketStore) GetPacketByHash(ctx context.Context, hash string) (*api.Pa
 
 // GetPacketByID returns an observation (with its transmission's payload fields)
 // by observation ID, or nil when it is not in memory.
-func (s *PacketStore) GetPacketByID(ctx context.Context, id int) (*api.ObservationPacket, error) {
+func (s *PacketStore) GetPacketByID(ctx context.Context, id int64) (*api.ObservationPacket, error) {
 	// Phase 1 (lock): confirm the observation exists.
 	s.mu.RLock()
 	obs := s.byObsID[id]
@@ -2176,7 +2174,7 @@ func (s *PacketStore) GetPacketByID(ctx context.Context, id int) (*api.Observati
 	}
 
 	// Phase 2 (no lock): fetch its resolved path.
-	paths, err := s.db.ResolvedPaths(ctx, nil, []int{id})
+	paths, err := s.db.ResolvedPaths(ctx, nil, []int64{id})
 	if err != nil {
 		return nil, err
 	}
@@ -2334,7 +2332,7 @@ type BroadcastPacket struct {
 // freshly resolved path for that observation (nil when none).
 func broadcastPacketResponse(tx *StoreTx, obs *StoreObs, rp []*string) LivePacket {
 	return LivePacket{
-		ID:               tx.Key(),
+		ID:               tx.ID,
 		RawHex:           optString(tx.RawHex),
 		Hash:             optString(tx.Hash),
 		FirstSeen:        optTime(tx.FirstSeen),
@@ -2359,7 +2357,7 @@ func broadcastPacketResponse(tx *StoreTx, obs *StoreObs, rp []*string) LivePacke
 // broadcast-ready maps plus the new max transmission ID.
 // IngestNewFromDB loads transmissions newer than sinceID into memory and returns
 // the broadcast messages plus the new max transmission id.
-func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) ([]BroadcastPacket, int, error) {
+func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID int64, limit int) ([]BroadcastPacket, int64, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -2385,8 +2383,8 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 	defer s.mu.Unlock()
 
 	newMaxID := sinceID
-	broadcastTxs := make(map[int]*StoreTx) // new transmissions, for broadcast
-	var broadcastOrder []int
+	broadcastTxs := make(map[int64]*StoreTx) // new transmissions, for broadcast
+	var broadcastOrder []int64
 	hasNewNodes := false
 
 	// Hoisted out of the per-observation loop.
@@ -2394,7 +2392,7 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 	cachedGraph := s.graph.Load()
 
 	// Fresh per-observation resolved paths, for the broadcast only.
-	var broadcastRP map[int][]*string
+	var broadcastRP map[int64][]*string
 	hopsSeen := make(map[string]bool) // reused across observations
 
 	for _, lt := range txs {
@@ -2403,9 +2401,9 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 			tx = newStoreTx(lt)
 			s.byHash[tx.Hash] = tx
 			s.packets = append(s.packets, tx) // oldest-first; new items go to the tail
-			s.byTxID[tx.Key()] = tx
-			if tx.Key() > s.maxTxID {
-				s.maxTxID = tx.Key()
+			s.byTxID[tx.ID] = tx
+			if tx.ID > s.maxTxID {
+				s.maxTxID = tx.ID
 			}
 			if s.indexByNode(tx) {
 				hasNewNodes = true
@@ -2417,11 +2415,11 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 			s.trackAdvertPubkey(tx)
 			s.trackedBytes += rechargeTx(tx)
 
-			broadcastTxs[tx.Key()] = tx
-			broadcastOrder = append(broadcastOrder, tx.Key())
+			broadcastTxs[tx.ID] = tx
+			broadcastOrder = append(broadcastOrder, tx.ID)
 		}
-		if tx.Key() > newMaxID {
-			newMaxID = tx.Key()
+		if tx.ID > newMaxID {
+			newMaxID = tx.ID
 		}
 
 		for _, lo := range obsByTx[lt.ID] {
@@ -2434,7 +2432,7 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 			if tx.obsKeys[dk] {
 				continue
 			}
-			obs := newStoreObs(lo, tx.Key(), pj)
+			obs := newStoreObs(lo, tx.ID, pj)
 
 			// Resolve the path now with the neighbor graph. The result goes to
 			// the broadcast and the hop index, never onto the struct.
@@ -2445,7 +2443,7 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID, limit int) (
 			}
 			if rp != nil {
 				if broadcastRP == nil {
-					broadcastRP = make(map[int][]*string)
+					broadcastRP = make(map[int64][]*string)
 				}
 				broadcastRP[obs.ID] = rp
 			}
@@ -2596,12 +2594,12 @@ func (s *PacketStore) IngestNewObservations(ctx context.Context, sinceObsID int6
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	updatedTxs := make(map[int]*StoreTx)
+	updatedTxs := make(map[int64]*StoreTx)
 	broadcastMaps := make([]BroadcastPacket, 0, len(newRows))
 	// Only newly created observations are persisted, not all observations of
 	// each updated tx (fixes edge count inflation).
 	var newObs []*StoreObs
-	var obsRPMap map[int][]*string // obsID → resolved path (decode-window)
+	var obsRPMap map[int64][]*string // obsID → resolved path (decode-window)
 
 	_, pm := s.getCachedNodesAndPM()
 	graphRef := s.graph.Load()
@@ -2610,10 +2608,10 @@ func (s *PacketStore) IngestNewObservations(ctx context.Context, sinceObsID int6
 
 	for _, no := range newRows {
 		// Already ingested (e.g. by IngestNewFromDB in the same cycle).
-		if _, exists := s.byObsID[int(no.ID)]; exists {
+		if _, exists := s.byObsID[no.ID]; exists {
 			continue
 		}
-		tx := s.byTxID[int(no.TransmissionID)]
+		tx := s.byTxID[no.TransmissionID]
 		if tx == nil {
 			continue // transmission not yet in store
 		}
@@ -2628,7 +2626,7 @@ func (s *PacketStore) IngestNewObservations(ctx context.Context, sinceObsID int6
 			continue
 		}
 		// obs.RawHex is deliberately not stored: it duplicates tx.RawHex.
-		obs := newStoreObs(no, tx.Key(), pj)
+		obs := newStoreObs(no, tx.ID, pj)
 
 		// Resolve the path now for late-arriving observations. Decode-window
 		// discipline: decode, feed consumers, don't store on the struct.
@@ -2639,7 +2637,7 @@ func (s *PacketStore) IngestNewObservations(ctx context.Context, sinceObsID int6
 		}
 		if obsResolvedPath != nil {
 			if obsRPMap == nil {
-				obsRPMap = make(map[int][]*string)
+				obsRPMap = make(map[int64][]*string)
 			}
 			obsRPMap[obs.ID] = obsResolvedPath
 		}
@@ -2664,7 +2662,7 @@ func (s *PacketStore) IngestNewObservations(ctx context.Context, sinceObsID int6
 		}
 		s.totalObs++
 		s.trackedBytes += estimateStoreObsBytes(obs)
-		updatedTxs[tx.Key()] = tx
+		updatedTxs[tx.ID] = tx
 
 		pkt := broadcastPacketResponse(tx, obs, obsRPMap[obs.ID])
 		broadcastMaps = append(broadcastMaps, BroadcastPacket{
@@ -2676,7 +2674,7 @@ func (s *PacketStore) IngestNewObservations(ctx context.Context, sinceObsID int6
 
 	// Re-pick best observation for updated transmissions and update subpath index
 	// if the path changed.
-	oldPaths := make(map[int]string, len(updatedTxs))
+	oldPaths := make(map[int64]string, len(updatedTxs))
 	for txID, tx := range updatedTxs {
 		oldPaths[txID] = tx.PathJSON
 	}
@@ -2756,14 +2754,14 @@ func (s *PacketStore) IngestNewObservations(ctx context.Context, sinceObsID int6
 }
 
 // MaxTransmissionID returns the highest transmission ID in the store.
-func (s *PacketStore) MaxTransmissionID() int {
+func (s *PacketStore) MaxTransmissionID() int64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.maxTxID
 }
 
 // MaxObservationID returns the highest observation ID in the store.
-func (s *PacketStore) MaxObservationID() int {
+func (s *PacketStore) MaxObservationID() int64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.maxObsID
@@ -3010,7 +3008,7 @@ func (s *PacketStore) transmissionsForObserver(observerIDs string, from []*Store
 		})
 	}
 	// Use byObserver index: union transmissions for all IDs
-	seen := make(map[int]bool)
+	seen := make(map[int64]bool)
 	var result []*StoreTx
 	for _, id := range ids {
 		for _, obs := range s.byObserver[id] {
@@ -3122,7 +3120,7 @@ func iataMatchesRegion(iata, regionParam string) bool {
 	if iata == "" || regionParam == "" {
 		return false
 	}
-	codes := database.NormalizeRegionCodes(regionParam)
+	codes := observers.RegionCodes(regionParam)
 	if len(codes) == 0 {
 		return false
 	}
@@ -3245,7 +3243,7 @@ func (s *PacketStore) computeNodeHomeRegions(obsIATA map[string]string) map[stri
 func (s *PacketStore) observationDetails(ctx context.Context, obsList []*StoreObs) ([]api.ObservationDetail, error) {
 	// Phase 1 (lock): byTxID is written by the ingestor (#134).
 	txs := make([]*StoreTx, len(obsList))
-	obsIDs := make([]int, len(obsList))
+	obsIDs := make([]int64, len(obsList))
 	s.mu.RLock()
 	for i, o := range obsList {
 		txs[i] = s.byTxID[o.TransmissionID]
@@ -3284,7 +3282,7 @@ func (s *PacketStore) observationDetails(ctx context.Context, obsList []*StoreOb
 // #142, not closed by this method.
 func (s *PacketStore) enrichObsWithTx(obs *StoreObs, tx *StoreTx, rp []*string) api.ObserverPacket {
 	p := api.ObserverPacket{
-		Id:           obs.ID,
+		Id:           int(obs.ID),
 		Timestamp:    api.TimestampMillis{Time: obs.Timestamp},
 		ObserverId:   optString(obs.ObserverID),
 		ObserverName: optString(obs.ObserverName),
@@ -3990,7 +3988,7 @@ func (s *PacketStore) trackedMemoryMB() float64 {
 // packets evicted.
 // evictionCandidateTxIDs determines which tx IDs would be evicted and returns them.
 // Must be called under s.mu.Lock (or RLock). Does NOT modify any state.
-func (s *PacketStore) evictionCandidateTxIDs() []int {
+func (s *PacketStore) evictionCandidateTxIDs() []int64 {
 	if s.retentionHours <= 0 && s.maxMemoryMB <= 0 {
 		return nil
 	}
@@ -4030,9 +4028,9 @@ func (s *PacketStore) evictionCandidateTxIDs() []int {
 	if cutoffIdx == 0 || cutoffIdx > len(s.packets) {
 		return nil
 	}
-	ids := make([]int, cutoffIdx)
+	ids := make([]int64, cutoffIdx)
 	for i := 0; i < cutoffIdx; i++ {
-		ids[i] = s.packets[i].Key()
+		ids[i] = s.packets[i].ID
 	}
 	return ids
 }
@@ -4040,7 +4038,7 @@ func (s *PacketStore) evictionCandidateTxIDs() []int {
 // EvictStaleWithRP runs eviction using pre-fetched resolved pubkeys.
 // rpBatch may be nil (in which case resolved pubkey cleanup for byNode/nodeHashes is skipped).
 // Must be called under s.mu.Lock.
-func (s *PacketStore) EvictStaleWithRP(rpBatch map[int][]string) int {
+func (s *PacketStore) EvictStaleWithRP(rpBatch map[int64][]string) int {
 	return s.evictStaleInternal(rpBatch)
 }
 
@@ -4092,7 +4090,7 @@ func mergeChunkIntoPackets(chunk, existing []*StoreTx) []*StoreTx {
 	return out
 }
 
-func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
+func (s *PacketStore) evictStaleInternal(rpBatch map[int64][]string) int {
 	if s.retentionHours <= 0 && s.maxMemoryMB <= 0 {
 		return 0
 	}
@@ -4151,8 +4149,8 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 	var evictedBytes int64
 
 	// Build sets of evicted IDs for batch removal from secondary indexes
-	evictedTxIDs := make(map[int]struct{}, cutoffIdx)
-	evictedObsIDs := make(map[int]struct{}, cutoffIdx*2)
+	evictedTxIDs := make(map[int64]struct{}, cutoffIdx)
+	evictedObsIDs := make(map[int64]struct{}, cutoffIdx*2)
 	// Track which observer IDs and payload types need filtering
 	affectedObservers := make(map[string]struct{})
 	affectedPayloadTypes := make(map[types.PayloadType]struct{})
@@ -4162,8 +4160,8 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 	// collect IDs for batch secondary index cleanup, and handle non-index work
 	for _, tx := range evicting {
 		delete(s.byHash, tx.Hash)
-		delete(s.byTxID, tx.Key())
-		evictedTxIDs[tx.Key()] = struct{}{}
+		delete(s.byTxID, tx.ID)
+		evictedTxIDs[tx.ID] = struct{}{}
 		evictedBytes += tx.accountedBytes
 
 		for _, obs := range tx.Observations {
@@ -4204,7 +4202,7 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 		// Uses pre-fetched batch data when available (no SQL under lock).
 		var rpPubkeys []string
 		if rpBatch != nil {
-			rpPubkeys = rpBatch[tx.Key()]
+			rpPubkeys = rpBatch[tx.ID]
 		}
 		for _, pk := range rpPubkeys {
 			if pk == "" || evictedFromNode[pk] {
@@ -4221,7 +4219,7 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 		}
 
 		// Remove from resolved pubkey index
-		s.removeFromResolvedPubkeyIndex(tx.Key())
+		s.removeFromResolvedPubkeyIndex(tx.ID)
 
 		// Remove from subpath index
 		removeTxFromSubpathIndexFull(s.spIndex, s.spTxIndex, tx)
@@ -4233,7 +4231,7 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 	// slots so backing arrays cannot keep evicted transmissions alive.
 	for key, list := range s.byPathHop {
 		filtered := slices.DeleteFunc(list, func(tx *StoreTx) bool {
-			_, evicted := evictedTxIDs[tx.Key()]
+			_, evicted := evictedTxIDs[tx.ID]
 			return evicted
 		})
 		if len(filtered) == 0 {
@@ -4265,7 +4263,7 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 		ptList := s.byPayloadType[pt]
 		filtered := ptList[:0]
 		for _, t := range ptList {
-			if _, evicted := evictedTxIDs[t.Key()]; !evicted {
+			if _, evicted := evictedTxIDs[t.ID]; !evicted {
 				filtered = append(filtered, t)
 			}
 		}
@@ -4281,7 +4279,7 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int][]string) int {
 		nodeList := s.byNode[nodeKey]
 		filtered := nodeList[:0]
 		for _, t := range nodeList {
-			if _, evicted := evictedTxIDs[t.Key()]; !evicted {
+			if _, evicted := evictedTxIDs[t.ID]; !evicted {
 				filtered = append(filtered, t)
 			}
 		}
@@ -4354,7 +4352,7 @@ func (s *PacketStore) RunEviction(ctx context.Context) int {
 	s.mu.Unlock()
 
 	// Phase 2: batch-fetch resolved pubkeys from the database (no lock held)
-	var rpBatch map[int][]string
+	var rpBatch map[int64][]string
 	if len(txIDs) > 0 {
 		var err error
 		rpBatch, err = s.db.ResolvedPubkeysForTransmissions(ctx, txIDs)

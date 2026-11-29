@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
@@ -35,7 +36,7 @@ func TestNodeHealth_CanRelayCaseInsensitive_Issue1290(t *testing.T) {
 		ID:        obsIDLower,
 		Name:      ptr("ListenerOnly"),
 		IATA:      "SJC",
-		Meta:      &types.ObserverMeta{CanRelay: &canRelay},
+		Meta:      &observers.Meta{CanRelay: &canRelay},
 		LastSeen:  now,
 		IngestNow: now,
 	}); err != nil {

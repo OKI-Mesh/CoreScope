@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"math"
 	"net/http"
@@ -140,7 +141,7 @@ type Server struct {
 	channelCaches channelCaches
 }
 
-func newMetricsSummaryObserver(s database.MetricsSummary) api.MetricsSummaryObserver {
+func newMetricsSummaryObserver(s observers.MetricsSummary) api.MetricsSummaryObserver {
 	var name *string
 	if s.ObserverName != "" {
 		name = &s.ObserverName
@@ -173,13 +174,6 @@ type EndpointPerf struct {
 	TotalMs float64
 	MaxMs   float64
 	Recent  []float64
-}
-
-func relayReport(canRelay, seen bool) *bool {
-	if !seen {
-		return nil
-	}
-	return &canRelay
 }
 
 func NewPerfStats() *PerfStats {
@@ -1394,7 +1388,7 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	// place; reading tx fields after RUnlock relies on that lifecycle invariant,
 	// not on this lookup. The one known in-place mutation (hash-migrate) is a
 	// separate field-level race tracked in #142.
-	txSnapshot := make(map[int]*StoreTx, len(obsSnapshot))
+	txSnapshot := make(map[int64]*StoreTx, len(obsSnapshot))
 	for _, obs := range obsSnapshot {
 		txSnapshot[obs.TransmissionID] = s.store.byTxID[obs.TransmissionID]
 	}
@@ -1470,7 +1464,7 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	// Recent packets (first 20 valid-timestamp observations, legacy index
 	// semantics). Resolved paths are fetched in one batch outside the lock.
 	selected := recentPacketObs(filtered, 20)
-	selectedIDs := make([]int, len(selected))
+	selectedIDs := make([]int64, len(selected))
 	for i, o := range selected {
 		selectedIDs[i] = o.ID
 	}
@@ -1786,7 +1780,7 @@ func (s *Server) handleObserverMetrics(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(mux.Vars(r)["id"]) // pubkeys are stored lowercase
 	q := r.URL.Query()
 
-	resolution, err := database.ParseMetricsResolution(q.Get("resolution"))
+	resolution, err := observers.ParseResolution(q.Get("resolution"))
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -1815,7 +1809,7 @@ func (s *Server) handleObserverMetrics(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	metrics, reboots := computeDeltas(raw, metricsBucketSeconds(resolution, 300))
+	metrics, reboots := metricsSamples(raw, resolution.BucketSeconds(300))
 	if metrics == nil {
 		metrics = []api.MetricsSample{}
 	}
@@ -1860,7 +1854,7 @@ func (s *Server) handleMetricsSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if region != "" {
-		filtered := make([]database.MetricsSummary, 0, len(summary))
+		filtered := make([]observers.MetricsSummary, 0, len(summary))
 		for _, row := range summary {
 			if strings.EqualFold(row.IATA, region) {
 				filtered = append(filtered, row)

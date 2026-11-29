@@ -133,13 +133,13 @@ func (s *PacketStore) collectRelayEntriesLocked(key string) []relayEntry {
 	// a separate prepass (PR #1164 CR item 3: dead `uniq` map removed).
 	hint := len(txList) + len(prefixList)
 	entries := make([]relayEntry, 0, hint)
-	seen := make(map[int]bool, hint)
+	seen := make(map[int64]bool, hint)
 	collect := func(list []*StoreTx, viaPrefix bool) {
 		for _, tx := range list {
-			if tx == nil || seen[tx.Key()] {
+			if tx == nil || seen[tx.ID] {
 				continue
 			}
-			seen[tx.Key()] = true
+			seen[tx.ID] = true
 			pt := types.PayloadType(-1)
 			if tx.PayloadType.Known() {
 				pt = tx.PayloadType

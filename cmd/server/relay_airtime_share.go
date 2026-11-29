@@ -111,7 +111,7 @@ func (s *PacketStore) distinctRelayCount(tx *StoreTx) int {
 	if tx == nil || !s.useResolvedPathIndex {
 		return 0
 	}
-	return len(s.resolvedPubkeyReverse[tx.Key()])
+	return len(s.resolvedPubkeyReverse[tx.ID])
 }
 
 // computeRelayAirtimeShare aggregates relay-airtime-share per payload_type.
