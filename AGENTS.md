@@ -48,8 +48,9 @@ scripts/           — Tooling (coverage collector, fixture capture, frontend in
 
 ### Read/Write Separation Invariant (#1283)
 - **All DB writes live in `cmd/ingestor/` and `cmd/analytics/`.** INSERT / UPDATE /
-  DELETE / VACUUM / schema migrations / retention run in the ingestor process; the
-  rollup tables are written only by `cmd/analytics/`, which never migrates.
+  DELETE / VACUUM / schema migrations run in the ingestor process. The rollup
+  tables and every retention window (observers, packets, metrics, the client
+  tables) are written only by `cmd/analytics/`, which never migrates.
 - **`cmd/server/` is read-only.** Its pool comes from `database.OpenReadOnly`,
   which sets `default_transaction_read_only = on`, and it never calls
   `OpenReadWrite`. Adding a write-side helper to the server regresses this

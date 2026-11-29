@@ -147,7 +147,7 @@ Indexes: a composite `(heard_key, heard_keylen, lat, lon)` and a `(lat, lon)` in
 queries; the per-node query matches a sargable `heard_key IN (pubkey, prefix6, prefix4)` list so the
 composite is used instead of a table scan (see the benchmark in `cmd/ingestor`).
 
-Retention: the table grows on every submission, so set `retention.clientRxDays` (ingestor) to delete
+Retention: the table grows on every submission, so set `retention.clientRxDays` (applied by the analytics service) to delete
 rows older than N days (and stale `client_observers`); `0` disables it. Without it the table is
 unbounded.
 

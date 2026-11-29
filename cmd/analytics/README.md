@@ -10,6 +10,7 @@ server (supervised in the same image):
 | Node regions | every minute | refreshes `node_regions` from the latest adverts |
 | Scope audit (1h, 24h) | every 5 minutes | `RefreshScopeAudit`: compares each repeater's declared regions with what it was seen forwarding, verifies unnameable regions against the repeater's own packets, and stores the result with its `computed_at` for `/api/scope-audit` |
 | Scope audit (7d) | every hour | the same for the seven day window, which reads a week of hops |
+| Retention | every 24 hours, and once at startup | deletes rows older than the `retention.*` windows: transmissions (`packetDays`, never past the rollup watermark), observer metrics and dropped packets (`metricsDays`, 30 by default) and the client tables (`clientRxDays`, `clientRxObsDays`, `clientRfDays`, `clientRegionsDays`). A window of 0 is off, except `metricsDays` and `observerDays`, which default to 30 and 14. `observerDays` (-1 keeps silent observers forever) hides an observer that has sent nothing for that long and deletes its metrics, and `observerPurgeDays` (off by default) deletes a hidden observer for good once no observation, metric or dropped packet names it, which is why it runs after the others. |
 
 It reads the same `config.json` as the ingestor (`-config`, default `config.json`):
 
@@ -17,7 +18,7 @@ It reads the same `config.json` as the ingestor (`-config`, default `config.json
 {
   "db": { "connectionString": "postgres://..." },
   "geo_filter": { "bufferKm": 25 },
-  "jobs": { "rollupInterval": "1h", "neighborInterval": "15m", "nodeRegionsInterval": "1m", "scopeAuditInterval": "5m", "scopeAuditWeekInterval": "1h" }
+  "jobs": { "rollupInterval": "1h", "neighborInterval": "15m", "nodeRegionsInterval": "1m", "scopeAuditInterval": "5m", "scopeAuditWeekInterval": "1h", "retentionInterval": "24h" }
 }
 ```
 
@@ -30,8 +31,11 @@ the migrations, then opens its own read-write pool. Every rebuild takes the shar
 rollup advisory lock, so a second copy of the service, or a rollup still running
 when the next tick arrives, skips that run and the next one catches up.
 
-The ingestor's prune never deletes a row whose hour the rollups have not made
-final, so with this service stopped the raw rows are kept and nothing is lost.
+The packet prune never deletes a row whose hour the rollups have not made final,
+so a stalled rollup keeps the raw rows and loses nothing. With this service
+stopped nothing is pruned at all, and the tables grow until it runs again. A
+one-shot run (`-once`) prunes last, after the rollup and the network history
+backfill, which read the rows the prune would delete.
 
 ## Internal API
 

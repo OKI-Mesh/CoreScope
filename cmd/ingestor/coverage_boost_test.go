@@ -653,150 +653,27 @@ func TestGooseMigrationsAppliedOnFreshDB(t *testing.T) {
 
 // --- db.go: RemoveStaleObservers (soft-delete) ---
 
-func TestRemoveStaleObservers(t *testing.T) {
-	store := newTestStore(t)
-	ctx := t.Context()
-	now := time.Now().UTC()
-
-	// obs-old is first seen 30 days ago; obs-new is current.
-	if err := store.UpsertObserverAt(ctx, "obs-old", ptr("OldObserver"), "LAX", nil, now.AddDate(0, 0, -30)); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.UpsertObserverAt(ctx, "obs-new", ptr("NewObserver"), "NYC", nil, now); err != nil {
-		t.Fatal(err)
-	}
-	// Metrics rows for both: the prune deletes metrics for observers it deactivates.
-	// observer_metrics.observer_id holds the pubkey text, not the surrogate id.
-	for _, pk := range []string{"obs-old", "obs-new"} {
-		dbtest.Exec(t, store.db, `INSERT INTO observer_metrics (observer_id, timestamp) VALUES ($1, $2)`, pk, now)
-	}
-
-	removed, err := store.RemoveStaleObservers(ctx, 14)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if removed != 1 {
-		t.Errorf("removed=%d, want 1", removed)
-	}
-
-	// Soft delete: both rows are still there.
-	if n := dbtest.CountRows(t, store.db, "observers"); n != 2 {
-		t.Errorf("observers count=%d, want 2 (soft-delete preserves row)", n)
-	}
-	if n := dbtest.CountWhere(t, store.db, "observers", "pubkey = $1 AND inactive", "obs-old"); n != 1 {
-		t.Error("obs-old should be marked inactive")
-	}
-	if n := dbtest.CountWhere(t, store.db, "observers", "pubkey = $1 AND NOT inactive", "obs-new"); n != 1 {
-		t.Error("obs-new should stay active")
-	}
-
-	// The metrics of the deactivated observer are gone; the active one keeps its own.
-	if n := dbtest.CountWhere(t, store.db, "observer_metrics", "observer_id = $1", "obs-old"); n != 0 {
-		t.Errorf("obs-old metrics = %d, want 0 after deactivation", n)
-	}
-	if n := dbtest.CountWhere(t, store.db, "observer_metrics", "observer_id = $1", "obs-new"); n != 1 {
-		t.Errorf("obs-new metrics = %d, want 1", n)
-	}
-
-	// Idempotent: obs-old is already inactive, so a second run changes nothing.
-	if removed, err := store.RemoveStaleObservers(ctx, 14); err != nil || removed != 0 {
-		t.Errorf("second run: removed=%d err=%v, want 0 and nil", removed, err)
-	}
-}
-
-func TestRemoveStaleObserversNone(t *testing.T) {
+// A hidden observer comes back when it sends again: a live upsert clears the
+// inactive flag. (Hiding silent observers runs in cmd/analytics.)
+func TestUpsertObserverReactivatesAHiddenObserver(t *testing.T) {
 	store := newTestStore(t)
 	ctx := t.Context()
 
-	removed, err := store.RemoveStaleObservers(ctx, 14)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if removed != 0 {
-		t.Errorf("removed=%d, want 0", removed)
-	}
-}
-
-func TestRemoveStaleObserversKeepForever(t *testing.T) {
-	store := newTestStore(t)
-	ctx := t.Context()
-
-	// An observer last seen a year ago, created that way through the real write path.
-	if err := store.UpsertObserverAt(ctx, "obs-ancient", ptr("AncientObserver"), "LAX", nil,
-		time.Now().UTC().AddDate(0, 0, -365)); err != nil {
-		t.Fatal(err)
-	}
-
-	// observerDays = -1 means keep forever
-	removed, err := store.RemoveStaleObservers(ctx, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if removed != 0 {
-		t.Errorf("removed=%d, want 0 (keep forever)", removed)
-	}
-	if n := dbtest.CountRows(t, store.db, "observers"); n != 1 {
-		t.Errorf("observers count=%d, want 1 (keep forever)", n)
-	}
-	if n := dbtest.CountWhere(t, store.db, "observers", "pubkey = $1 AND NOT inactive", "obs-ancient"); n != 1 {
-		t.Error("obs-ancient should NOT be marked inactive (keep forever)")
-	}
-
-	// Positive control: the same observer IS removed under a finite window, so
-	// the zero above came from the -1 rule and not from a fixture that was
-	// never stale.
-	if removed, err := store.RemoveStaleObservers(ctx, 14); err != nil || removed != 1 {
-		t.Fatalf("control: removed=%d err=%v, want 1 and nil — the fixture isn't stale enough to prove anything", removed, err)
-	}
-}
-
-func TestRemoveStaleObserversReactivation(t *testing.T) {
-	store := newTestStore(t)
-	ctx := t.Context()
-
-	// Created already stale, through the real write path.
 	if err := store.UpsertObserverAt(ctx, "obs-test", ptr("TestObserver"), "LAX", nil,
 		time.Now().UTC().AddDate(0, 0, -30)); err != nil {
 		t.Fatal(err)
 	}
-
-	removed, err := store.RemoveStaleObservers(ctx, 14)
-	if err != nil {
+	if err := store.db.MarkObserverInactive(ctx, "obs-test"); err != nil {
 		t.Fatal(err)
 	}
-	if removed != 1 {
-		t.Errorf("removed=%d, want 1", removed)
-	}
 	if n := dbtest.CountWhere(t, store.db, "observers", "pubkey = $1 AND inactive", "obs-test"); n != 1 {
-		t.Fatal("obs-test should be inactive after soft-delete; the reactivation check below proves nothing otherwise")
+		t.Fatal("obs-test should be inactive; the reactivation check below proves nothing otherwise")
 	}
 
-	// A live message from the same observer reactivates it.
 	if err := store.UpsertObserver(ctx, "obs-test", ptr("TestObserver"), "LAX", nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := dbtest.CountWhere(t, store.db, "observers", "pubkey = $1 AND NOT inactive", "obs-test"); n != 1 {
 		t.Error("obs-test should be active again after a live upsert")
-	}
-}
-func TestObserverDaysOrDefault(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  *Config
-		want int
-	}{
-		{"nil retention", &Config{}, 14},
-		{"zero observer days", &Config{Retention: &RetentionConfig{ObserverDays: 0}}, 14},
-		{"positive value", &Config{Retention: &RetentionConfig{ObserverDays: 30}}, 30},
-		{"keep forever", &Config{Retention: &RetentionConfig{ObserverDays: -1}}, -1},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.cfg.ObserverDaysOrDefault()
-			if got != tt.want {
-				t.Errorf("ObserverDaysOrDefault() = %d, want %d", got, tt.want)
-			}
-		})
 	}
 }

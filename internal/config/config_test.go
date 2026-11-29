@@ -37,6 +37,24 @@ func TestScopeAuditIntervalsDefaultAndOverride(t *testing.T) {
 	}
 }
 
+func TestRetentionIntervalDefaultsToADayAndOverrides(t *testing.T) {
+	var none *Jobs
+	if s := none.Schedule(); s.Retention != 24*time.Hour {
+		t.Fatalf("default = %s, want 24h", s.Retention)
+	}
+	var j Jobs
+	if err := json.Unmarshal([]byte(`{"retentionInterval":"6h"}`), &j); err != nil {
+		t.Fatal(err)
+	}
+	if s := j.Schedule(); s.Retention != 6*time.Hour {
+		t.Fatalf("schedule = %+v, want 6h", s)
+	}
+	j.RetentionInterval = -1
+	if err := j.Validate(); err == nil {
+		t.Fatal("a negative retention interval was accepted")
+	}
+}
+
 func TestDurationRejectsBareNumbers(t *testing.T) {
 	var j Jobs
 	err := json.Unmarshal([]byte(`{"rollupInterval":3600}`), &j)

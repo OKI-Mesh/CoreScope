@@ -10,7 +10,7 @@ import (
 // IngestBuffer decouples MQTT message receipt from DB writes (#1608).
 //
 // On boot the ingestor must subscribe to MQTT immediately, but startup
-// maintenance (prunes, observer cleanup) can hold the write path for minutes.
+// maintenance (observer cleanup) can hold the write path for minutes.
 // Without buffering, every QoS-0 packet received in that window is lost.
 // IngestBuffer holds received work in a bounded FIFO and a single consumer
 // goroutine drains it once Ready() is called — i.e. once startup maintenance

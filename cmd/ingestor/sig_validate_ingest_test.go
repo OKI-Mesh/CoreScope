@@ -266,28 +266,6 @@ func TestSigValidation_LogContainsFields(t *testing.T) {
 	}
 }
 
-func TestPruneDroppedPackets(t *testing.T) {
-	store := newTestStore(t)
-	ctx := dbtest.TestCtx(t)
-	defer store.Close()
-
-	dbtest.Exec(t, store.db, `INSERT INTO dropped_packets (hash, reason, dropped_at) VALUES ('old', 'test', NOW() - INTERVAL '60 days')`)
-	dbtest.Exec(t, store.db, `INSERT INTO dropped_packets (hash, reason, dropped_at) VALUES ('new', 'test', NOW())`)
-
-	n, err := store.PruneDroppedPackets(ctx, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 {
-		t.Fatalf("expected 1 pruned, got %d", n)
-	}
-
-	count := dbtest.CountRows(t, store.db, "dropped_packets")
-	if count != 1 {
-		t.Fatalf("expected 1 remaining, got %d", count)
-	}
-}
-
 func TestShouldValidateSignatures_Default(t *testing.T) {
 	cfg := &Config{}
 	if !cfg.ShouldValidateSignatures() {

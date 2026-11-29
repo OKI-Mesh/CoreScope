@@ -9,6 +9,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/config"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/retention"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 )
 
@@ -26,14 +27,17 @@ type Runner struct {
 	schedule config.Schedule
 	options  database.RollupOptions
 	metrics  *Metrics
+	// retention is how long each kind of row is kept.
+	retention retention.Policy
 }
 
 // NewRunner builds the runner for cfg over db, recording its runs in metrics.
 func NewRunner(db *database.DB, cfg *config.Config, metrics *Metrics) *Runner {
 	return &Runner{
-		db:       db,
-		metrics:  metrics,
-		schedule: cfg.Jobs.Schedule(),
+		db:        db,
+		metrics:   metrics,
+		schedule:  cfg.Jobs.Schedule(),
+		retention: retention.PolicyFrom(cfg.Retention),
 		options: database.RollupOptions{
 			ActiveWindow:        cfg.Nodes.ActiveWindow(),
 			ForeignBufferMeters: cfg.ForeignBufferKm() * 1000,
@@ -172,8 +176,48 @@ func (r *Runner) BackfillNetworkHistory(ctx context.Context, now time.Time) erro
 	return err
 }
 
+// RunRetention deletes the rows older than the retention windows and logs what
+// went. It runs after the rollup so the watermark the packet prune waits for is
+// as recent as it can be. A window that fails does not stop the others.
+func (r *Runner) RunRetention(ctx context.Context, now time.Time) error {
+	started := time.Now()
+	res, err := r.retention.Prune(ctx, r.db, now)
+	r.metrics.record("retention", jobResult(ctx, err, false), started, time.Now())
+	switch {
+	case err != nil && ctx.Err() != nil:
+		log.Printf("[prune] stopped before the run finished")
+		return err
+	case err != nil:
+		log.Printf("[prune] run failed: %v", err)
+	}
+	if r.retention.PacketDays > 0 {
+		switch {
+		case !res.PacketCutoff.Allowed() && err == nil:
+			log.Printf("[prune] packets skipped: rollup_state has no row yet; the rollup job creates it")
+		case res.PacketCutoff.Binding():
+			log.Printf("[prune] WARN: rollups are final only through %s, older than the %d-day retention; pruning packets to that. Check the [rollup] log lines.",
+				res.PacketCutoff.RolledThrough.Format(time.RFC3339), r.retention.PacketDays)
+		}
+	}
+	if res.Total() > 0 {
+		log.Printf("[prune] deleted %d transmissions, %d observer metrics, %d dropped packets, %d client receptions, %d client rx observations, %d client rf samples, %d declared regions",
+			res.Packets, res.Metrics, res.DroppedPackets, res.ClientReceptions, res.ClientRxObservations, res.ClientRfSamples, res.DeclaredRegions)
+	}
+	if res.ObserversInactive > 0 {
+		log.Printf("[prune] marked %d observer(s) inactive (silent for %d days) and deleted %d of their metrics",
+			res.ObserversInactive, r.retention.Observers.StaleDays, res.ObserverMetrics)
+	}
+	if res.ObserversPurged > 0 {
+		log.Printf("[prune] purged %d inactive observer(s) with no remaining data (silent for %d days)",
+			res.ObserversPurged, r.retention.Observers.PurgeDays)
+	}
+	return err
+}
+
 // RunOnce runs every job once, in the order Start begins them, and returns what
 // went wrong joined into one error. A job that fails does not stop the others.
+// The retention prune comes last: the network history backfill reads the raw
+// rows it would delete.
 func (r *Runner) RunOnce(ctx context.Context, now time.Time) error {
 	return errors.Join(
 		r.RunRollup(ctx, now),
@@ -182,6 +226,7 @@ func (r *Runner) RunOnce(ctx context.Context, now time.Time) error {
 		r.RefreshNodeRegions(ctx, now),
 		r.RunScopeAudit(ctx, now, scopes.Window1h, scopes.Window24h),
 		r.RunScopeAudit(ctx, now, scopes.Window7d),
+		r.RunRetention(ctx, now),
 	)
 }
 
@@ -220,6 +265,7 @@ func (r *Runner) Start(ctx context.Context) (stop func()) {
 	every(r.schedule.ScopeAuditWeek, true, func(ctx context.Context, now time.Time) error {
 		return r.RunScopeAudit(ctx, now, scopes.Window7d)
 	})
+	every(r.schedule.Retention, true, r.RunRetention)
 
 	done := make(chan struct{})
 	go func() {

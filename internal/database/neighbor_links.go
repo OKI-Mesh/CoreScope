@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
@@ -56,7 +57,7 @@ func candidatesOrNil(keys []string) []string {
 // observer in one of the regions of regionParam, a comma-separated list of IATA
 // codes. A blank region, or "All", returns nil.
 func (db *DB) ListNodePubkeysByRegion(ctx context.Context, regionParam string) ([]string, error) {
-	codes := NormalizeRegionCodes(regionParam)
+	codes := observers.RegionCodes(regionParam)
 	if len(codes) == 0 {
 		return nil, nil
 	}

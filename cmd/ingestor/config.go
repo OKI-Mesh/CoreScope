@@ -59,7 +59,6 @@ type Config struct {
 	HashChannels         []string                    `json:"hashChannels,omitempty"`
 	HashRegions          []string                    `json:"hashRegions,omitempty"`
 	AutoRegionKeys       *AutoRegionKeysConfig       `json:"autoRegionKeys,omitempty"`
-	Retention            *RetentionConfig            `json:"retention,omitempty"`
 	Metrics              *MetricsConfig              `json:"metrics,omitempty"`
 	Runtime              *RuntimeConfig              `json:"runtime,omitempty"`
 	ClientRxCoverage     *ClientRxCoverageConfig     `json:"clientRxCoverage,omitempty"`
@@ -109,7 +108,7 @@ type Config struct {
 	NeighborGraph *neighbors.Settings `json:"neighborGraph,omitempty"`
 
 	// IngestBufferSize caps the in-memory queue (number of MQTT messages) held
-	// while startup maintenance (prunes) holds the write path (#1608).
+	// while startup maintenance (observer cleanup) holds the write path (#1608).
 	// Received messages are drained once the write path is ready.
 	// 0 / unset => default. Bounded memory.
 	IngestBufferSize int `json:"ingestBufferSize,omitempty"`
@@ -195,90 +194,6 @@ func (c *Config) ClientRegionsEnabled() bool {
 	return c.ClientRegions != nil && c.ClientRegions.Enabled
 }
 
-// RetentionConfig controls how long observers, packets and the tables that grow with them are kept.
-type RetentionConfig struct {
-	ObserverDays int `json:"observerDays"`
-	// ObserverPurgeDays hard-deletes observers that observerDays already
-	// soft-deleted, once they are older than this and no observation,
-	// metric or dropped-packet row still references them; 0 disables.
-	// Only meaningful above observerDays and packetDays — below those the
-	// reference guards keep every candidate row anyway.
-	ObserverPurgeDays int `json:"observerPurgeDays"`
-	MetricsDays       int `json:"metricsDays"`
-	// PacketDays is the retention window for transmissions (#1283).
-	// Ownership moved from cmd/server to cmd/ingestor; 0 disables.
-	PacketDays int `json:"packetDays"`
-	// ClientRxDays is the retention window (by rx_at) for mobile client-RX
-	// coverage rows in client_receptions / client_observers; 0 disables. Bounds
-	// the table the opt-in coverage feature would otherwise grow without limit.
-	ClientRxDays int `json:"clientRxDays"`
-	// ClientRxObsDays is the retention window (by rx_at) for the diagnostic
-	// client_rx_observations table; 0 disables. Shorter than clientRxDays â€”
-	// this table is diagnostic, not archival.
-	ClientRxObsDays int `json:"clientRxObsDays"`
-	// ClientRfDays is the retention window (by sampled_at) for the
-	// client_rf_samples table; 0 disables. Bounds the table the opt-in RF
-	// sample stream would otherwise grow without limit.
-	ClientRfDays int `json:"clientRfDays"`
-	// ClientRegionsDays is the retention window (by observed_at) for the
-	// node_declared_regions table; 0 disables. Bounds the table the opt-in
-	// region-discovery stream would otherwise grow without limit. Consumed by
-	// Task 6's pruner.
-	ClientRegionsDays int `json:"clientRegionsDays"`
-}
-
-// PacketDaysOrZero returns the configured retention.packetDays or 0
-// (disabled) if not set.
-func (c *Config) PacketDaysOrZero() int {
-	if c.Retention != nil && c.Retention.PacketDays > 0 {
-		return c.Retention.PacketDays
-	}
-	return 0
-}
-
-// ObserverPurgeDaysOrZero returns the configured retention.observerPurgeDays
-// or 0 (disabled) if not set.
-func (c *Config) ObserverPurgeDaysOrZero() int {
-	if c.Retention != nil && c.Retention.ObserverPurgeDays > 0 {
-		return c.Retention.ObserverPurgeDays
-	}
-	return 0
-}
-
-// ClientRxDaysOrZero returns the configured retention.clientRxDays or 0
-// (disabled) if not set.
-func (c *Config) ClientRxDaysOrZero() int {
-	if c.Retention != nil && c.Retention.ClientRxDays > 0 {
-		return c.Retention.ClientRxDays
-	}
-	return 0
-}
-
-// ClientRxObsDaysOrZero returns retention.clientRxObsDays or 0 (disabled).
-func (c *Config) ClientRxObsDaysOrZero() int {
-	if c.Retention != nil && c.Retention.ClientRxObsDays > 0 {
-		return c.Retention.ClientRxObsDays
-	}
-	return 0
-}
-
-// ClientRfDaysOrZero returns retention.clientRfDays or 0 (disabled).
-func (c *Config) ClientRfDaysOrZero() int {
-	if c.Retention != nil && c.Retention.ClientRfDays > 0 {
-		return c.Retention.ClientRfDays
-	}
-	return 0
-}
-
-// ClientRegionsDaysOrZero returns retention.clientRegionsDays or 0
-// (disabled) if not set.
-func (c *Config) ClientRegionsDaysOrZero() int {
-	if c.Retention != nil && c.Retention.ClientRegionsDays > 0 {
-		return c.Retention.ClientRegionsDays
-	}
-	return 0
-}
-
 // MetricsConfig controls observer metrics collection.
 type MetricsConfig struct {
 	SampleIntervalSec int `json:"sampleIntervalSec"`
@@ -310,23 +225,6 @@ func (c *Config) MetricsSampleInterval() int {
 		return c.Metrics.SampleIntervalSec
 	}
 	return 300
-}
-
-// MetricsRetentionDays returns configured metrics retention or 30 days default.
-func (c *Config) MetricsRetentionDays() int {
-	if c.Retention != nil && c.Retention.MetricsDays > 0 {
-		return c.Retention.MetricsDays
-	}
-	return 30
-}
-
-// ObserverDaysOrDefault returns the configured retention.observerDays or 14 if not set.
-// A value of -1 means observers are never removed.
-func (c *Config) ObserverDaysOrDefault() int {
-	if c.Retention != nil && c.Retention.ObserverDays != 0 {
-		return c.Retention.ObserverDays
-	}
-	return 14
 }
 
 // GetPathTrust returns the effective path-trust config, applying

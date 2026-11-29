@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"math"
 	"slices"
 	"strings"
@@ -11,15 +12,6 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 	"github.com/jackc/pgx/v5/pgtype"
-)
-
-// MetricsResolution selects how GetObserverMetrics aggregates samples.
-type MetricsResolution string
-
-const (
-	MetricsRaw    MetricsResolution = "5m"
-	MetricsHourly MetricsResolution = "1h"
-	MetricsDaily  MetricsResolution = "1d"
 )
 
 // ObserverMetricsInput is one sample to store. The optional counters are
@@ -36,31 +28,6 @@ type ObserverMetricsInput struct {
 	PacketsRecv *int
 }
 
-// ObserverMetric is one observer_metrics sample. Counters are cumulative since boot.
-type ObserverMetric struct {
-	Timestamp   time.Time // UTC; for bucketed queries, the bucket start
-	NoiseFloor  *float64
-	TxAirSecs   *int64
-	RxAirSecs   *int64
-	RecvErrors  *int64
-	BatteryMv   *int
-	PacketsSent *int64
-	PacketsRecv *int64
-}
-
-// MetricsSummary is one observer's noise-floor and battery summary over a window.
-type MetricsSummary struct {
-	ObserverID    string
-	ObserverName  string
-	IATA          string
-	CurrentNF     *float64
-	AvgNF         *float64
-	MaxNF         *float64
-	CurrentBattMv *int
-	SampleCount   int
-	Sparkline     []*float64
-}
-
 func int4Fits(field string, v *int) error {
 	if v != nil && (*v < math.MinInt32 || *v > math.MaxInt32) {
 		return fmt.Errorf("observer metric %s %d does not fit a 32-bit integer", field, *v)
@@ -68,26 +35,12 @@ func int4Fits(field string, v *int) error {
 	return nil
 }
 
-// ParseMetricsResolution turns an API resolution into a MetricsResolution.
-// "5m" (the default, also the empty string) means the unaggregated samples.
-func ParseMetricsResolution(s string) (MetricsResolution, error) {
-	switch s {
-	case "", "5m":
-		return MetricsRaw, nil
-	case "1h":
-		return MetricsHourly, nil
-	case "1d":
-		return MetricsDaily, nil
-	}
-	return "", fmt.Errorf("invalid resolution: %s. Must be 5m, 1h, or 1d", s)
-}
-
 // truncUnit is the date_trunc unit of a bucketed resolution, "" for raw.
-func (r MetricsResolution) truncUnit() string {
+func truncUnit(r observers.Resolution) string {
 	switch r {
-	case MetricsHourly:
+	case observers.Hourly:
 		return "hour"
-	case MetricsDaily:
+	case observers.Daily:
 		return "day"
 	}
 	return ""
@@ -135,16 +88,16 @@ func (db *DB) PruneObserverMetrics(ctx context.Context, cutoff time.Time) (int64
 // daily resolutions return the last sample per UTC hour or day, stamped with
 // the bucket start; raw returns every sample. since and until are inclusive and
 // optional.
-func (db *DB) GetObserverMetrics(ctx context.Context, pubkey string, since, until *time.Time, resolution MetricsResolution) ([]ObserverMetric, error) {
+func (db *DB) GetObserverMetrics(ctx context.Context, pubkey string, since, until *time.Time, resolution observers.Resolution) ([]observers.Metric, error) {
 	pubkey = normalizeKey(pubkey)
-	if unit := resolution.truncUnit(); unit != "" {
+	if unit := truncUnit(resolution); unit != "" {
 		rows, err := db.q.ListObserverMetricsBucketed(ctx, pgdb.ListObserverMetricsBucketedParams{
 			Bucket: unit, ObserverID: pubkey, Since: toPgTimestamptzPtr(since), Until: toPgTimestamptzPtr(until),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("list observer metrics (%s): %w", resolution, err)
 		}
-		out := make([]ObserverMetric, len(rows))
+		out := make([]observers.Metric, len(rows))
 		for i, r := range rows {
 			out[i] = observerMetric(r.Timestamp, r.NoiseFloor, r.TxAirSecs, r.RxAirSecs, r.RecvErrors, r.BatteryMv, r.PacketsSent, r.PacketsRecv)
 		}
@@ -156,15 +109,15 @@ func (db *DB) GetObserverMetrics(ctx context.Context, pubkey string, since, unti
 	if err != nil {
 		return nil, fmt.Errorf("list observer metrics: %w", err)
 	}
-	out := make([]ObserverMetric, len(rows))
+	out := make([]observers.Metric, len(rows))
 	for i, r := range rows {
 		out[i] = observerMetric(r.Timestamp, r.NoiseFloor, r.TxAirSecs, r.RxAirSecs, r.RecvErrors, r.BatteryMv, r.PacketsSent, r.PacketsRecv)
 	}
 	return out, nil
 }
 
-func observerMetric(ts time.Time, noise pgtype.Float8, tx, rx, errs, battery, sent, recv pgtype.Int4) ObserverMetric {
-	m := ObserverMetric{
+func observerMetric(ts time.Time, noise pgtype.Float8, tx, rx, errs, battery, sent, recv pgtype.Int4) observers.Metric {
+	m := observers.Metric{
 		Timestamp: ts.UTC(), NoiseFloor: fromPgFloat8(noise),
 		TxAirSecs: fromPgInt4To64(tx), RxAirSecs: fromPgInt4To64(rx), RecvErrors: fromPgInt4To64(errs),
 		PacketsSent: fromPgInt4To64(sent), PacketsRecv: fromPgInt4To64(recv),
@@ -178,13 +131,13 @@ func observerMetric(ts time.Time, noise pgtype.Float8, tx, rx, errs, battery, se
 
 // GetMetricsSummary summarizes every observer with metrics at or after since,
 // ordered by max noise floor descending (NULLs last), then pubkey.
-func (db *DB) GetMetricsSummary(ctx context.Context, since time.Time) ([]MetricsSummary, error) {
+func (db *DB) GetMetricsSummary(ctx context.Context, since time.Time) ([]observers.MetricsSummary, error) {
 	rows, err := db.q.ListMetricsSummarySamples(ctx, since)
 	if err != nil {
 		return nil, fmt.Errorf("list metrics summary samples: %w", err)
 	}
 
-	out := []MetricsSummary{}
+	out := []observers.MetricsSummary{}
 	// Rows arrive grouped by observer, oldest sample first.
 	for start := 0; start < len(rows); {
 		end := start
@@ -195,7 +148,7 @@ func (db *DB) GetMetricsSummary(ctx context.Context, since time.Time) ([]Metrics
 		start = end
 	}
 
-	slices.SortFunc(out, func(a, b MetricsSummary) int {
+	slices.SortFunc(out, func(a, b observers.MetricsSummary) int {
 		switch {
 		case a.MaxNF == nil && b.MaxNF == nil:
 			return strings.Compare(a.ObserverID, b.ObserverID)
@@ -212,9 +165,9 @@ func (db *DB) GetMetricsSummary(ctx context.Context, since time.Time) ([]Metrics
 }
 
 // summarizeMetrics reduces one observer's samples (oldest first, never empty).
-func summarizeMetrics(g []pgdb.ListMetricsSummarySamplesRow) MetricsSummary {
+func summarizeMetrics(g []pgdb.ListMetricsSummarySamplesRow) observers.MetricsSummary {
 	last := g[len(g)-1]
-	s := MetricsSummary{
+	s := observers.MetricsSummary{
 		ObserverID:    last.ObserverID,
 		ObserverName:  last.Name,
 		IATA:          last.Iata,

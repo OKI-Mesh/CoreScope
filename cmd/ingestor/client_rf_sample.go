@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -162,29 +161,4 @@ func deltaOf(cur, prev *int64) *int64 {
 		d = 0
 	}
 	return &d
-}
-
-func (s *Store) PruneOldClientRfSamples(ctx context.Context, days int) (int64, error) {
-	if days <= 0 {
-		return 0, nil // disabled
-	}
-	n, err := s.pruneOldClientRfSamplesAt(ctx, time.Now().UTC().AddDate(0, 0, -days))
-	if err != nil {
-		return 0, err
-	}
-	if n > 0 {
-		log.Printf("[prune] deleted %d client_rf_samples older than %d days", n, days)
-	}
-	return n, nil
-}
-
-// pruneOldClientRfSamplesAt is the cutoff-instant seam behind
-// PruneOldClientRfSamples: it lets tests place a row on a specific side of the
-// cutoff without racing time.Now().
-func (s *Store) pruneOldClientRfSamplesAt(ctx context.Context, cutoff time.Time) (int64, error) {
-	n, err := s.db.PruneClientRfSamples(ctx, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("prune client_rf_samples: %w", err)
-	}
-	return n, nil
 }

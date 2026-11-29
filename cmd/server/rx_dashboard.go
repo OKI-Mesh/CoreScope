@@ -10,15 +10,16 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/coverage"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
-// heardKeyResolverFor builds a nodeResolver for exactly the distinct heard_keys
+// heardKeyResolverFor builds a coverage.Resolver for exactly the distinct heard_keys
 // present in rows, resolving them all in one batched query instead of one query
 // per key (the previous per-key resolver was N+1 on the read connection). Maps a
 // heard_key to (pubkey, name) on a unique, non-hidden match; to (heardKey, "")
 // otherwise. nil when there's no DB.
-func (s *Server) heardKeyResolverFor(ctx context.Context, rows []coverageRow) nodeResolver {
+func (s *Server) heardKeyResolverFor(ctx context.Context, rows []coverage.Reception) coverage.Resolver {
 	if s.db == nil {
 		return nil
 	}
@@ -101,25 +102,13 @@ func (s *Server) resolveHeardKey(ctx context.Context, heardKey string) (string, 
 	return v[0], v[1]
 }
 
-func (s *Server) coverageRows(ctx context.Context, q database.CoverageQuery) ([]coverageRow, error) {
-	rows, err := s.db.ListCoverageRows(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]coverageRow, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, coverageRow{Lat: r.Lat, Lon: r.Lon, SNR: r.SNR, RSSI: r.RSSI, HeardKey: r.HeardKey, RxAt: formatTS(r.RxAt)})
-	}
-	return out, nil
-}
-
 // queryCoverageFiltered returns coverage rows within a bbox, optionally filtered
 // by heard node (prefix/pubkey), contributing client (rx_pubkey), and time window
 // (days; 0 = all time). Powers the global and per-observer coverage maps.
-func (s *Server) queryCoverageFiltered(ctx context.Context, node, rx string, days int, b bbox) ([]coverageRow, error) {
+func (s *Server) queryCoverageFiltered(ctx context.Context, node, rx string, days int, b coverage.BBox) ([]coverage.Reception, error) {
 	q := database.CoverageQuery{MinLat: b.MinLat, MaxLat: b.MaxLat, MinLon: b.MinLon, MaxLon: b.MaxLon}
 	if node != "" {
-		q.HeardKeys = coverageHeardKeyCandidates(node)
+		q.HeardKeys = coverage.HeardKeyCandidates(node)
 	}
 	if rx != "" {
 		q.RxPubkey = rx
@@ -128,7 +117,7 @@ func (s *Server) queryCoverageFiltered(ctx context.Context, node, rx string, day
 		t := time.Now().UTC().AddDate(0, 0, -days)
 		q.Since = &t
 	}
-	return s.coverageRows(ctx, q)
+	return s.db.ListCoverageRows(ctx, q)
 }
 
 // handleRxCoverage serves global (or per-observer via ?rx=) coverage as GeoJSON
@@ -151,7 +140,7 @@ func (s *Server) handleRxCoverage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireClientRxCoverage(w, r) {
 		return
 	}
-	b, ok := parseBBox(r.URL.Query().Get("bbox"))
+	b, ok := coverage.ParseBBox(r.URL.Query().Get("bbox"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "bbox required as minLat,minLon,maxLat,maxLon")
 		return
@@ -163,7 +152,7 @@ func (s *Server) handleRxCoverage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "query failed")
 		return
 	}
-	fc := aggregateCoverage(rows, zoomToHexRes(z), s.heardKeyResolverFor(r.Context(), rows))
+	fc := coverageCollection(coverage.Aggregate(rows, coverage.Resolution(z), s.heardKeyResolverFor(r.Context(), rows)))
 	writeJSON(w, fc)
 }
 
@@ -217,7 +206,7 @@ func (s *Server) rxLeaderboard(ctx context.Context, days, limit int) ([]api.RxLe
 		}
 		a.receptions++
 		a.nodes[r.HeardKey] = struct{}{}
-		cell := hexCellAt(r.Lat, r.Lon, leaderboardHexRes)
+		cell := coverage.CellAt(r.Lat, r.Lon, leaderboardHexRes)
 		a.cells[cell] = struct{}{}
 		set := cellObservers[cell]
 		if set == nil {

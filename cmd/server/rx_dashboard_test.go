@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/coverage"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -71,9 +72,9 @@ func TestQueryCoverageFiltered(t *testing.T) {
 	insRx(t, db, compA, "aabbcc", old, 51.05, 3.72)
 
 	srv := &Server{db: db}
-	all, err := srv.queryCoverageFiltered(ctx, "", "", 0, bbox{MinLat: -90, MinLon: -180, MaxLat: 90, MaxLon: 180})
+	all, err := srv.queryCoverageFiltered(ctx, "", "", 0, coverage.BBox{MinLat: -90, MinLon: -180, MaxLat: 90, MaxLon: 180})
 	t.Logf("world bbox, all time: %d rows, err=%v", len(all), err)
-	bb := bbox{MinLat: 50, MinLon: 3, MaxLat: 52, MaxLon: 4}
+	bb := coverage.BBox{MinLat: 50, MinLon: 3, MaxLat: 52, MaxLon: 4}
 
 	rows, err := srv.queryCoverageFiltered(ctx, "", "", 7, bb)
 	if err != nil {

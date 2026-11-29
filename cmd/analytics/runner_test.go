@@ -10,6 +10,8 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/config"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/retention"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -99,7 +101,7 @@ func TestStartRunsTheRollupAtOnceAndStops(t *testing.T) {
 	db := dbtest.New(t)
 	ctx := dbtest.TestCtx(t)
 	r := newTestRunner(t, db, config.Schedule{Rollup: 10 * time.Millisecond, Neighbors: 10 * time.Millisecond, NodeRegions: 10 * time.Millisecond,
-		ScopeAudit: 10 * time.Millisecond, ScopeAuditWeek: 10 * time.Millisecond})
+		ScopeAudit: 10 * time.Millisecond, ScopeAuditWeek: 10 * time.Millisecond, Retention: 10 * time.Millisecond})
 
 	stop := r.Start(ctx)
 	deadline := time.Now().Add(10 * time.Second)
@@ -301,5 +303,94 @@ func TestRunOnceEstimatesTheNetworkHistoryOfTheDaysBeforeTheFirstSnapshot(t *tes
 	}
 	if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM network_nodes_daily WHERE NOT estimated AND day = $1::date`, now).Scan(&days); err != nil || days != 1 {
 		t.Errorf("real rows for today = %d (%v), want 1", days, err)
+	}
+}
+
+func TestNewRunnerTakesTheRetentionWindowsFromTheConfig(t *testing.T) {
+	cfg, _, err := config.Parse([]byte(`{"retention":{"packetDays":90,"metricsDays":10,"clientRxDays":60,"observerDays":30,"observerPurgeDays":90}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRunner(nil, cfg, NewMetrics(prometheus.NewRegistry()))
+	want := retention.Policy{PacketDays: 90, MetricsDays: 10, ClientRxDays: 60,
+		Observers: observers.Retention{StaleDays: 30, PurgeDays: 90}}
+	if r.retention != want {
+		t.Errorf("retention = %+v, want %+v", r.retention, want)
+	}
+}
+
+func TestRunRetentionDeletesWhatIsOlderThanTheWindowAndIsRecorded(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := dbtest.TestCtx(t)
+	reg := prometheus.NewRegistry()
+	r := newTestRunner(t, db, config.Schedule{})
+	r.metrics = NewMetrics(reg)
+	r.retention = retention.Policy{MetricsDays: 30}
+	now := time.Now().UTC()
+
+	dbtest.Exec(t, db, `INSERT INTO dropped_packets (hash, reason, dropped_at) VALUES ('old', 'test', $1)`, now.AddDate(0, 0, -60))
+	dbtest.Exec(t, db, `INSERT INTO dropped_packets (hash, reason, dropped_at) VALUES ('new', 'test', $1)`, now)
+
+	if err := r.RunRetention(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := dbtest.CountRows(t, db, "dropped_packets"); got != 1 {
+		t.Fatalf("dropped_packets = %d, want only the recent one", got)
+	}
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ok float64
+	for _, f := range families {
+		if f.GetName() != "corescope_analytics_job_runs_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			labels := ""
+			for _, l := range m.GetLabel() {
+				labels += l.GetValue() + "/"
+			}
+			if labels == "ok/retention/" {
+				ok = m.GetCounter().GetValue()
+			}
+		}
+	}
+	if ok != 1 {
+		t.Errorf("ok retention runs = %v, want 1", ok)
+	}
+}
+
+func TestRunRetentionKeepsPacketsWhileRollupStateHasNoRow(t *testing.T) {
+	db := dbtest.New(t)
+	ctx := dbtest.TestCtx(t)
+	r := newTestRunner(t, db, config.Schedule{})
+	r.retention = retention.Policy{PacketDays: 5}
+	now := time.Now().UTC()
+	old := now.AddDate(0, 0, -10)
+
+	if _, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		Hash: "aa01", RawHex: "AA", RouteType: types.RouteFlood, PayloadType: types.PayloadADVERT, DecodedJSON: "{}",
+	}, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RunRetention(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := dbtest.CountRows(t, db, "transmissions"); got != 1 {
+		t.Fatalf("transmissions = %d, want the old one kept: nothing is final before the first rollup", got)
+	}
+}
+
+func TestRunRetentionReportsAStoppedRun(t *testing.T) {
+	db := dbtest.New(t)
+	r := newTestRunner(t, db, config.Schedule{})
+	r.retention = retention.Policy{MetricsDays: 30}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.RunRetention(ctx, time.Now().UTC()); err == nil {
+		t.Fatal("a canceled run must fail")
 	}
 }

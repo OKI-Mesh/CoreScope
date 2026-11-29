@@ -83,6 +83,7 @@ const (
 	defaultNodeRegionsInterval    = time.Minute
 	defaultScopeAuditInterval     = 5 * time.Minute
 	defaultScopeAuditWeekInterval = time.Hour
+	defaultRetentionInterval      = 24 * time.Hour
 )
 
 // Jobs sets how often cmd/analytics runs each periodic job. A missing or zero
@@ -103,6 +104,10 @@ type Jobs struct {
 	// recomputed (1h). It reads a week of hops, which costs an order of
 	// magnitude more than the others.
 	ScopeAuditWeekInterval Duration `json:"scopeAuditWeekInterval,omitempty"`
+	// RetentionInterval is how often rows older than the retention windows are
+	// deleted (24h). The packet prune also runs once at the end of a one-shot
+	// run.
+	RetentionInterval Duration `json:"retentionInterval,omitempty"`
 
 	// Deprecated: use rollupInterval. Whole seconds; read only when the
 	// duration key is absent.
@@ -153,13 +158,15 @@ type Schedule struct {
 	// seven day one.
 	ScopeAudit     time.Duration
 	ScopeAuditWeek time.Duration
+	// Retention is how often old rows are deleted.
+	Retention time.Duration
 }
 
 // Schedule returns the intervals with the default for any that is not set. It
 // is safe to call on a nil *Jobs.
 func (j *Jobs) Schedule() Schedule {
 	s := Schedule{Rollup: defaultRollupInterval, Neighbors: defaultNeighborInterval, NodeRegions: defaultNodeRegionsInterval,
-		ScopeAudit: defaultScopeAuditInterval, ScopeAuditWeek: defaultScopeAuditWeekInterval}
+		ScopeAudit: defaultScopeAuditInterval, ScopeAuditWeek: defaultScopeAuditWeekInterval, Retention: defaultRetentionInterval}
 	if j == nil {
 		return s
 	}
@@ -178,6 +185,9 @@ func (j *Jobs) Schedule() Schedule {
 	if j.ScopeAuditWeekInterval > 0 {
 		s.ScopeAuditWeek = j.ScopeAuditWeekInterval.Std()
 	}
+	if j.RetentionInterval > 0 {
+		s.Retention = j.RetentionInterval.Std()
+	}
 	return s
 }
 
@@ -188,7 +198,7 @@ func (j *Jobs) Validate() error {
 	}
 	for name, d := range map[string]Duration{
 		"rollupInterval": j.RollupInterval, "neighborInterval": j.NeighborInterval, "nodeRegionsInterval": j.NodeRegionsInterval,
-		"scopeAuditInterval": j.ScopeAuditInterval, "scopeAuditWeekInterval": j.ScopeAuditWeekInterval,
+		"scopeAuditInterval": j.ScopeAuditInterval, "scopeAuditWeekInterval": j.ScopeAuditWeekInterval, "retentionInterval": j.RetentionInterval,
 		"rollupIntervalSec": Duration(j.RollupIntervalSec), "neighborIntervalSec": Duration(j.NeighborIntervalSec), "nodeRegionsIntervalSec": Duration(j.NodeRegionsIntervalSec),
 	} {
 		if d < 0 {

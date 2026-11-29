@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/OKI-Mesh/CoreScope/internal/coverage"
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 )
 
@@ -16,15 +17,7 @@ type CoverageQuery struct {
 	MinLat, MaxLat, MinLon, MaxLon float64
 }
 
-type CoveragePoint struct {
-	Lat, Lon float64
-	SNR      *float64
-	RSSI     *int
-	HeardKey string
-	RxAt     time.Time
-}
-
-func (db *DB) ListCoverageRows(ctx context.Context, q CoverageQuery) ([]CoveragePoint, error) {
+func (db *DB) ListCoverageRows(ctx context.Context, q CoverageQuery) ([]coverage.Reception, error) {
 	rxPubkey := pgtype.Text{String: q.RxPubkey, Valid: q.RxPubkey != ""}
 	since := pgtype.Timestamptz{}
 	if q.Since != nil {
@@ -39,9 +32,9 @@ func (db *DB) ListCoverageRows(ctx context.Context, q CoverageQuery) ([]Coverage
 		if err != nil {
 			return nil, err
 		}
-		out := make([]CoveragePoint, len(rows))
+		out := make([]coverage.Reception, len(rows))
 		for i, r := range rows {
-			out[i] = coveragePoint(pgdb.ListCoverageRowsRow(r))
+			out[i] = reception(pgdb.ListCoverageRowsRow(r))
 		}
 		return out, nil
 	}
@@ -54,15 +47,15 @@ func (db *DB) ListCoverageRows(ctx context.Context, q CoverageQuery) ([]Coverage
 	if err != nil {
 		return nil, err
 	}
-	out := make([]CoveragePoint, len(rows))
+	out := make([]coverage.Reception, len(rows))
 	for i, r := range rows {
-		out[i] = coveragePoint(r)
+		out[i] = reception(r)
 	}
 	return out, nil
 }
 
-func coveragePoint(r pgdb.ListCoverageRowsRow) CoveragePoint {
-	return CoveragePoint{
+func reception(r pgdb.ListCoverageRowsRow) coverage.Reception {
+	return coverage.Reception{
 		Lat:      r.Lat,
 		Lon:      r.Lon,
 		SNR:      fromPgFloat8(r.Snr),

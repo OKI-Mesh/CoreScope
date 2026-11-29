@@ -123,4 +123,4 @@ The server and the ingestor are separate processes writing to one Postgres datab
 
 ## Files
 
-`main.go` is the entry point and MQTT message handler; `store.go`, `transmissions.go`, `observers.go`, `nodes.go` and `observer_metrics.go` write to the database; `maintenance.go` and `prune_geofilter.go` do retention; `ingest_buffer.go` is the startup buffer; `config.go` holds the config struct and loader. `ls cmd/ingestor` has the rest.
+`main.go` is the entry point and MQTT message handler; `store.go`, `transmissions.go`, `observers.go`, `nodes.go` and `observer_metrics.go` write to the database (retention runs in cmd/analytics, not here); `ingest_buffer.go` is the startup buffer; `config.go` holds the config struct and loader. `ls cmd/ingestor` has the rest.

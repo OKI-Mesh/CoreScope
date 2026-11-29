@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
@@ -96,22 +95,6 @@ func (s *Store) InsertDroppedPacket(ctx context.Context, dp *database.DroppedPac
 	}
 	s.Stats.SignatureDrops.Add(1)
 	return nil
-}
-
-// PruneDroppedPackets removes dropped_packets older than retentionDays.
-func (s *Store) PruneDroppedPackets(ctx context.Context, retentionDays int) (int64, error) {
-	if retentionDays <= 0 {
-		return 0, nil
-	}
-	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
-	n, err := s.db.PruneDroppedPackets(ctx, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("prune dropped packets: %w", err)
-	}
-	if n > 0 {
-		log.Printf("Pruned %d dropped packet(s) older than %d days", n, retentionDays)
-	}
-	return n, nil
 }
 
 // PacketData holds the data needed to insert a packet into the DB.
