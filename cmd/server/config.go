@@ -374,15 +374,6 @@ func defaultTimestampConfig() TimestampConfig {
 	}
 }
 
-// ObserverDaysOrDefault returns the configured retention.observerDays or 14 if not set.
-// A value of -1 means observers are never removed.
-func (c *Config) ObserverDaysOrDefault() int {
-	if c.Retention != nil && c.Retention.ObserverDays != 0 {
-		return c.Retention.ObserverDays
-	}
-	return 14
-}
-
 type HealthThresholds struct {
 	InfraDegradedHours float64 `json:"infraDegradedHours"`
 	InfraSilentHours   float64 `json:"infraSilentHours"`

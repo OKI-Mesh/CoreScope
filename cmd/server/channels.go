@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"strings"
 	"sync"
@@ -92,7 +93,7 @@ func (c *flightCache[T]) do(ctx context.Context, region string,
 
 func (s *Server) getChannels(ctx context.Context, region string) ([]api.Channel, error) {
 	return s.channelCaches.channels.do(ctx, region, func(qctx context.Context) ([]api.Channel, error) {
-		summaries, err := s.db.ListChannelSummaries(qctx, database.NormalizeRegionCodes(region))
+		summaries, err := s.db.ListChannelSummaries(qctx, observers.RegionCodes(region))
 		if err != nil {
 			return nil, err
 		}
@@ -106,7 +107,7 @@ func (s *Server) getChannels(ctx context.Context, region string) ([]api.Channel,
 
 func (s *Server) getEncryptedChannels(ctx context.Context, region string) ([]api.Channel, error) {
 	return s.channelCaches.enc.do(ctx, region, func(qctx context.Context) ([]api.Channel, error) {
-		summaries, err := s.db.ListEncryptedChannelSummaries(qctx, database.NormalizeRegionCodes(region))
+		summaries, err := s.db.ListEncryptedChannelSummaries(qctx, observers.RegionCodes(region))
 		if err != nil {
 			return nil, err
 		}
@@ -213,7 +214,7 @@ func (s *Server) getChannelMessages(ctx context.Context, channelHash string, enc
 		return msgs, total, nil
 	}
 
-	regions := database.NormalizeRegionCodes(regionParam)
+	regions := observers.RegionCodes(regionParam)
 
 	total, err := s.db.CountChannelMessages(ctx, channelHash, encrypted, regions)
 	if err != nil {

@@ -41,8 +41,8 @@ func TestObserverAnalyticsByTxIDRace(t *testing.T) {
 			default:
 			}
 			store.mu.Lock()
-			store.byTxID[k] = &StoreTx{Transmission: transmissions.Transmission{ID: int64(k)}}
-			delete(store.byTxID, k-1)
+			store.byTxID[int64(k)] = &StoreTx{Transmission: transmissions.Transmission{ID: int64(k)}}
+			delete(store.byTxID, int64(k-1))
 			store.mu.Unlock()
 			k++
 		}

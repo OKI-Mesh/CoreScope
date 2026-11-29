@@ -42,7 +42,7 @@ func hopTx(id int, hash string, routeType types.RouteType, payloadType types.Pay
 	rt, pt := routeType, payloadType
 	tx := &StoreTx{Transmission: transmissions.Transmission{ID: int64(id), Hash: hash, FirstSeen: hopTimestamp, RouteType: rt, PayloadType: pt}}
 	for i, p := range paths {
-		tx.Observations = append(tx.Observations, &StoreObs{ID: id*10 + i, TransmissionID: id, PathJSON: p})
+		tx.Observations = append(tx.Observations, &StoreObs{ID: int64(id*10 + i), TransmissionID: int64(id), PathJSON: p})
 	}
 	return tx
 }
@@ -386,7 +386,7 @@ func TestNodeHopAnalytics_LiveIngestDoesNotTrustResolverPick(t *testing.T) {
 	txID := hopInsertTx(t, db, "collides", types.RouteFlood, types.PayloadGRP_TXT, `["ab"]`)
 	if _, maxID, err := store.IngestNewFromDB(ctx, 0, 100); err != nil {
 		t.Fatalf("IngestNewFromDB(): %v", err)
-	} else if maxID != txID {
+	} else if maxID != int64(txID) {
 		t.Fatalf("IngestNewFromDB maxID = %d, want %d", maxID, txID)
 	}
 

@@ -13,7 +13,7 @@ import (
 // of the HTTP contract: its timestamps are milliseconds, unlike the whole-second
 // packet times /api/packets serves. Pointer fields are null on the wire when unset.
 type LivePacket struct {
-	ID               int                `json:"id"`
+	ID               int64              `json:"id"`
 	RawHex           *string            `json:"raw_hex"`
 	Hash             *string            `json:"hash"`
 	FirstSeen        *string            `json:"first_seen"`
@@ -71,7 +71,7 @@ func txCore(tx *StoreTx) api.PacketCore {
 	firstSeen := optionalWireSeconds(&tx.FirstSeen)
 	timestamp := optionalWireSeconds(&tx.FirstSeen)
 	return api.PacketCore{
-		Id:               tx.Key(),
+		Id:               int(tx.ID),
 		RawHex:           optString(tx.RawHex),
 		Hash:             optString(tx.Hash),
 		FirstSeen:        firstSeen,
@@ -129,7 +129,7 @@ func packetFromCore(c api.PacketCore, parsedPath []string, observations []api.Pa
 // paths the caller fetched with DB.ResolvedPaths. It never queries.
 func txPacket(tx *StoreTx, paths database.ResolvedPaths, includeObservations bool) api.Packet {
 	c := txCore(tx)
-	if rp := paths.ByTx[tx.Key()]; rp != nil {
+	if rp := paths.ByTx[tx.ID]; rp != nil {
 		c.ResolvedPath = &rp
 	}
 	// Only build observations when the caller asks (avoids allocations that get stripped).

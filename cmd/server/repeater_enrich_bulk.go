@@ -91,13 +91,13 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 		ok bool
 		pt types.PayloadType
 	}
-	parseCache := make(map[int]parsedTx, 1<<14)
+	parseCache := make(map[int64]parsedTx, 1<<14)
 	for _, list := range snap {
 		for _, tx := range list {
 			if tx == nil {
 				continue
 			}
-			if _, ok := parseCache[tx.Key()]; ok {
+			if _, ok := parseCache[tx.ID]; ok {
 				continue
 			}
 			pt := types.PayloadType(1)
@@ -105,7 +105,7 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 				pt = tx.PayloadType
 			}
 			t, ok := tx.FirstSeen, true
-			parseCache[tx.Key()] = parsedTx{t: t, ok: ok, pt: pt}
+			parseCache[tx.ID] = parsedTx{t: t, ok: ok, pt: pt}
 		}
 	}
 	s.mu.RUnlock()
@@ -130,12 +130,12 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 		// When key looks like a full pubkey (>= 2 hex chars), also fold
 		// in the matching 1-byte raw-prefix bucket to mirror
 		// GetRepeaterRelayInfo's behavior. We dedup by tx ID.
-		var seen map[int]bool
+		var seen map[int64]bool
 		if len(key) >= 2 {
 			prefix := key[:2]
 			if prefix != key {
 				if extra := snap[prefix]; len(extra) > 0 {
-					seen = make(map[int]bool, len(list)+len(extra))
+					seen = make(map[int64]bool, len(list)+len(extra))
 				}
 			}
 		}
@@ -148,12 +148,12 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 					continue
 				}
 				if seen != nil {
-					if seen[tx.Key()] {
+					if seen[tx.ID] {
 						continue
 					}
-					seen[tx.Key()] = true
+					seen[tx.ID] = true
 				}
-				p, ok := parseCache[tx.Key()]
+				p, ok := parseCache[tx.ID]
 				if !ok {
 					continue
 				}

@@ -47,7 +47,7 @@ func TestObserverAnalyticsFormatLabel(t *testing.T) {
 // tests don't depend on time.Parse in the helpers.
 func buildObsForTest(txID int, ts time.Time, snr *float64, pathJSON string) *StoreObs {
 	o := &StoreObs{
-		TransmissionID: txID,
+		TransmissionID: int64(txID),
 		Timestamp:      ts.UTC(),
 		SNR:            snr,
 		PathJSON:       pathJSON,
@@ -58,7 +58,7 @@ func buildObsForTest(txID int, ts time.Time, snr *float64, pathJSON string) *Sto
 func newStoreForAnalyticsTest() *PacketStore {
 	return &PacketStore{
 		mu:     sync.RWMutex{},
-		byTxID: map[int]*StoreTx{},
+		byTxID: map[int64]*StoreTx{},
 	}
 }
 

@@ -18,8 +18,8 @@ func newRelayAirtimeShareTestStore(packets []*StoreTx) *PacketStore {
 	ps := &PacketStore{
 		packets:        packets,
 		byHash:         make(map[string]*StoreTx),
-		byTxID:         make(map[int]*StoreTx),
-		byObsID:        make(map[int]*StoreObs),
+		byTxID:         make(map[int64]*StoreTx),
+		byObsID:        make(map[int64]*StoreObs),
 		byObserver:     make(map[string][]*StoreObs),
 		byNode:         make(map[string][]*StoreTx),
 		byPathHop:      make(map[string][]*StoreTx),
@@ -39,7 +39,7 @@ func newRelayAirtimeShareTestStore(packets []*StoreTx) *PacketStore {
 	ps.useResolvedPathIndex = true
 	ps.initResolvedPathIndex()
 	for _, tx := range packets {
-		ps.byTxID[tx.Key()] = tx
+		ps.byTxID[tx.ID] = tx
 		if tx.Hash != "" {
 			ps.byHash[tx.Hash] = tx
 		}
@@ -80,7 +80,7 @@ func TestRelayAirtimeShare_ADVERTvsACKDivergence(t *testing.T) {
 	}
 	store := newRelayAirtimeShareTestStore(packets)
 	relayPks := []string{"r01", "r02", "r03", "r04", "r05", "r06", "r07", "r08"}
-	store.addToResolvedPubkeyIndex(advert.Key(), relayPks)
+	store.addToResolvedPubkeyIndex(advert.ID, relayPks)
 
 	if got := store.distinctRelayCount(advert); got != 8 {
 		t.Fatalf("distinctRelayCount(ADVERT) = %d, want 8", got)
@@ -181,8 +181,8 @@ func TestRelayAirtimeShare_ToAReplacesByteProxy(t *testing.T) {
 	ack := makeRelayAirtimeTx(2, types.PayloadACK, ackBytes, "ac000001")
 
 	store := newRelayAirtimeShareTestStore([]*StoreTx{advert, ack})
-	store.addToResolvedPubkeyIndex(advert.Key(), []string{"relay-A"})
-	store.addToResolvedPubkeyIndex(ack.Key(), []string{"relay-B"})
+	store.addToResolvedPubkeyIndex(advert.ID, []string{"relay-A"})
+	store.addToResolvedPubkeyIndex(ack.ID, []string{"relay-B"})
 
 	result := store.computeRelayAirtimeShare(TimeWindow{})
 	rows := result.Rows

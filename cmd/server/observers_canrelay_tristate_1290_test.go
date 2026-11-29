@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +10,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
-	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 func bptr(b bool) *bool { return &b }
@@ -53,7 +53,7 @@ func TestObservers_CanRelayTriState_Issue1290(t *testing.T) {
 		ID:        repeaterID,
 		Name:      ptr("Repeater"),
 		IATA:      "SFO",
-		Meta:      &types.ObserverMeta{CanRelay: bptr(true)},
+		Meta:      &observers.Meta{CanRelay: bptr(true)},
 		LastSeen:  now,
 		IngestNow: now,
 	}); err != nil {
@@ -63,7 +63,7 @@ func TestObservers_CanRelayTriState_Issue1290(t *testing.T) {
 		ID:        listenerID,
 		Name:      ptr("Listener"),
 		IATA:      "OAK",
-		Meta:      &types.ObserverMeta{CanRelay: bptr(false)},
+		Meta:      &observers.Meta{CanRelay: bptr(false)},
 		LastSeen:  now,
 		IngestNow: now,
 	}); err != nil {

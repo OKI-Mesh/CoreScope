@@ -10,7 +10,7 @@ import (
 // resolved path the caller fetched with DB.ResolvedPaths (nil when none).
 func packetObservation(o *StoreObs, rp []*string) api.PacketObservation {
 	po := api.PacketObservation{
-		Id:           o.ID,
+		Id:           int(o.ID),
 		ObserverId:   optString(o.ObserverID),
 		ObserverName: optString(o.ObserverName),
 		ObserverIata: optString(o.ObserverIATA),
@@ -33,7 +33,7 @@ func packetObservation(o *StoreObs, rp []*string) api.PacketObservation {
 // transmission's frame (same content hash, same frame).
 func observationDetail(o *StoreObs, tx *StoreTx, rp []*string) api.ObservationDetail {
 	d := api.ObservationDetail{
-		Id:           o.ID,
+		Id:           int(o.ID),
 		ObserverId:   optString(o.ObserverID),
 		ObserverName: optString(o.ObserverName),
 		ObserverIata: optString(o.ObserverIATA),
@@ -62,7 +62,7 @@ func observationDetail(o *StoreObs, tx *StoreTx, rp []*string) api.ObservationDe
 // nil (the packet was evicted), in which case the packet fields are omitted.
 func observationPacket(o *StoreObs, tx *StoreTx, rp []*string) api.ObservationPacket {
 	p := api.ObservationPacket{
-		Id:           o.ID,
+		Id:           int(o.ID),
 		ObserverId:   optString(o.ObserverID),
 		ObserverName: optString(o.ObserverName),
 		ObserverIata: optString(o.ObserverIATA),

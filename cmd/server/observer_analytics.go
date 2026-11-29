@@ -98,7 +98,7 @@ func buildTimeline(filtered []*StoreObs, days int) []api.TimelineBucket {
 // needs payload_type, which is a single indirection off the transmission.
 // This avoids one map allocation + several interface-boxing conversions per
 // observation (routes.go:2886 hot path pre-#1828).
-func buildPacketTypes(filtered []*StoreObs, txByID map[int]*StoreTx) map[types.PayloadType]int {
+func buildPacketTypes(filtered []*StoreObs, txByID map[int64]*StoreTx) map[types.PayloadType]int {
 	out := map[types.PayloadType]int{}
 	for _, obs := range filtered {
 		tx := txByID[obs.TransmissionID]
@@ -112,7 +112,7 @@ func buildPacketTypes(filtered []*StoreObs, txByID map[int]*StoreTx) map[types.P
 
 // buildNodesTimeline builds the distinct-node-per-bucket timeline aggregate.
 // Nodes = path-json hops ∪ decoded_json pubKey/srcHash/destHash.
-func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int]*StoreTx) []api.TimelineBucket {
+func buildNodesTimeline(filtered []*StoreObs, days int, txByID map[int64]*StoreTx) []api.TimelineBucket {
 	bucketDur := observerAnalyticsBucketDur(days)
 	nodeBucketSets := map[int64]map[string]struct{}{}
 	for _, obs := range filtered {
@@ -182,7 +182,7 @@ func recentPacketObs(filtered []*StoreObs, limit int) []*StoreObs {
 	return slices.Clone(filtered[:min(limit, len(filtered))])
 }
 
-func buildRecentPackets(store *PacketStore, selected []*StoreObs, txByID map[int]*StoreTx, paths database.ResolvedPaths) []api.ObserverPacket {
+func buildRecentPackets(store *PacketStore, selected []*StoreObs, txByID map[int64]*StoreTx, paths database.ResolvedPaths) []api.ObserverPacket {
 	out := make([]api.ObserverPacket, 0, len(selected))
 	for _, obs := range selected {
 		if obs.Timestamp.IsZero() {

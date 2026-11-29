@@ -304,20 +304,20 @@ func NewPoller(db *database.DB, store *PacketStore, hub *Hub, interval time.Dura
 
 func (p *Poller) Start(ctx context.Context) {
 	lastID := p.store.MaxTransmissionID()
-	lastObsID := int64(p.store.MaxObservationID())
+	lastObsID := p.store.MaxObservationID()
 
 	if lastID == 0 {
 		if id, err := p.db.GetMaxTransmissionID(ctx); err != nil {
 			log.Printf("[poller] max transmission id: %v", err)
 		} else {
-			lastID = int(id)
+			lastID = id
 		}
 	}
 	if lastObsID == 0 {
 		if id, err := p.db.GetMaxObservationID(ctx); err != nil {
 			log.Printf("[poller] max observation id: %v", err)
 		} else {
-			lastObsID = int64(id)
+			lastObsID = id
 		}
 	}
 	log.Printf("[poller] starting from transmission ID %d, obs ID %d, interval %v", lastID, lastObsID, p.interval)

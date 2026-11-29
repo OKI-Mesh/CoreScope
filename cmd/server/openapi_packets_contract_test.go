@@ -68,7 +68,7 @@ func TestPacketEndpointsMatchSpec(t *testing.T) {
 	t.Run("detail by observation id", func(t *testing.T) {
 		// An id that is an observation but not a transmission, so the lookup
 		// falls through to the observation branch.
-		obsID := 0
+		var obsID int64
 		for id := range srv.store.byObsID {
 			if srv.store.byTxID[id] == nil {
 				obsID = id
@@ -78,7 +78,7 @@ func TestPacketEndpointsMatchSpec(t *testing.T) {
 		if obsID == 0 {
 			t.Skip("every observation id in the fixture is also a transmission id")
 		}
-		path := "/api/packets/" + strconv.Itoa(obsID)
+		path := "/api/packets/" + strconv.FormatInt(obsID, 10)
 		checker.check(t, router, path)
 
 		rec := httptest.NewRecorder()

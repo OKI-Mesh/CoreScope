@@ -34,7 +34,7 @@ func TestAdvertPubkeyTracking(t *testing.T) {
 	for _, tx := range []*StoreTx{tx1, tx2, tx3} {
 		ps.packets = append(ps.packets, tx)
 		ps.byHash[tx.Hash] = tx
-		ps.byTxID[tx.Key()] = tx
+		ps.byTxID[tx.ID] = tx
 		ps.byPayloadType[4] = append(ps.byPayloadType[4], tx)
 		ps.trackAdvertPubkey(tx)
 	}
@@ -137,7 +137,7 @@ func BenchmarkGetPerfStoreStats(b *testing.B) {
 		}
 		ps.packets = append(ps.packets, tx)
 		ps.byHash[tx.Hash] = tx
-		ps.byTxID[tx.Key()] = tx
+		ps.byTxID[tx.ID] = tx
 		ps.byPayloadType[4] = append(ps.byPayloadType[4], tx)
 		ps.trackAdvertPubkey(tx)
 	}
@@ -161,7 +161,7 @@ func BenchmarkGetPerfStoreStatsTyped(b *testing.B) {
 		}
 		ps.packets = append(ps.packets, tx)
 		ps.byHash[tx.Hash] = tx
-		ps.byTxID[tx.Key()] = tx
+		ps.byTxID[tx.ID] = tx
 		ps.byPayloadType[4] = append(ps.byPayloadType[4], tx)
 		ps.trackAdvertPubkey(tx)
 	}

@@ -134,7 +134,7 @@ func rtxTx(id int, route types.RouteType, payload types.PayloadType, firstSeen s
 		Transmission: transmissions.Transmission{ID: int64(id), Hash: fmt.Sprintf("h%06d", id), FirstSeen: firstSeenTime, RouteType: routeType, PayloadType: payloadType},
 	}
 	for _, o := range obs {
-		o.TransmissionID = id
+		o.TransmissionID = int64(id)
 		if o.Timestamp.IsZero() {
 			o.Timestamp = firstSeenTime
 		}

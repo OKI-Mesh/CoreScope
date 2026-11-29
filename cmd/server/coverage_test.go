@@ -59,7 +59,7 @@ func mustQueryGroupedPackets(t *testing.T, store *PacketStore, ctx context.Conte
 	return result
 }
 
-func mustIngestNewFromDB(t *testing.T, store *PacketStore, ctx context.Context, sinceID, limit int) ([]BroadcastPacket, int) {
+func mustIngestNewFromDB(t *testing.T, store *PacketStore, ctx context.Context, sinceID int64, limit int) ([]BroadcastPacket, int64) {
 	t.Helper()
 	packets, maxID, err := store.IngestNewFromDB(ctx, sinceID, limit)
 	if err != nil {
@@ -77,7 +77,7 @@ func mustGetPacketByHash(t *testing.T, store *PacketStore, ctx context.Context, 
 	return packet
 }
 
-func mustGetTransmissionByID(t *testing.T, store *PacketStore, ctx context.Context, id int) *api.Packet {
+func mustGetTransmissionByID(t *testing.T, store *PacketStore, ctx context.Context, id int64) *api.Packet {
 	t.Helper()
 	packet, err := store.GetTransmissionByID(ctx, id)
 	if err != nil {
@@ -86,7 +86,7 @@ func mustGetTransmissionByID(t *testing.T, store *PacketStore, ctx context.Conte
 	return packet
 }
 
-func mustGetPacketByID(t *testing.T, store *PacketStore, ctx context.Context, id int) *api.ObservationPacket {
+func mustGetPacketByID(t *testing.T, store *PacketStore, ctx context.Context, id int64) *api.ObservationPacket {
 	t.Helper()
 	packet, err := store.GetPacketByID(ctx, id)
 	if err != nil {
@@ -213,7 +213,7 @@ func TestIngestNewFromDB(t *testing.T) {
 	if newMax <= initialMax {
 		t.Errorf("expected newMax > %d, got %d", initialMax, newMax)
 	}
-	if newMax != int(newTxID) {
+	if newMax != newTxID {
 		t.Errorf("newMax = %d, want the new transmission id %d", newMax, newTxID)
 	}
 	if len(broadcastMaps) < 1 {
@@ -316,13 +316,13 @@ func TestMaxTransmissionIDIncremental(t *testing.T) {
 
 	// Verify incremental field matches brute-force iteration
 	store.mu.RLock()
-	bruteMaxTx := 0
+	var bruteMaxTx int64
 	for id := range store.byTxID {
 		if id > bruteMaxTx {
 			bruteMaxTx = id
 		}
 	}
-	bruteMaxObs := 0
+	var bruteMaxObs int64
 	for id := range store.byObsID {
 		if id > bruteMaxObs {
 			bruteMaxObs = id
@@ -1010,7 +1010,7 @@ func TestPollerStartWithStore(t *testing.T) {
 
 	// The poller should pick it up and add it to the store.
 	deadline := time.Now().Add(5 * time.Second)
-	for store.MaxTransmissionID() < int(newTxID) {
+	for store.MaxTransmissionID() < newTxID {
 		if time.Now().After(deadline) {
 			t.Fatalf("poller did not ingest transmission %d within 5s (store max = %d)",
 				newTxID, store.MaxTransmissionID())
@@ -3506,7 +3506,7 @@ func TestStoreGetPacketByID(t *testing.T) {
 	}
 
 	// Get an observation ID from the store
-	var obsID int
+	var obsID int64
 	for id := range store.byObsID {
 		obsID = id
 		break
@@ -4375,10 +4375,10 @@ func TestDistanceIncrementalUpdate(t *testing.T) {
 	_, _ = mustIngestNewObservations(t, store, ctx, maxObsID, 500)
 
 	// Verify the index is still coherent (no duplicates for the same tx).
-	txSeen := make(map[int]int)
+	txSeen := make(map[int64]int)
 	for _, r := range store.distPaths {
 		if r.tx != nil {
-			txSeen[r.tx.Key()]++
+			txSeen[r.tx.ID]++
 		}
 	}
 	for txID, count := range txSeen {

@@ -1,17 +1,17 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 // newObserver builds the wire form of an observer. Its position and role come
 // from the node with the same key, so the caller fills Lat, Lon and NodeRole
 // when there is one.
-func newObserver(o *database.Observer, packetsLastHour int, now time.Time) api.Observer {
+func newObserver(o *observers.Observer, packetsLastHour int, now time.Time) api.Observer {
 	obs := api.Observer{
 		Id:              o.Pubkey,
 		Name:            o.Name,
@@ -27,7 +27,7 @@ func newObserver(o *database.Observer, packetsLastHour int, now time.Time) api.O
 		NoiseFloor:      o.NoiseFloor,
 		LastPacketAt:    types.NewWireTimeSecondsPtr(o.LastPacketAt),
 		PacketsLastHour: packetsLastHour,
-		CanRelay:        relayReport(o.CanRelay, o.CanRelaySeen),
+		CanRelay:        o.RelayReport(),
 	}
 	// A zero first_seen is an observer whose first sighting was never recorded.
 	if !o.FirstSeen.IsZero() {

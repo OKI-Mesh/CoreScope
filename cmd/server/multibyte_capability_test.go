@@ -24,7 +24,7 @@ func addTestPacket(store *PacketStore, tx *StoreTx) {
 	}
 	store.packets = append(store.packets, tx)
 	store.byHash[tx.Hash] = tx
-	store.byTxID[tx.Key()] = tx
+	store.byTxID[tx.ID] = tx
 	if tx.PayloadType.Known() {
 		store.byPayloadType[tx.PayloadType] = append(store.byPayloadType[tx.PayloadType], tx)
 	}

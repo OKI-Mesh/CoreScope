@@ -169,7 +169,7 @@ func (s *Server) handlePacketDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	param := mux.Vars(r)["id"]
 	isHash := hashPattern.MatchString(strings.ToLower(param))
-	id, idErr := strconv.Atoi(param)
+	id, idErr := strconv.ParseInt(param, 10, 64)
 
 	var (
 		packet    *api.Packet            // a transmission, by hash or id
