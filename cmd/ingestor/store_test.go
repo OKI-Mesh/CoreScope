@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"os"
 	"slices"
@@ -328,7 +329,7 @@ func TestInsertTransmissionUpdatesObserverLastSeen(t *testing.T) {
 	observerID := strings.Repeat("2f", 32)
 
 	oldTime := time.Date(2026, 3, 24, 22, 0, 0, 0, time.UTC)
-	if _, err := s.db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := s.db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        observerID,
 		Name:      ptr("Observer1"),
 		IATA:      "SJC",
@@ -925,7 +926,7 @@ func TestDBStats(t *testing.T) {
 	}
 
 	lat, lon := 37.0, -122.0
-	data.Advert = &database.NodeInput{
+	data.Advert = &nodes.Input{
 		PublicKey: nodePK,
 		Name:      "Node1",
 		Role:      "repeater",
@@ -1866,7 +1867,7 @@ func TestUpdateNodeDefaultScope(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	old := now.AddDate(0, 0, -60)
 
-	if err := store.db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := store.db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: activePK,
 		Name:      "Node1",
 		Role:      "repeater",
@@ -1877,7 +1878,7 @@ func TestUpdateNodeDefaultScope(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed active node: %v", err)
 	}
-	if err := store.db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := store.db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: inactivePK,
 		Name:      "Node2",
 		Role:      "repeater",

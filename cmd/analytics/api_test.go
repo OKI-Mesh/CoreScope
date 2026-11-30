@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/prometheus/client_golang/prometheus"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ func testMetrics() *Metrics { return NewMetrics(prometheus.NewRegistry()) }
 func seedNode(t *testing.T, db *database.DB, pubkey string) {
 	t.Helper()
 	now := time.Now().UTC()
-	err := db.CreateOrUpdateNode(dbtest.TestCtx(t), database.NodeInput{
+	err := db.CreateOrUpdateNode(dbtest.TestCtx(t), nodes.Input{
 		PublicKey: pubkey, Name: "n-" + pubkey, Role: types.RoleRepeater, RxTime: now, IngestNow: now,
 	})
 	if err != nil {

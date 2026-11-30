@@ -22,6 +22,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -122,7 +123,7 @@ func createTestDBSpreadOverDays(t *testing.T, numTx, spanDays int, nowSec int64)
 		age := time.Duration(numTx-i) * time.Duration(spanDays) * 24 * time.Hour / time.Duration(numTx+1)
 		seen := now.Add(-age)
 		hash := fmt.Sprintf("spread%010d", i)
-		txID := mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+		txID := mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 			RawHex: "aabb", Hash: hash, RouteType: types.RouteTransportFlood,
 			PayloadType: types.PayloadADVERT, DecodedJSON: `{}`,
 		}, seen)

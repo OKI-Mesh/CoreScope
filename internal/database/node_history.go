@@ -10,17 +10,6 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 )
 
-// advert is what the input says about its node, as of reportedAt.
-func (n NodeInput) advert(reportedAt time.Time) nodes.Advert {
-	return nodes.Advert{
-		PublicKey:  normalizeKey(n.PublicKey),
-		Name:       n.Name,
-		Position:   nodes.PositionOf(n.Lat, n.Lon),
-		Telemetry:  nodes.Telemetry{BatteryMv: n.BatteryMv, TemperatureC: n.TemperatureC},
-		ReportedAt: reportedAt,
-	}
-}
-
 // NodeHistoryBaseline returns what a new advert from the node is compared with:
 // its newest recorded name and position, from node_history or else from the
 // nodes row. It returns nil for a node that has no row yet.

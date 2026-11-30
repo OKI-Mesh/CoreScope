@@ -5,8 +5,6 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"time"
-
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 // UpsertObserver inserts or updates an observer using the current wall-clock
@@ -29,7 +27,7 @@ func (s *Store) UpsertObserverAt(ctx context.Context, id string, name *string, i
 		lastSeen = ingestNow
 	}
 
-	_, err := s.db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	_, err := s.db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        id,
 		Name:      name,
 		IATA:      iata,
@@ -60,7 +58,7 @@ func (s *Store) UpsertObserverAt(ctx context.Context, id string, name *string, i
 // months old and does not belong in the list. A live message from the same
 // observer arrives moments later and creates the row through the normal path.
 func (s *Store) UpsertObserverRetained(ctx context.Context, id string, name *string, iata string, meta *observers.Meta) error {
-	err := s.db.UpdateObserverMetadataIfRetained(ctx, database.ObserverMetadataInput{
+	err := s.db.UpdateObserverMetadataIfRetained(ctx, observers.MetadataInput{
 		ID:   id,
 		Name: name,
 		IATA: iata,

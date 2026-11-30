@@ -2,6 +2,9 @@ package database_test
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"slices"
 	"strings"
 	"testing"
@@ -42,15 +45,15 @@ func seedDimensions(t *testing.T, db *database.DB) dimensionsFixture {
 		r:        fmt.Sprintf("%064x", 0x0e03),
 	}
 	var err error
-	if d.o1, err = db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if d.o1, err = db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: d.o1Pubkey, Name: str("dim-o1"), IATA: "BRU", LastSeen: at(1, 0, 0, 0), IngestNow: at(1, 0, 0, 0)}); err != nil {
 		t.Fatalf("observer o1: %v", err)
 	}
-	if d.o2, err = db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if d.o2, err = db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: fmt.Sprintf("%064x", 0x0d01), Name: str("dim-o2"), IATA: "CMH", LastSeen: at(1, 0, 0, 0), IngestNow: at(1, 0, 0, 0)}); err != nil {
 		t.Fatalf("observer o2: %v", err)
 	}
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: d.r, Name: "relay", Role: types.RoleRepeater,
 		RxTime: at(2, 9, 0, 0), IngestNow: at(2, 9, 0, 0)}); err != nil {
 		t.Fatalf("node R: %v", err)
@@ -60,12 +63,12 @@ func seedDimensions(t *testing.T, db *database.DB) dimensionsFixture {
 		t.Fatalf("region: %v", err)
 	}
 
-	hAdvert := func(last time.Time) *database.NodeInput {
-		return &database.NodeInput{PublicKey: d.h, Name: "home", Role: types.RoleCompanion,
+	hAdvert := func(last time.Time) *nodes.Input {
+		return &nodes.Input{PublicKey: d.h, Name: "home", Role: types.RoleCompanion,
 			Lat: fl(39.1), Lon: fl(-84.5), RxTime: last, IngestNow: last}
 	}
-	fAdvert := func(last time.Time) *database.NodeInput {
-		return &database.NodeInput{PublicKey: d.f, Name: "far", Role: types.RoleCompanion,
+	fAdvert := func(last time.Time) *nodes.Input {
+		return &nodes.Input{PublicKey: d.f, Name: "far", Role: types.RoleCompanion,
 			Lat: fl(50.85), Lon: fl(4.35), RxTime: last, IngestNow: last}
 	}
 	scope := "#oh"
@@ -75,18 +78,18 @@ func seedDimensions(t *testing.T, db *database.DB) dimensionsFixture {
 	txs := map[string]int64{}
 	for _, tx := range []struct {
 		name  string
-		input database.TransmissionInput
+		input transmissions.Input
 		first time.Time
 	}{
-		{"a", database.TransmissionInput{Hash: "dd01", RawHex: "1140AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: advertJSON(at(2, 9, 5, 0), 2, 39.1, -84.5, "home"), Advert: hAdvert(at(2, 9, 5, 0))}, at(2, 9, 5, 0)},
-		{"b", database.TransmissionInput{Hash: "dd02", RawHex: "1100BB", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), PayloadVersion: 1, DecodedJSON: advertJSON(at(2, 9, 50, 0), -7200, 50.85, 4.35, "far"), Advert: fAdvert(at(2, 9, 50, 0))}, at(2, 9, 50, 0)},
-		{"c", database.TransmissionInput{Hash: "dd03", RawHex: "1100BC", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: advertJSON(at(2, 10, 10, 0), 5, 50.85, 4.35, "far"), Advert: fAdvert(at(2, 10, 10, 0))}, at(2, 10, 10, 0)},
-		{"d", database.TransmissionInput{Hash: "dd04", RawHex: "08AABBCCDD80EE", RouteType: types.RouteType(0), PayloadType: types.PayloadType(5), DecodedJSON: "{}", ChannelHash: "3A", ChannelEncrypted: true, ScopeName: &scope, Code1: "ABCD", Code2: "WXYZ"}, at(2, 11, 0, 0)},
-		{"e", database.TransmissionInput{Hash: "dd05", RawHex: "1100FF", RouteType: types.RouteType(1), PayloadType: types.PayloadType(5), DecodedJSON: `{"channelHashHex":"3a","channel":"#oh","decryptionStatus":"decrypted"}`, ChannelHash: "3A", ChannelEncrypted: true}, at(2, 11, 30, 0)},
-		{"f", database.TransmissionInput{Hash: "dd06", RawHex: "1100CC", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: advertJSON(at(10, 14, 0, 0), 4000, 39.2, -84.5, "home2"), Advert: hAdvert(at(10, 14, 0, 0))}, at(10, 14, 0, 0)},
-		{"g", database.TransmissionInput{Hash: "dd07", RawHex: "1100DD", RouteType: types.RouteType(1), PayloadType: types.PayloadType(11), DecodedJSON: fmt.Sprintf(`{"ctrlSubtype":"DISCOVER_RESP","ctrlTag":4660,"ctrlPubKey":%q,"ctrlNodeType":2,"ctrlSNR":-5}`, d.r)}, at(3, 8, 0, 0)},
-		{"h", database.TransmissionInput{Hash: "dd08", RawHex: "1100DE", RouteType: types.RouteType(1), PayloadType: types.PayloadType(11), DecodedJSON: `{"ctrlSubtype":"DISCOVER_REQ","ctrlTag":4660,"ctrlFlags":"81","ctrlFilter":4,"ctrlSince":0}`}, at(3, 8, 5, 0)},
-		{"i", database.TransmissionInput{Hash: "dd09", RawHex: "1100DF", RouteType: types.RouteType(1), PayloadType: types.PayloadType(11), DecodedJSON: fmt.Sprintf(`{"ctrlSubtype":"DISCOVER_RESP","ctrlTag":4660,"ctrlPubKey":%q,"ctrlNodeType":2,"ctrlSNR":3}`, d.r[:16])}, at(3, 8, 10, 0)},
+		{"a", transmissions.Input{Hash: "dd01", RawHex: "1140AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: advertJSON(at(2, 9, 5, 0), 2, 39.1, -84.5, "home"), Advert: hAdvert(at(2, 9, 5, 0))}, at(2, 9, 5, 0)},
+		{"b", transmissions.Input{Hash: "dd02", RawHex: "1100BB", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), PayloadVersion: 1, DecodedJSON: advertJSON(at(2, 9, 50, 0), -7200, 50.85, 4.35, "far"), Advert: fAdvert(at(2, 9, 50, 0))}, at(2, 9, 50, 0)},
+		{"c", transmissions.Input{Hash: "dd03", RawHex: "1100BC", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: advertJSON(at(2, 10, 10, 0), 5, 50.85, 4.35, "far"), Advert: fAdvert(at(2, 10, 10, 0))}, at(2, 10, 10, 0)},
+		{"d", transmissions.Input{Hash: "dd04", RawHex: "08AABBCCDD80EE", RouteType: types.RouteType(0), PayloadType: types.PayloadType(5), DecodedJSON: "{}", ChannelHash: "3A", ChannelEncrypted: true, ScopeName: &scope, Code1: "ABCD", Code2: "WXYZ"}, at(2, 11, 0, 0)},
+		{"e", transmissions.Input{Hash: "dd05", RawHex: "1100FF", RouteType: types.RouteType(1), PayloadType: types.PayloadType(5), DecodedJSON: `{"channelHashHex":"3a","channel":"#oh","decryptionStatus":"decrypted"}`, ChannelHash: "3A", ChannelEncrypted: true}, at(2, 11, 30, 0)},
+		{"f", transmissions.Input{Hash: "dd06", RawHex: "1100CC", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: advertJSON(at(10, 14, 0, 0), 4000, 39.2, -84.5, "home2"), Advert: hAdvert(at(10, 14, 0, 0))}, at(10, 14, 0, 0)},
+		{"g", transmissions.Input{Hash: "dd07", RawHex: "1100DD", RouteType: types.RouteType(1), PayloadType: types.PayloadType(11), DecodedJSON: fmt.Sprintf(`{"ctrlSubtype":"DISCOVER_RESP","ctrlTag":4660,"ctrlPubKey":%q,"ctrlNodeType":2,"ctrlSNR":-5}`, d.r)}, at(3, 8, 0, 0)},
+		{"h", transmissions.Input{Hash: "dd08", RawHex: "1100DE", RouteType: types.RouteType(1), PayloadType: types.PayloadType(11), DecodedJSON: `{"ctrlSubtype":"DISCOVER_REQ","ctrlTag":4660,"ctrlFlags":"81","ctrlFilter":4,"ctrlSince":0}`}, at(3, 8, 5, 0)},
+		{"i", transmissions.Input{Hash: "dd09", RawHex: "1100DF", RouteType: types.RouteType(1), PayloadType: types.PayloadType(11), DecodedJSON: fmt.Sprintf(`{"ctrlSubtype":"DISCOVER_RESP","ctrlTag":4660,"ctrlPubKey":%q,"ctrlNodeType":2,"ctrlSNR":3}`, d.r[:16])}, at(3, 8, 10, 0)},
 	} {
 		id, isNew, err := db.CreateOrUpdateTransmission(ctx, tx.input, tx.first)
 		if err != nil || !isNew {
@@ -121,14 +124,14 @@ func seedDimensions(t *testing.T, db *database.DB) dimensionsFixture {
 		{"f", d.o1, at(10, 14, 0, 10), fl(7), fl(-60), nil, str("rx"), nil, nil},
 	} {
 		observer := o.observer
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txs[o.tx], ObserverIdx: &observer, Direction: o.direction, SNR: o.snr, RSSI: o.rssi, Score: o.score, PathHash: "", Timestamp: o.at}, o.hops, o.resolved)
 		if err != nil || !inserted {
 			t.Fatalf("observation of %s: inserted=%v err=%v", o.tx, inserted, err)
 		}
 	}
 
-	for _, m := range []database.ObserverMetricsInput{
+	for _, m := range []observers.MetricsInput{
 		{ObserverID: d.o1Pubkey, Timestamp: at(2, 9, 10, 0), NoiseFloor: fl(-100), BatteryMv: in(4000), TxAirSecs: in(10), RecvErrors: in(1)},
 		{ObserverID: d.o1Pubkey, Timestamp: at(2, 9, 40, 0), NoiseFloor: fl(-90), BatteryMv: in(3900), TxAirSecs: in(20), RecvErrors: in(3)},
 		{ObserverID: d.o1Pubkey, Timestamp: at(2, 10, 5, 0), TxAirSecs: in(2)},
@@ -431,7 +434,7 @@ func TestDiscoveryRespondersResolveAPrefixToTheOneMatchingNode(t *testing.T) {
 	keyA := "ab12" + strings.Repeat("0", 60)
 	keyB := "ab99" + strings.Repeat("0", 60)
 	for _, key := range []string{keyA, keyB} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: key, Name: "n-" + key[:4], Role: types.RoleRepeater, RxTime: at, IngestNow: at}); err != nil {
 			t.Fatalf("node %s: %v", key[:4], err)
 		}
@@ -453,7 +456,7 @@ func TestDiscoveryRespondersResolveAPrefixToTheOneMatchingNode(t *testing.T) {
 		if tx.key != "" {
 			json = fmt.Sprintf(`{"ctrlSubtype":"DISCOVER_RESP","ctrlTag":%d,"ctrlPubKey":%q,"ctrlNodeType":%d,"ctrlSNR":%d}`, tx.tag, tx.key, tx.kind, tx.snr)
 		}
-		if _, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		if _, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash: fmt.Sprintf("ee%02d", i), RawHex: fmt.Sprintf("1100%02X", i), RouteType: types.RouteType(1), PayloadType: types.PayloadType(11), DecodedJSON: json,
 		}, at.Add(time.Duration(i)*time.Minute)); err != nil || !isNew {
 			t.Fatalf("response %d: isNew=%v err=%v", i, isNew, err)
@@ -503,7 +506,7 @@ func TestNodeChangesCountAddsAndRemovals(t *testing.T) {
 	} {
 		key := fmt.Sprintf("%064x", 0x1000+len(keys))
 		keys[n.name] = key
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: key, Name: n.name, Role: n.role, RxTime: at(n.day), IngestNow: at(n.day)}); err != nil {
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{PublicKey: key, Name: n.name, Role: n.role, RxTime: at(n.day), IngestNow: at(n.day)}); err != nil {
 			t.Fatalf("%s: %v", n.name, err)
 		}
 	}
@@ -538,7 +541,7 @@ func TestTraceSNRsBecomeLinksFromTheMostCompleteCopy(t *testing.T) {
 	keyA := "aa" + strings.Repeat("0", 62)
 	keyB := "bb" + strings.Repeat("0", 62)
 	for _, key := range []string{keyA, keyB, "ab01" + strings.Repeat("0", 60), "ab02" + strings.Repeat("0", 60), "ac01" + strings.Repeat("0", 60), "ac02" + strings.Repeat("0", 60)} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: key, Name: "n-" + key[:4], Role: types.RoleRepeater, RxTime: at, IngestNow: at}); err != nil {
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{PublicKey: key, Name: "n-" + key[:4], Role: types.RoleRepeater, RxTime: at, IngestNow: at}); err != nil {
 			t.Fatalf("node %s: %v", key[:4], err)
 		}
 	}
@@ -561,7 +564,7 @@ func TestTraceSNRsBecomeLinksFromTheMostCompleteCopy(t *testing.T) {
 		if tr.snrs != "" {
 			json = fmt.Sprintf(`{"tag":%d,"authCode":1,"traceFlags":%d,"pathData":%q,"snrValues":%s}`, tr.tag, tr.flags, tr.path, tr.snrs)
 		}
-		if _, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		if _, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash: fmt.Sprintf("dd%02d", i), RawHex: fmt.Sprintf("2600%02X", i), RouteType: types.RouteType(2), PayloadType: types.PayloadType(9), DecodedJSON: json,
 		}, at.Add(time.Duration(i)*time.Minute)); err != nil || !isNew {
 			t.Fatalf("trace %d: isNew=%v err=%v", i, isNew, err)

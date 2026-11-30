@@ -1,6 +1,7 @@
 package database_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestCreateOrUpdateObserver_NameNilKeepsBlankOverwrites(t *testing.T) {
 	now := time.Now().UTC()
 	write := func(name *string) {
 		t.Helper()
-		if _, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+		if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 			ID: "obs-name", Name: name, LastSeen: now, IngestNow: now,
 		}); err != nil {
 			t.Fatalf("CreateOrUpdateObserver(%v): %v", name, err)
@@ -54,20 +55,20 @@ func TestUpdateObserverMetadataIfRetained_NameNilKeepsBlankOverwrites(t *testing
 	ctx := t.Context()
 	db := newDB(t)
 	now := time.Now().UTC()
-	if _, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: "obs-retained", Name: ptr("Hilltop"), LastSeen: now, IngestNow: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := db.UpdateObserverMetadataIfRetained(ctx, database.ObserverMetadataInput{ID: "obs-retained"}); err != nil {
+	if err := db.UpdateObserverMetadataIfRetained(ctx, observers.MetadataInput{ID: "obs-retained"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := observerName(t, db, "obs-retained"); got == nil || *got != "Hilltop" {
 		t.Fatalf("retained update with no name must keep it: want Hilltop, got %v", got)
 	}
 
-	if err := db.UpdateObserverMetadataIfRetained(ctx, database.ObserverMetadataInput{ID: "obs-retained", Name: ptr("")}); err != nil {
+	if err := db.UpdateObserverMetadataIfRetained(ctx, observers.MetadataInput{ID: "obs-retained", Name: ptr("")}); err != nil {
 		t.Fatal(err)
 	}
 	if got := observerName(t, db, "obs-retained"); got == nil || *got != "" {

@@ -1,11 +1,12 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"strconv"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -48,7 +49,7 @@ func TestScanReachRows_DecodesRows(t *testing.T) {
 	now := time.Now().UTC()
 	sender := scopeKey(0xff00)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: sender,
 		Name:      "sender",
 		Role:      "repeater",
@@ -57,7 +58,7 @@ func TestScanReachRows_DecodesRows(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed sender: %v", err)
 	}
-	observerIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observerIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "obs1",
 		Name:      ptr("obs1"),
 		LastSeen:  now,
@@ -78,11 +79,11 @@ func TestScanReachRows_DecodesRows(t *testing.T) {
 		{"decode-nomatch", types.PayloadType(5), "", []string{"aa", "cc", "bb"}},
 	}
 	for _, s := range seeds {
-		var advert *database.NodeInput
+		var advert *nodes.Input
 		if s.from != "" {
-			advert = &database.NodeInput{PublicKey: s.from, Name: "sender", Role: "repeater", RxTime: now, IngestNow: now}
+			advert = &nodes.Input{PublicKey: s.from, Name: "sender", Role: "repeater", RxTime: now, IngestNow: now}
 		}
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        s.hash,
 			RawHex:      "AA",
 			RouteType:   types.RouteType(1),
@@ -92,7 +93,7 @@ func TestScanReachRows_DecodesRows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed tx %s: %v", s.hash, err)
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(observerIdx),
 			Direction:      ptr("RX"),

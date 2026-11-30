@@ -2,6 +2,8 @@ package database_test
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"slices"
 	"strings"
 	"testing"
@@ -15,9 +17,9 @@ import (
 
 var scopeBase = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 
-func scopeTx(t *testing.T, db *database.DB, hash string, route types.RouteType, scope *string, at time.Time, advert *database.NodeInput) int64 {
+func scopeTx(t *testing.T, db *database.DB, hash string, route types.RouteType, scope *string, at time.Time, advert *nodes.Input) int64 {
 	t.Helper()
-	in := database.TransmissionInput{
+	in := transmissions.Input{
 		RawHex: "AABB", Hash: hash, RouteType: route, PayloadType: types.PayloadADVERT,
 		DecodedJSON: `{}`, ScopeName: scope, Advert: advert,
 	}
@@ -83,7 +85,7 @@ func TestScopeMatchIsStoredWithTheTransmission_DB(t *testing.T) {
 		{"s4", &empty, scopes.ReasonAmbiguous, "|ambiguous"},
 		{"s5", nil, "", "|"},
 	} {
-		in := database.TransmissionInput{
+		in := transmissions.Input{
 			RawHex: "AABB", Hash: c.hash, RouteType: types.RouteTransportFlood, PayloadType: types.PayloadADVERT,
 			DecodedJSON: `{}`, ScopeName: c.name, ScopeMatch: c.match, Code1: "AAAA", Code2: "BBBB",
 		}
@@ -131,7 +133,7 @@ func TestTransmissionRejectsAMatchThatContradictsItsName_DB(t *testing.T) {
 		{&empty, scopes.ReasonUnique},
 		{&oh, "bogus"},
 	} {
-		in := database.TransmissionInput{
+		in := transmissions.Input{
 			RawHex: "AABB", Hash: "bad", RouteType: types.RouteTransportFlood, PayloadType: types.PayloadADVERT,
 			DecodedJSON: `{}`, ScopeName: c.name, ScopeMatch: c.match, Code1: "AAAA", Code2: "BBBB",
 		}
@@ -332,8 +334,8 @@ func TestGetScopeStats_CountsRoutesScopesAndBuckets_DB(t *testing.T) {
 func TestGetScopeStats_AdvertsByRoleSplitByScopeState_DB(t *testing.T) {
 	db := newDB(t)
 	b := scopeBase
-	repeater := &database.NodeInput{PublicKey: "r1", Name: "Rep", Role: "repeater", RxTime: b, IngestNow: b}
-	companion := &database.NodeInput{PublicKey: "c1", Name: "Comp", Role: "companion", RxTime: b, IngestNow: b}
+	repeater := &nodes.Input{PublicKey: "r1", Name: "Rep", Role: "repeater", RxTime: b, IngestNow: b}
+	companion := &nodes.Input{PublicKey: "c1", Name: "Comp", Role: "companion", RxTime: b, IngestNow: b}
 
 	scopeTx(t, db, "adv_1", types.RouteFlood, nil, b.Add(time.Minute), repeater)                // repeater, unscoped
 	scopeTx(t, db, "adv_2", types.RouteTransportFlood, ptr(""), b.Add(2*time.Minute), repeater) // repeater, unknown scope
@@ -576,7 +578,7 @@ func TestRollupCountsTheMatchOutcomesOfEachDay_DB(t *testing.T) {
 		{&oh, scopes.ReasonUnique}, {&oh, scopes.ReasonUnique}, {&oh, scopes.ReasonExplicitOverDerived},
 		{&empty, scopes.ReasonAmbiguous}, {&empty, scopes.ReasonNone}, {&empty, scopes.ReasonNone}, {&empty, scopes.ReasonNone},
 	} {
-		in := database.TransmissionInput{
+		in := transmissions.Input{
 			RawHex: "AABB", Hash: fmt.Sprintf("m%d", i), RouteType: types.RouteTransportFlood, PayloadType: types.PayloadADVERT,
 			DecodedJSON: `{}`, ScopeName: c.name, ScopeMatch: c.match, Code1: "AAAA", Code2: "BBBB",
 		}

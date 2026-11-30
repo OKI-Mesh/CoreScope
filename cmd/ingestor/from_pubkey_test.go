@@ -6,10 +6,10 @@ package main
 
 import (
 	"database/sql"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -32,7 +32,7 @@ func TestInsertTransmission_FromPubkeyPopulatedForAdvert(t *testing.T) {
 		PathJSON:       "[]",
 		DecodedJSON:    `{"type":"ADVERT","pubKey":"` + pk + `","name":"X"}`,
 		FromPubkey:     pk, // still used as the hop-resolution anchor
-		Advert: &database.NodeInput{ // use whatever type TransmissionInput.Advert has now
+		Advert: &nodes.Input{ // use whatever type TransmissionInput.Advert has now
 			PublicKey: pk, Name: "X", Role: "repeater", RxTime: ts,
 		},
 	}

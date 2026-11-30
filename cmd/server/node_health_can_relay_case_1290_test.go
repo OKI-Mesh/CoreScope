@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -32,7 +31,7 @@ func TestNodeHealth_CanRelayCaseInsensitive_Issue1290(t *testing.T) {
 	now := time.Now().UTC()
 
 	canRelay := false
-	if _, err := srv.db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := srv.db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        obsIDLower,
 		Name:      ptr("ListenerOnly"),
 		IATA:      "SJC",

@@ -2,13 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/gorilla/mux"
 )
 
@@ -111,7 +111,7 @@ func TestResolveHopsMatchSpec(t *testing.T) {
 		{"ee1bbbbbbb" + strings.Repeat("0", 54), "Node-E2", 38.0, -121.0},
 		{"dd1ccccccc" + strings.Repeat("0", 54), "Node-D1", 37.5, -122.5},
 	} {
-		if err := srv.db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := srv.db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: n.pk, Name: n.name, Role: "repeater",
 			Lat: fptr(n.lat), Lon: fptr(n.lon), RxTime: now, IngestNow: now,
 		}); err != nil {

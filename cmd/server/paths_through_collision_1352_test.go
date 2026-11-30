@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -63,7 +66,7 @@ func setupCollisionScenario(t *testing.T, withGPS bool) *collisionScenario {
 		{sc.nodeBPK, "NodeB", bLat, bLon},
 		{sc.nodeCPK, "NodeC", cLat, cLon},
 	} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: n.pk,
 			Name:      n.name,
 			Role:      "repeater",
@@ -76,7 +79,7 @@ func setupCollisionScenario(t *testing.T, withGPS bool) *collisionScenario {
 		}
 	}
 
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        scopeKey(40),
 		Name:      ptr("Collision Observer"),
 		IATA:      "SFO",
@@ -157,7 +160,7 @@ func TestHandleNodePaths_PrefixCollision_1352(t *testing.T) {
 	ctx := t.Context()
 	sc := setupCollisionScenario(t, false)
 
-	txID, _, err := sc.db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := sc.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "1352a00000000042",
 		RawHex:      "dead",
 		RouteType:   1,
@@ -167,7 +170,7 @@ func TestHandleNodePaths_PrefixCollision_1352(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	_, inserted, err := sc.db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := sc.db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(sc.observerIdx),
 		SNR:            fptr(5.0),
@@ -217,7 +220,7 @@ func TestHandleNodePaths_PrefixCollision_1352_FallbackBranch(t *testing.T) {
 	ctx := t.Context()
 	sc := setupCollisionScenario(t, true)
 
-	txID, _, err := sc.db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := sc.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "1352b00000000043",
 		RawHex:      "beef",
 		RouteType:   1,
@@ -227,7 +230,7 @@ func TestHandleNodePaths_PrefixCollision_1352_FallbackBranch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	_, inserted, err := sc.db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := sc.db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(sc.observerIdx),
 		SNR:            fptr(5.0),
@@ -271,7 +274,7 @@ func TestHandleNodePaths_FallbackUniquePrefix_1352(t *testing.T) {
 	recent := time.Now().UTC().Add(-1 * time.Hour)
 	pk := "abcdef0123456789" + strings.Repeat("0", 48)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pk,
 		Name:      "UniqueNode",
 		Role:      "repeater",
@@ -282,7 +285,7 @@ func TestHandleNodePaths_FallbackUniquePrefix_1352(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        scopeKey(41),
 		Name:      ptr("Unique Observer"),
 		IATA:      "SFO",
@@ -293,7 +296,7 @@ func TestHandleNodePaths_FallbackUniquePrefix_1352(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed observer: %v", err)
 	}
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "1352c00000000044",
 		RawHex:      "cafe",
 		RouteType:   1,
@@ -303,7 +306,7 @@ func TestHandleNodePaths_FallbackUniquePrefix_1352(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(obsIdx),
 		SNR:            fptr(5.0),
@@ -371,7 +374,7 @@ func TestHandleNodePaths_FallbackPreconfirmed_1352(t *testing.T) {
 	ctx := t.Context()
 	sc := setupCollisionScenario(t, true)
 
-	secondObsIdx, err := sc.db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	secondObsIdx, err := sc.db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        scopeKey(42),
 		Name:      ptr("Second Collision Observer"),
 		IATA:      "OAK",
@@ -383,7 +386,7 @@ func TestHandleNodePaths_FallbackPreconfirmed_1352(t *testing.T) {
 		t.Fatalf("seed second observer: %v", err)
 	}
 
-	txID, _, err := sc.db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := sc.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "1352d00000000050",
 		RawHex:      "f00d",
 		RouteType:   1,
@@ -393,7 +396,7 @@ func TestHandleNodePaths_FallbackPreconfirmed_1352(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	_, inserted, err := sc.db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := sc.db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(sc.observerIdx),
 		SNR:            fptr(5.0),
@@ -406,7 +409,7 @@ func TestHandleNodePaths_FallbackPreconfirmed_1352(t *testing.T) {
 	if !inserted {
 		t.Fatalf("expected observation to be inserted for tx %d", txID)
 	}
-	_, inserted, err = sc.db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err = sc.db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(secondObsIdx),
 		SNR:            fptr(6.0),
@@ -460,7 +463,7 @@ func TestHandleNodePaths_FallbackUnresolvableHop_1352(t *testing.T) {
 	ctx := t.Context()
 	sc := setupCollisionScenario(t, false)
 
-	txID, _, err := sc.db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := sc.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "1352e00000000060",
 		RawHex:      "feed",
 		RouteType:   1,
@@ -470,7 +473,7 @@ func TestHandleNodePaths_FallbackUnresolvableHop_1352(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	_, inserted, err := sc.db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := sc.db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(sc.observerIdx),
 		SNR:            fptr(5.0),

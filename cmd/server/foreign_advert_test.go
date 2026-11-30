@@ -2,12 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
-
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 // TestHandleNodes_ExposesForeignAdvertField asserts the /api/nodes response
@@ -25,7 +24,7 @@ func TestHandleNodes_ExposesForeignAdvertField(t *testing.T) {
 		{"pk_local", "local-node", false},
 		{"pk_foreign", "foreign-node", true},
 	} {
-		if err := srv.db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := srv.db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: node.pubkey,
 			Name:      node.name,
 			Role:      "companion",

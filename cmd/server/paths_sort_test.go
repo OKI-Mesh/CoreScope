@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +12,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/gorilla/mux"
 )
 
@@ -46,7 +48,7 @@ func TestHandleNodePaths_SortByRecency_1145(t *testing.T) {
 		{relay1PK, "Relay One"},
 		{relay2PK, "Relay Two"},
 	} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: n.pk,
 			Name:      n.name,
 			Role:      "repeater",
@@ -59,7 +61,7 @@ func TestHandleNodePaths_SortByRecency_1145(t *testing.T) {
 		}
 	}
 
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        observerKey,
 		Name:      ptr("Recency Observer"),
 		IATA:      "SFO",
@@ -86,7 +88,7 @@ func TestHandleNodePaths_SortByRecency_1145(t *testing.T) {
 		{"c000000000000002", "cc", time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC), []string{"aa"}, []*string{sptr(targetPK)}},
 	}
 	for _, p := range packets {
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        p.hash,
 			RawHex:      p.rawHex,
 			RouteType:   1,
@@ -96,7 +98,7 @@ func TestHandleNodePaths_SortByRecency_1145(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed transmission %s: %v", p.hash, err)
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    iptr64(obsIdx),
 			SNR:            fptr(5.0),
@@ -173,7 +175,7 @@ func TestHandleNodePaths_SortCountTiebreaker_1145(t *testing.T) {
 		{relay1PK, "Relay One"},
 		{relay2PK, "Relay Two"},
 	} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: n.pk,
 			Name:      n.name,
 			Role:      "repeater",
@@ -186,7 +188,7 @@ func TestHandleNodePaths_SortCountTiebreaker_1145(t *testing.T) {
 		}
 	}
 
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        observerKey,
 		Name:      ptr("Tiebreaker Observer"),
 		IATA:      "SFO",
@@ -211,7 +213,7 @@ func TestHandleNodePaths_SortCountTiebreaker_1145(t *testing.T) {
 		{"f000000000000020", "ff", sameTS, []string{"bb", "cc"}, []*string{sptr(relay2PK), sptr(targetPK)}},
 	}
 	for _, p := range packets {
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        p.hash,
 			RawHex:      p.rawHex,
 			RouteType:   1,
@@ -221,7 +223,7 @@ func TestHandleNodePaths_SortCountTiebreaker_1145(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed transmission %s: %v", p.hash, err)
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    iptr64(obsIdx),
 			SNR:            fptr(5.0),

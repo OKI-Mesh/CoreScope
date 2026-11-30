@@ -1,11 +1,11 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgtest"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
@@ -23,7 +23,7 @@ func TestNeighborGraphRecomputerLoadsStoredLinks(t *testing.T) {
 	nodeD := paddedKey("dddd0004")
 
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
-	for _, n := range []database.NodeInput{
+	for _, n := range []nodes.Input{
 		{PublicKey: nodeA, Name: "A", Role: "repeater", RxTime: at, IngestNow: at},
 		{PublicKey: nodeC, Name: "C", Role: "repeater", RxTime: at, IngestNow: at},
 	} {

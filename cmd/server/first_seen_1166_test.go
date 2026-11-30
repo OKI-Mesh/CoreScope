@@ -1,10 +1,10 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
@@ -22,7 +22,7 @@ func TestFirstSeen_1166_HandleNodesSurface(t *testing.T) {
 	pk := "cccc000000000000000000000000000000000000000000000000000000000000"
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	firstSeen := now.Add(-72 * time.Hour)
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pk,
 		Name:      "rpt",
 		Role:      types.RoleRepeater,

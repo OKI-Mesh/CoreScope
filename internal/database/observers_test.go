@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 )
 
@@ -96,7 +95,7 @@ func TestCreateOrUpdateObserver_RejectsBatteryThatDoesNotFitInt4_DB(t *testing.T
 	ctx := t.Context()
 	seen := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 
-	_, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	_, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: "obsbat", Name: ptr("Battery"), IATA: "CVG", LastSeen: seen, IngestNow: seen,
 		Meta: &observers.Meta{BatteryMv: ptr(3_000_000_000)},
 	})

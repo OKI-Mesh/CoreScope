@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,8 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 // TestHiddenNamePrefix_1181_NodeHealth asserts that /api/nodes/{pk}/health
@@ -23,7 +22,7 @@ func TestHiddenNamePrefix_1181_NodeHealth(t *testing.T) {
 	srv, router := setupTestServer(t)
 
 	pk := "deadbeef00001184"
-	mustCreateTestNode(t, t.Context(), srv.db, database.NodeInput{
+	mustCreateTestNode(t, t.Context(), srv.db, nodes.Input{
 		PublicKey: pk, Name: "🚫 health me", Role: "companion",
 		RxTime: time.Now().UTC(), IngestNow: time.Now().UTC(),
 	})
@@ -55,7 +54,7 @@ func TestHiddenNamePrefix_1181_BulkHealth(t *testing.T) {
 	srv, router := setupTestServer(t)
 
 	pk := "deadbeef00001185"
-	mustCreateTestNode(t, t.Context(), srv.db, database.NodeInput{
+	mustCreateTestNode(t, t.Context(), srv.db, nodes.Input{
 		PublicKey: pk, Name: "🚫 bulk me", Role: "companion",
 		RxTime: time.Now().UTC(), IngestNow: time.Now().UTC(),
 	})
@@ -87,7 +86,7 @@ func TestHiddenNamePrefix_1181_Paths(t *testing.T) {
 	srv, router := setupTestServer(t)
 
 	pk := "deadbeef00001186"
-	mustCreateTestNode(t, t.Context(), srv.db, database.NodeInput{
+	mustCreateTestNode(t, t.Context(), srv.db, nodes.Input{
 		PublicKey: pk, Name: "🚫 paths me", Role: "companion",
 		RxTime: time.Now().UTC(), IngestNow: time.Now().UTC(),
 	})
@@ -107,7 +106,7 @@ func TestHiddenNamePrefix_1181_Analytics(t *testing.T) {
 	srv, router := setupTestServer(t)
 
 	pk := "deadbeef00001187"
-	mustCreateTestNode(t, t.Context(), srv.db, database.NodeInput{
+	mustCreateTestNode(t, t.Context(), srv.db, nodes.Input{
 		PublicKey: pk, Name: "🚫 analytics me", Role: "companion",
 		RxTime: time.Now().UTC(), IngestNow: time.Now().UTC(),
 	})

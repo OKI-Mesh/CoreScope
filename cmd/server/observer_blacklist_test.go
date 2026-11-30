@@ -2,13 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 func TestConfigIsObserverBlacklisted(t *testing.T) {
@@ -55,7 +55,7 @@ func TestObserverBlacklistFiltersHandleObservers(t *testing.T) {
 	db := setupTestDB(t)
 	now := time.Now().UTC()
 
-	for _, o := range []database.ObserverInput{
+	for _, o := range []observers.Input{
 		{ID: "goodobs", Name: ptr("GoodObs"), IATA: "SFO", LastSeen: now, IngestNow: now},
 		{ID: "badobs", Name: ptr("BadObs"), IATA: "LAX", LastSeen: now, IngestNow: now},
 	} {
@@ -105,7 +105,7 @@ func TestObserverBlacklistFiltersObserverDetail(t *testing.T) {
 	db := setupTestDB(t)
 	now := time.Now().UTC()
 
-	if _, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: "badobs", Name: ptr("BadObs"), IATA: "LAX", LastSeen: now, IngestNow: now,
 	}); err != nil {
 		t.Fatalf("seed observer: %v", err)
@@ -131,7 +131,7 @@ func TestNoObserverBlacklistPassesAll(t *testing.T) {
 	db := setupTestDB(t)
 	now := time.Now().UTC()
 
-	if _, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: "someobs", Name: ptr("SomeObs"), IATA: "SFO", LastSeen: now, IngestNow: now,
 	}); err != nil {
 		t.Fatalf("seed observer: %v", err)

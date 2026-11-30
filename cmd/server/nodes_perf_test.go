@@ -2,13 +2,13 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -44,7 +44,7 @@ func TestHandleNodesPerfLargeFleet(t *testing.T) {
 	compKey := func(i int) string { return scopeKey(0xb0000 + i) }
 
 	for i := 0; i < 50; i++ {
-		if err := srv.db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := srv.db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: repKey(i),
 			Name:      fmt.Sprintf("rep%d", i),
 			Role:      "repeater",
@@ -55,7 +55,7 @@ func TestHandleNodesPerfLargeFleet(t *testing.T) {
 		}
 	}
 	for i := 0; i < 550; i++ {
-		if err := srv.db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := srv.db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: compKey(i),
 			Name:      fmt.Sprintf("comp%d", i),
 			Role:      "companion",

@@ -20,6 +20,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -46,7 +47,7 @@ func createTestDBReverseTime(tb testing.TB, numTx int) string {
 	now := time.Now().UTC().Truncate(time.Second)
 	observerID := dbtest.Observer(tb, db, "obs1", "obs1", "", now, now)
 	for i := 1; i <= numTx; i++ {
-		dbtest.TxWithObservation(tb, db, observerID, database.TransmissionInput{
+		dbtest.TxWithObservation(tb, db, observerID, transmissions.Input{
 			RawHex:         "aabb",
 			Hash:           fmt.Sprintf("h%04d", i),
 			RouteType:      types.RouteType(0),

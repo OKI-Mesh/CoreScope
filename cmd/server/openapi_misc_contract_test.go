@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/gorilla/mux"
 )
@@ -191,7 +191,7 @@ func inspectRouter(t *testing.T) *mux.Router {
 	t.Helper()
 	srv := newTestServerForInspect(t)
 	now := time.Now().UTC()
-	insertInspectNodes(t, srv, []database.NodeInput{
+	insertInspectNodes(t, srv, []nodes.Input{
 		{PublicKey: inspectKey("aabb1234"), Name: "NodeA", Role: "repeater", RxTime: now, IngestNow: now},
 		{PublicKey: inspectKey("aabb5678"), Name: "NodeA2", Role: "repeater", RxTime: now, IngestNow: now},
 		{PublicKey: inspectKey("ccdd5678"), Name: "NodeB", Role: "repeater", RxTime: now, IngestNow: now},

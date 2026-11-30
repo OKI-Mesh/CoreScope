@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
@@ -56,7 +57,7 @@ func makeTestAdvert(pubkey string, hashSize int) *StoreTx {
 func TestMultiByteCapability_Confirmed(t *testing.T) {
 	db := setupTestDB(t)
 
-	if err := db.CreateOrUpdateNode(t.Context(), database.NodeInput{
+	if err := db.CreateOrUpdateNode(t.Context(), nodes.Input{
 		PublicKey: "aabbccdd11223344",
 		Name:      "RepA",
 		Role:      "repeater",
@@ -90,7 +91,7 @@ func TestMultiByteCapability_Confirmed(t *testing.T) {
 func TestMultiByteCapability_Suspected(t *testing.T) {
 	db := setupTestDB(t)
 
-	if err := db.CreateOrUpdateNode(t.Context(), database.NodeInput{
+	if err := db.CreateOrUpdateNode(t.Context(), nodes.Input{
 		PublicKey: "aabbccdd11223344",
 		Name:      "RepA",
 		Role:      "repeater",
@@ -132,7 +133,7 @@ func TestMultiByteCapability_Suspected(t *testing.T) {
 func TestMultiByteCapability_Unknown(t *testing.T) {
 	db := setupTestDB(t)
 
-	if err := db.CreateOrUpdateNode(t.Context(), database.NodeInput{
+	if err := db.CreateOrUpdateNode(t.Context(), nodes.Input{
 		PublicKey: "aabbccdd11223344",
 		Name:      "RepA",
 		Role:      "repeater",
@@ -168,7 +169,7 @@ func TestMultiByteCapability_PrefixCollision(t *testing.T) {
 	now := time.Now().UTC()
 
 	// Two repeaters sharing 1-byte prefix "aa"
-	for _, n := range []database.NodeInput{
+	for _, n := range []nodes.Input{
 		{PublicKey: "aabb000000000001", Name: "RepConfirmed", Role: "repeater", RxTime: dbtest.Ago(24 * time.Hour), IngestNow: now},
 		{PublicKey: "aacc000000000002", Name: "RepOther", Role: "repeater", RxTime: dbtest.Ago(24 * time.Hour), IngestNow: now},
 	} {
@@ -215,7 +216,7 @@ func TestMultiByteCapability_TraceExcluded(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: "aabbccdd11223344",
 		Name:      "RepTrace",
 		Role:      "repeater",
@@ -252,7 +253,7 @@ func TestMultiByteCapability_NonTraceStillSuspected(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: "aabbccdd11223344",
 		Name:      "RepNonTrace",
 		Role:      "repeater",
@@ -288,7 +289,7 @@ func TestMultiByteCapability_ConfirmedUnaffectedByTraceExclusion(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: "aabbccdd11223344",
 		Name:      "RepConfirmedTrace",
 		Role:      "repeater",
@@ -327,7 +328,7 @@ func TestMultiByteCapability_CompanionConfirmed(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: "aabbccdd11223344",
 		Name:      "CompA",
 		Role:      "companion",
@@ -361,7 +362,7 @@ func TestMultiByteCapability_RoleColumnPopulated(t *testing.T) {
 	db := setupTestDB(t)
 	now := time.Now().UTC()
 
-	for _, n := range []database.NodeInput{
+	for _, n := range []nodes.Input{
 		{PublicKey: "aabb000000000001", Name: "Rep1", Role: "repeater", RxTime: dbtest.Ago(24 * time.Hour), IngestNow: now},
 		{PublicKey: "ccdd000000000002", Name: "Comp1", Role: "companion", RxTime: dbtest.Ago(24 * time.Hour), IngestNow: now},
 		{PublicKey: "eeff000000000003", Name: "Room1", Role: "room", RxTime: dbtest.Ago(24 * time.Hour), IngestNow: now},
@@ -401,7 +402,7 @@ func TestMultiByteCapability_AdopterEvidenceTakesPrecedence(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: "aabbccdd11223344",
 		Name:      "RepAdopter",
 		Role:      "repeater",
@@ -481,7 +482,7 @@ func TestMultibyteCapLoadFromDB(t *testing.T) {
 	now := time.Now().UTC()
 	rx := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	for _, n := range []database.NodeInput{
+	for _, n := range []nodes.Input{
 		{PublicKey: "aa11000000000001", Name: "A", Role: "repeater", RxTime: rx, IngestNow: now},
 		{PublicKey: "bb22000000000002", Name: "B", Role: "repeater", RxTime: rx, IngestNow: now},
 		{PublicKey: "cc33000000000003", Name: "C", Role: "repeater", RxTime: rx, IngestNow: now}, // unknown: must be skipped

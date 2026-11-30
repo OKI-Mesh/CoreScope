@@ -16,12 +16,13 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -38,14 +39,14 @@ func TestChannelMessages_TimestampUsesLatestSeen(t *testing.T) {
 	firstSeenEpoch := firstSeenAt.Unix()
 	laterEpoch := laterAt.Unix()
 
-	obsA, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsA, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: "obsa", Name: ptr("ObsA"), IATA: "SJC",
 		LastSeen: firstSeenAt, IngestNow: firstSeenAt,
 	})
 	if err != nil {
 		t.Fatalf("create observer obsa: %v", err)
 	}
-	obsB, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsB, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: "obsb", Name: ptr("ObsB"), IATA: "LAX",
 		LastSeen: firstSeenAt, IngestNow: firstSeenAt,
 	})
@@ -53,7 +54,7 @@ func TestChannelMessages_TimestampUsesLatestSeen(t *testing.T) {
 		t.Fatalf("create observer obsb: %v", err)
 	}
 
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		RawHex:      "AA01",
 		Hash:        "hash_repeated_msg",
 		RouteType:   types.RouteType(1),
@@ -74,7 +75,7 @@ func TestChannelMessages_TimestampUsesLatestSeen(t *testing.T) {
 		{obsA, 10.0, -90, firstSeenAt, "aa"},
 		{obsB, 11.0, -88, laterAt, "bb"},
 	} {
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(o.observer),
 			Direction:      ptr("RX"),
@@ -132,7 +133,7 @@ func TestChannelMessages_TimestampNotSenderTimestamp(t *testing.T) {
 
 	badSenderTs := int64(946684800)
 
-	obsX, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsX, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: "obsx", Name: ptr("ObsX"), IATA: "SJC",
 		LastSeen: firstSeenAt, IngestNow: firstSeenAt,
 	})
@@ -140,7 +141,7 @@ func TestChannelMessages_TimestampNotSenderTimestamp(t *testing.T) {
 		t.Fatalf("create observer: %v", err)
 	}
 
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		RawHex:      "BB01",
 		Hash:        "hash_bad_clock",
 		RouteType:   types.RouteType(1),
@@ -152,7 +153,7 @@ func TestChannelMessages_TimestampNotSenderTimestamp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert tx: %v", err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    ptr(obsX),
 		Direction:      ptr("RX"),
@@ -200,7 +201,7 @@ func TestChannelMessages_TimestampIsUTCZ(t *testing.T) {
 	now := time.Now().UTC()
 	fs := now.Add(-30 * time.Minute)
 
-	obsZ, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsZ, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "obsz",
 		Name:      ptr("ObsZ"),
 		IATA:      "SJC",
@@ -211,7 +212,7 @@ func TestChannelMessages_TimestampIsUTCZ(t *testing.T) {
 		t.Fatalf("create observer: %v", err)
 	}
 
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		RawHex:      "AA01",
 		Hash:        "hash_zone_check",
 		RouteType:   types.RouteType(1),
@@ -222,7 +223,7 @@ func TestChannelMessages_TimestampIsUTCZ(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert tx: %v", err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    ptr(obsZ),
 		Direction:      ptr("RX"),
@@ -290,14 +291,14 @@ func TestChannelMessages_OrderedByLatestSeen_InMemory(t *testing.T) {
 	tMid := now.Add(-1 * time.Hour)
 	tNewest := now.Add(-30 * time.Minute)
 	tFresh := now.Add(-1 * time.Minute)
-	obsO, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsO, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: "obso", Name: ptr("ObsO"), IATA: "SJC",
 		LastSeen: tOld, IngestNow: now,
 	})
 	if err != nil {
 		t.Fatalf("create observer obso: %v", err)
 	}
-	obsP, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsP, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: "obsp", Name: ptr("ObsP"), IATA: "SJC",
 		LastSeen: tOld, IngestNow: now,
 	})
@@ -307,7 +308,7 @@ func TestChannelMessages_OrderedByLatestSeen_InMemory(t *testing.T) {
 
 	addTx := func(raw, hash, sender, text string, firstSeen time.Time) int64 {
 		t.Helper()
-		id, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		id, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			RawHex:      raw,
 			Hash:        hash,
 			RouteType:   types.RouteType(1),
@@ -323,7 +324,7 @@ func TestChannelMessages_OrderedByLatestSeen_InMemory(t *testing.T) {
 	}
 	addObs := func(txID, observer int64, snr, rssi float64, at time.Time, hop string) {
 		t.Helper()
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(observer),
 			Direction:      ptr("RX"),

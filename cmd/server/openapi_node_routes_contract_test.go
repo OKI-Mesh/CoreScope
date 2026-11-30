@@ -1,12 +1,12 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
@@ -62,7 +62,7 @@ func TestNodePathsMatchSpec(t *testing.T) {
 
 	target := padKey("7acb1111")
 	lat, lon := 37.5, -122.0
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: target, Name: "NodeA", Role: "repeater", Lat: &lat, Lon: &lon, RxTime: recent, IngestNow: recent,
 	})
 

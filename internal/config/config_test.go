@@ -117,6 +117,22 @@ func TestLoadMissingFileWarns(t *testing.T) {
 	}
 }
 
+func TestLoadMalformedJSONFails(t *testing.T) {
+	path := t.TempDir() + "/config.json"
+	if err := os.WriteFile(path, []byte(`{"analytics": `), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Load(path); err == nil {
+		t.Fatal("malformed config was accepted")
+	}
+}
+
+func TestLoadUnreadablePathFails(t *testing.T) {
+	if _, _, err := Load(t.TempDir()); err == nil {
+		t.Fatal("a directory was read as a config file")
+	}
+}
+
 func TestLegacySecondsStillWorkAndWarn(t *testing.T) {
 	cfg, warns, err := Parse([]byte(`{"jobs":{"neighborIntervalSec":300,"rollupInterval":"2h","rollupIntervalSec":60}}`))
 	if err != nil {

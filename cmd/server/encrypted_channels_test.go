@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func seedEncryptedChannelData(t *testing.T, db *database.DB) {
 		if hash == "enc_hash_002" {
 			raw = "EE02"
 		}
-		txID, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			RawHex:           raw,
 			Hash:             hash,
 			RouteType:        types.RouteType(1),
@@ -40,7 +41,7 @@ func seedEncryptedChannelData(t *testing.T, db *database.DB) {
 			t.Fatalf("tx %s already existed", hash)
 		}
 
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(observerID),
 			Direction:      ptr("RX"),

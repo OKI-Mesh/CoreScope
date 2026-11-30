@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -34,7 +36,7 @@ func insertAdvertTx(t *testing.T, db *database.DB, pubkey, hash string, rt types
 	frame = append(frame, 0x00)
 	frame = append(frame, make([]byte, 100)...)
 
-	_, _, err := db.CreateOrUpdateTransmission(t.Context(), database.TransmissionInput{
+	_, _, err := db.CreateOrUpdateTransmission(t.Context(), transmissions.Input{
 		RawHex:         hex.EncodeToString(frame),
 		Hash:           hash,
 		RouteType:      rt,
@@ -42,7 +44,7 @@ func insertAdvertTx(t *testing.T, db *database.DB, pubkey, hash string, rt types
 		PayloadVersion: 0,
 		Code1:          code1,
 		Code2:          code2,
-		Advert: &database.NodeInput{
+		Advert: &nodes.Input{
 			PublicKey: pubkey,
 			Name:      pubkey,
 			Role:      types.RoleRepeater,

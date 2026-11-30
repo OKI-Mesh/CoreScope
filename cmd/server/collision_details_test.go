@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 // single 3-byte hop "aabb11".
 func seedCollisionAdvert(t *testing.T, db *database.DB, observerIdx int64, hash, rawHex, decodedJSON string, snr, rssi float64, rx time.Time) {
 	t.Helper()
-	dbtest.TxWithObservation(t, db, observerIdx, database.TransmissionInput{
+	dbtest.TxWithObservation(t, db, observerIdx, transmissions.Input{
 		RawHex:      rawHex,
 		Hash:        hash,
 		RouteType:   types.RouteType(1),

@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"log"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -30,7 +30,7 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 		rxTime = ingestNow
 	}
 
-	txID, isNew, err := s.db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, isNew, err := s.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		RawHex:           data.RawHex,
 		Hash:             hash,
 		RouteType:        data.RouteType,
@@ -67,7 +67,7 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 	// keeps a NULL resolved_pubkey rather than a guess.
 	hops := parsePathArray(data.PathJSON)
 	resolved := hopPubkeys(s.pathResolver().Path(hops, data.FromPubkey, neighbors.AffinityOnly, ingestNow))
-	obs := database.ObservationInput{
+	obs := transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    observerIdx,
 		Direction:      data.Direction,

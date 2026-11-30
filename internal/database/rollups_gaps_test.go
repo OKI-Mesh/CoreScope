@@ -2,11 +2,12 @@ package database_test
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -26,7 +27,7 @@ func TestRunHourlyRollupCountsTheFieldsNoOtherRollupKeeps(t *testing.T) {
 	send := func(payload int, json string) {
 		t.Helper()
 		n++
-		if _, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		if _, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash: fmt.Sprintf("ee%03d", n), RawHex: fmt.Sprintf("1100%02X", n), RouteType: types.RouteType(1), PayloadType: types.PayloadType(payload), DecodedJSON: json,
 		}, at.Add(time.Duration(n)*time.Minute)); err != nil || !isNew {
 			t.Fatalf("packet %d: isNew=%v err=%v", n, isNew, err)
@@ -40,9 +41,9 @@ func TestRunHourlyRollupCountsTheFieldsNoOtherRollupKeeps(t *testing.T) {
 		if valid != "" {
 			json = fmt.Sprintf(`{"name":"adv","signatureValid":%s}`, valid)
 		}
-		if _, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		if _, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash: fmt.Sprintf("ee%03d", n), RawHex: fmt.Sprintf("1100%02X", n), RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: json,
-			Advert: &database.NodeInput{PublicKey: keyA, Name: "adv", Role: types.RoleRepeater, RxTime: first, IngestNow: first},
+			Advert: &nodes.Input{PublicKey: keyA, Name: "adv", Role: types.RoleRepeater, RxTime: first, IngestNow: first},
 		}, first); err != nil || !isNew {
 			t.Fatalf("advert %d: isNew=%v err=%v", n, isNew, err)
 		}

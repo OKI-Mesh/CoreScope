@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -102,7 +101,7 @@ func TestEnrichObsRawHexComesFromTransmission(t *testing.T) {
 
 	observerIdx := seedObserver(t, db, padKey("0b51"), "BRU", txTime)
 
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        hash,
 		RawHex:      txHex,
 		RouteType:   types.RouteFlood,
@@ -112,7 +111,7 @@ func TestEnrichObsRawHexComesFromTransmission(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert tx: %v", err)
 	}
-	if _, _, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	if _, _, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    &observerIdx,
 		SNR:            fptr(5.0),

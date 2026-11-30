@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -22,10 +23,10 @@ type historyAdvert struct {
 func sendAdvert(t *testing.T, db *database.DB, key string, i int, a historyAdvert) bool {
 	t.Helper()
 	lat, lon := a.lat, a.lon
-	_, isNew, err := db.CreateOrUpdateTransmission(t.Context(), database.TransmissionInput{
+	_, isNew, err := db.CreateOrUpdateTransmission(t.Context(), transmissions.Input{
 		Hash: fmt.Sprintf("ee%02d", i), RawHex: fmt.Sprintf("1100%02X", i), RouteType: types.RouteType(1), PayloadType: types.PayloadType(4),
 		DecodedJSON: fmt.Sprintf(`{"lat":%g,"lon":%g,"name":%q}`, lat, lon, a.name),
-		Advert: &database.NodeInput{
+		Advert: &nodes.Input{
 			PublicKey: key, Name: a.name, Role: types.RoleRepeater, Lat: &lat, Lon: &lon,
 			BatteryMv: a.battery, TemperatureC: a.temperature, RxTime: a.at, IngestNow: a.at,
 		},
@@ -162,7 +163,7 @@ func TestNodeHistoryComparesAFirstHistoryRowWithTheNodeRow(t *testing.T) {
 	key := fmt.Sprintf("%064x", 0x0f04)
 	seen := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
 	lat, lon := 39.1, -84.5
-	if err := db.CreateOrUpdateNode(t.Context(), database.NodeInput{
+	if err := db.CreateOrUpdateNode(t.Context(), nodes.Input{
 		PublicKey: key, Name: "alpha", Role: types.RoleRepeater, Lat: &lat, Lon: &lon, RxTime: seen, IngestNow: seen,
 	}); err != nil {
 		t.Fatal(err)

@@ -123,28 +123,6 @@ type TransmissionSummary struct {
 	Representative   *transmissions.Observation
 }
 
-type TransmissionInput struct {
-	RawHex         string
-	Hash           string
-	RouteType      types.RouteType
-	PayloadType    types.PayloadType
-	PayloadVersion int
-	DecodedJSON    string
-	ChannelHash    string
-	// ScopeName is nil for a packet that carries no scope, the region it named,
-	// or a pointer to "" when it is transport-scoped but the region could not be
-	// named. ScopeMatch says how the code was decided. Left empty it follows
-	// ScopeName: a named region is 'unique' and "" is 'none'. A caller that knows
-	// the outcome, such as the ingestor, sets it, so 'explicit-over-derived' and
-	// 'ambiguous' are stored as such.
-	ScopeName        *string
-	ScopeMatch       scopes.Reason
-	Code1            string
-	Code2            string
-	Advert           *NodeInput
-	ChannelEncrypted bool
-}
-
 // PacketWithObservations is a packet row plus every observation of it.
 type PacketWithObservations struct {
 	Packet
@@ -169,7 +147,7 @@ func (q *PacketQuery) normalize() (string, error) {
 // CreateOrUpdateTransmission inserts the transmission, or finds the existing one
 // with the same hash, and upserts the advertising node in the same transaction.
 // isNew is false when the hash was already stored.
-func (db *DB) CreateOrUpdateTransmission(ctx context.Context, data TransmissionInput, rxTime time.Time) (int64, bool, error) {
+func (db *DB) CreateOrUpdateTransmission(ctx context.Context, data transmissions.Input, rxTime time.Time) (int64, bool, error) {
 	hash := normalizeKey(data.Hash)
 	if hash == "" {
 		return 0, false, errors.New("transmission: empty hash")
@@ -202,10 +180,10 @@ func (db *DB) CreateOrUpdateTransmission(ctx context.Context, data TransmissionI
 			if err := tx.CreateOrUpdateNode(ctx, n); err != nil {
 				return fmt.Errorf("upsert advert node: %w", err)
 			}
-			advert = n.advert(rxTime)
+			advert = n.Advert(rxTime)
 			from = pgtype.Text{String: n.PublicKey, Valid: true}
 		}
-		scopeName, scopeMatch := data.scope()
+		scopeName, scopeMatch := data.Scope()
 		if scopeName != "" {
 			if err := tx.q.UpsertScope(ctx, pgdb.UpsertScopeParams{ScopeName: scopeName, SeenAt: rxTime}); err != nil {
 				return fmt.Errorf("upsert scope: %w", err)
@@ -245,20 +223,6 @@ func (db *DB) CreateOrUpdateTransmission(ctx context.Context, data TransmissionI
 		return 0, false, err
 	}
 	return txID, isNew, nil
-}
-
-// scope returns the region name and the match outcome to store.
-func (in TransmissionInput) scope() (string, scopes.Reason) {
-	if in.ScopeName == nil {
-		return "", in.ScopeMatch
-	}
-	if in.ScopeMatch != "" {
-		return *in.ScopeName, in.ScopeMatch
-	}
-	if *in.ScopeName == "" {
-		return "", scopes.ReasonNone
-	}
-	return *in.ScopeName, scopes.ReasonUnique
 }
 
 // BumpTransmissionLastSeen records that the transmission was heard again at rxTime.

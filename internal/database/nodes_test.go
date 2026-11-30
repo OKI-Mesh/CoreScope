@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"errors"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"slices"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ func TestGetNodeLocationsByKeys(t *testing.T) {
 	db := dbtest.New(t)
 
 	const pk = "aabbccdd11223344"
-	dbtest.NodeWith(t, db, database.NodeInput{
+	dbtest.NodeWith(t, db, nodes.Input{
 		PublicKey: pk,
 		Name:      "Test Repeater",
 		Role:      "repeater",
@@ -89,11 +90,11 @@ func TestGetNodeLocationsByKeys(t *testing.T) {
 	})
 }
 
-func nodeAt(pubkey, name string, role types.NodeRole, at time.Time) database.NodeInput {
-	return database.NodeInput{PublicKey: pubkey, Name: name, Role: role, RxTime: at, IngestNow: at}
+func nodeAt(pubkey, name string, role types.NodeRole, at time.Time) nodes.Input {
+	return nodes.Input{PublicKey: pubkey, Name: name, Role: role, RxTime: at, IngestNow: at}
 }
 
-func seedNodes(tb testing.TB, db *database.DB, inputs ...database.NodeInput) {
+func seedNodes(tb testing.TB, db *database.DB, inputs ...nodes.Input) {
 	tb.Helper()
 	for _, n := range inputs {
 		if err := db.CreateOrUpdateNode(tb.Context(), n); err != nil {
@@ -147,7 +148,7 @@ func TestCreateOrUpdateNode_LastSeenCapAndMonotonicity_DB(t *testing.T) {
 	db := newDB(t)
 
 	t.Run("insert caps a receive time ahead of ingest time", func(t *testing.T) {
-		seedNodes(t, db, database.NodeInput{
+		seedNodes(t, db, nodes.Input{
 			PublicKey: "aa01", Name: "N", Role: "repeater", RxTime: nodesNow.Add(10 * time.Hour), IngestNow: nodesNow,
 		})
 		if got := mustGetNode(t, db, "aa01"); !got.LastSeen.Equal(nodesNow) {
@@ -155,10 +156,10 @@ func TestCreateOrUpdateNode_LastSeenCapAndMonotonicity_DB(t *testing.T) {
 		}
 	})
 	t.Run("update caps a receive time ahead of ingest time", func(t *testing.T) {
-		seedNodes(t, db, database.NodeInput{
+		seedNodes(t, db, nodes.Input{
 			PublicKey: "aa02", Name: "N", Role: "repeater", RxTime: nodesNow.Add(-2 * time.Hour), IngestNow: nodesNow.Add(-2 * time.Hour),
 		})
-		seedNodes(t, db, database.NodeInput{
+		seedNodes(t, db, nodes.Input{
 			PublicKey: "aa02", Name: "N", Role: "repeater", RxTime: nodesNow.Add(10 * time.Hour), IngestNow: nodesNow,
 		})
 		if got := mustGetNode(t, db, "aa02"); !got.LastSeen.Equal(nodesNow) {
@@ -168,7 +169,7 @@ func TestCreateOrUpdateNode_LastSeenCapAndMonotonicity_DB(t *testing.T) {
 
 	t.Run("an older receive time never moves last_seen back", func(t *testing.T) {
 		seedNodes(t, db, nodeAt("aa03", "N", "repeater", nodesNow))
-		seedNodes(t, db, database.NodeInput{
+		seedNodes(t, db, nodes.Input{
 			PublicKey: "aa03", Name: "N", Role: "repeater", RxTime: nodesNow.Add(-time.Hour), IngestNow: nodesNow,
 		})
 		got := mustGetNode(t, db, "aa03")
@@ -560,7 +561,7 @@ func TestDeleteNodesByPubkeys_DB(t *testing.T) {
 func TestListAllNodesAndLocatedNodesAndHealth_DB(t *testing.T) {
 	db := newDB(t)
 	seedNodes(t, db,
-		database.NodeInput{PublicKey: "bb02", Name: "Placed", Role: "repeater", Lat: ptr(39.1), Lon: ptr(-84.5), RxTime: nodesNow, IngestNow: nodesNow},
+		nodes.Input{PublicKey: "bb02", Name: "Placed", Role: "repeater", Lat: ptr(39.1), Lon: ptr(-84.5), RxTime: nodesNow, IngestNow: nodesNow},
 		nodeAt("aa01", "", "", nodesNow),
 	)
 
@@ -611,7 +612,7 @@ func TestListAllNodesAndLocatedNodesAndHealth_DB(t *testing.T) {
 func TestCreateOrUpdateNode_RenamesAndLeavesTheAdvertCountAlone_DB(t *testing.T) {
 	db := newDB(t)
 	lat, lon := 37.0, -122.0
-	first := database.NodeInput{PublicKey: "aa01", Name: "TestNode", Role: "repeater", Lat: &lat, Lon: &lon, RxTime: nodesNow, IngestNow: nodesNow}
+	first := nodes.Input{PublicKey: "aa01", Name: "TestNode", Role: "repeater", Lat: &lat, Lon: &lon, RxTime: nodesNow, IngestNow: nodesNow}
 	seedNodes(t, db, first)
 	if got := mustGetNode(t, db, "aa01"); got.Name == nil || *got.Name != "TestNode" || got.Role == nil || *got.Role != "repeater" {
 		t.Fatalf("want name TestNode and role repeater, got %+v", got)
@@ -634,7 +635,7 @@ func TestCreateOrUpdateNode_RenamesAndLeavesTheAdvertCountAlone_DB(t *testing.T)
 
 func TestCreateOrUpdateNode_ZeroReceiveTimeStillSetsLastSeen_DB(t *testing.T) {
 	db := newDB(t)
-	seedNodes(t, db, database.NodeInput{PublicKey: "aa01", Name: "N", Role: "repeater", IngestNow: nodesNow})
+	seedNodes(t, db, nodes.Input{PublicKey: "aa01", Name: "N", Role: "repeater", IngestNow: nodesNow})
 
 	got := mustGetNode(t, db, "aa01")
 	if got.LastSeen.IsZero() {
@@ -669,13 +670,13 @@ func TestListNodes_RegionsMatchTheObserversThatHeardTheNodesAdverts_DB(t *testin
 
 	advert := func(pubkey, hash string, at time.Time) int64 {
 		t.Helper()
-		id, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		id, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			RawHex:      "AABB",
 			Hash:        hash,
 			RouteType:   types.RouteType(1),
 			PayloadType: types.PayloadType(4),
 			DecodedJSON: `{"type":"ADVERT"}`,
-			Advert:      &database.NodeInput{PublicKey: pubkey, Name: pubkey, Role: "repeater", RxTime: at, IngestNow: at},
+			Advert:      &nodes.Input{PublicKey: pubkey, Name: pubkey, Role: "repeater", RxTime: at, IngestNow: at},
 		}, at)
 		if err != nil {
 			t.Fatal(err)

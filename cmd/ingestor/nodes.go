@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"log"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
 )
 
@@ -111,12 +111,12 @@ func (s *Store) UpdateNodeConfiguredScope(ctx context.Context, pubkey, observer,
 	return s.db.UpsertNeighborsReportRegions(ctx, pubkey, observer, normalizeScopeList(scope), reportedAt, time.Now().UTC())
 }
 
-func advertNode(payload *decoder.Payload, at time.Time) *database.NodeInput {
+func advertNode(payload *decoder.Payload, at time.Time) *nodes.Input {
 	role, ok := decoder.AdvertRole(payload.Flags)
 	if !ok {
 		return nil
 	}
-	return &database.NodeInput{
+	return &nodes.Input{
 		PublicKey:    payload.PubKey,
 		Name:         payload.Name,
 		Role:         role,

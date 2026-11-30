@@ -1,6 +1,8 @@
 package database_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -22,17 +24,17 @@ func seedStats(t *testing.T, db *database.DB) statsFixture {
 	t.Helper()
 	obsA := dbtest.Observer(t, db, "obsa", "Obs A", "SEA", statsNow, statsNow)
 
-	dbtest.NodeWith(t, db, database.NodeInput{
+	dbtest.NodeWith(t, db, nodes.Input{
 		PublicKey: "aabbccdd11223344", Name: "Active", Role: "repeater",
 		RxTime: statsNow.Add(-time.Hour), IngestNow: statsNow,
 	})
-	dbtest.NodeWith(t, db, database.NodeInput{
+	dbtest.NodeWith(t, db, nodes.Input{
 		PublicKey: "eeff00112233aabb", Name: "Stale", Role: "repeater",
 		RxTime: statsNow.Add(-10 * 24 * time.Hour), IngestNow: statsNow,
 	})
 
 	tx := func(hash string, at time.Time) int64 {
-		return dbtest.TxWithObservation(t, db, obsA, database.TransmissionInput{
+		return dbtest.TxWithObservation(t, db, obsA, transmissions.Input{
 			RawHex: hash, Hash: hash,
 			RouteType: types.RouteType(1), PayloadType: types.PayloadType(4),
 			DecodedJSON: `{}`,

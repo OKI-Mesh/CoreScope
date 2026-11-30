@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func reachFixtureDB(tb testing.TB, nObs, matchEvery int) *database.DB {
 	db := setupTestDB(tb)
 	seen := time.Date(2026, 6, 7, 0, 0, 0, 0, time.UTC)
 
-	observerIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observerIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "obs",
 		Name:      ptr("o"),
 		LastSeen:  seen,
@@ -40,7 +41,7 @@ func reachFixtureDB(tb testing.TB, nObs, matchEvery int) *database.DB {
 	fillerHops := []string{"aa", "cc", "bb"}
 
 	for i := 0; i < nObs; i++ {
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        fmt.Sprintf("h%d", i),
 			RawHex:      "AA",
 			RouteType:   types.RouteType(1),
@@ -53,7 +54,7 @@ func reachFixtureDB(tb testing.TB, nObs, matchEvery int) *database.DB {
 		if i%matchEvery == 0 {
 			hops = matchHops
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(observerIdx),
 			Direction:      ptr("RX"),

@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 func bptr(b bool) *bool { return &b }
@@ -39,7 +37,7 @@ func TestObservers_CanRelayTriState_Issue1290(t *testing.T) {
 	repeaterID := scopeKey(2)
 	listenerID := scopeKey(3)
 
-	if _, err := srv.db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := srv.db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        legacyID,
 		Name:      ptr("Legacy"),
 		IATA:      "SJC",
@@ -49,7 +47,7 @@ func TestObservers_CanRelayTriState_Issue1290(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed legacy: %v", err)
 	}
-	if _, err := srv.db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := srv.db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        repeaterID,
 		Name:      ptr("Repeater"),
 		IATA:      "SFO",
@@ -59,7 +57,7 @@ func TestObservers_CanRelayTriState_Issue1290(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed repeater: %v", err)
 	}
-	if _, err := srv.db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := srv.db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        listenerID,
 		Name:      ptr("Listener"),
 		IATA:      "OAK",

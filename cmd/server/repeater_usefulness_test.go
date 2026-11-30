@@ -2,12 +2,13 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -35,13 +36,13 @@ func TestRepeaterUsefulness_BasicShare(t *testing.T) {
 	now := time.Now().UTC()
 	pubkey := "aabbccdd" + strings.Repeat("1", 56)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey, Name: "UsefulRepeater", Role: "repeater",
 		Lat: nil, Lon: nil, RxTime: now, IngestNow: now,
 	}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(60), Name: ptr("Useful Observer"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {
@@ -92,13 +93,13 @@ func TestRepeaterUsefulness_AdvertsExcluded(t *testing.T) {
 	now := time.Now().UTC()
 	pubkey := "11aa22bb" + strings.Repeat("3", 56)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey, Name: "AdvertExcluded", Role: "repeater",
 		Lat: nil, Lon: nil, RxTime: now, IngestNow: now,
 	}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(61), Name: ptr("Advert Excluded Observer"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {
@@ -143,13 +144,13 @@ func TestGetRepeaterNodeStatsBatch_Parity(t *testing.T) {
 	now := time.Now().UTC()
 	pubkey := "aabbccdd" + strings.Repeat("1", 56)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey, Name: "ParityRepeater", Role: "repeater",
 		Lat: nil, Lon: nil, RxTime: now, IngestNow: now,
 	}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(62), Name: ptr("Parity Observer"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {
@@ -201,7 +202,7 @@ func TestGetRepeaterNodeStatsBatch_MissingPubkey(t *testing.T) {
 	now := time.Now().UTC()
 	missingPK := "deadbeef" + strings.Repeat("c", 56)
 
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(63), Name: ptr("Missing Observer"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {
@@ -237,13 +238,13 @@ func TestGetRepeaterNodeStatsBatch_Race(t *testing.T) {
 	now := time.Now().UTC()
 	pubkey := "aabbccdd" + strings.Repeat("1", 56)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey, Name: "RaceRepeater", Role: "repeater",
 		Lat: nil, Lon: nil, RxTime: now, IngestNow: now,
 	}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(64), Name: ptr("Race Observer"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {

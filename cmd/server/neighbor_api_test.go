@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +10,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
@@ -327,10 +327,10 @@ func TestNeighborAPI_DistanceKm_WithGPS(t *testing.T) {
 	seen := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	latA, lonA := 51.5074, -0.1278
 	latB, lonB := 51.5200, -0.1200
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: "aaaa", Name: "NodeA", Role: "repeater", Lat: &latA, Lon: &lonA, RxTime: seen, IngestNow: seen,
 	})
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: "bbbb", Name: "NodeB", Role: "repeater", Lat: &latB, Lon: &lonB, RxTime: seen, IngestNow: seen,
 	})
 
@@ -374,10 +374,10 @@ func TestNeighborAPI_DistanceKm_NoGPS(t *testing.T) {
 	// Nodes with 0,0 coords → HasGPS=false
 	seen := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	lat, lon := 0.0, 0.0
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: "aaaa", Name: "NodeA", Role: "repeater", Lat: &lat, Lon: &lon, RxTime: seen, IngestNow: seen,
 	})
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: "bbbb", Name: "NodeB", Role: "repeater", Lat: &lat, Lon: &lon, RxTime: seen, IngestNow: seen,
 	})
 
@@ -411,7 +411,7 @@ func TestNeighborGraphAPI_RegionFilter(t *testing.T) {
 	nodeA, nodeB := paddedKey("aaaa0001"), paddedKey("bbbb0002")
 	nodeC, nodeD := paddedKey("cccc0003"), paddedKey("dddd0004")
 	for _, key := range []string{nodeA, nodeC} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: key, Name: key[:4], Role: "repeater", RxTime: at, IngestNow: at}); err != nil {
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{PublicKey: key, Name: key[:4], Role: "repeater", RxTime: at, IngestNow: at}); err != nil {
 			t.Fatalf("seed node: %v", err)
 		}
 	}
@@ -496,7 +496,7 @@ func TestBuildNodeInfoMap_ObserverEnrichment(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
 	now := time.Now().UTC()
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: "aaaa1111", Name: "Repeater-1", Role: "repeater", RxTime: now, IngestNow: now,
 	})
 	mustCreateTestObserver(t, ctx, db, "bbbb2222", "Observer-Alpha", "", now)
@@ -554,7 +554,7 @@ func TestBuildNodeInfoMap_FirstSeenIsCached(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
 	firstSeen := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: "aaaa1111", Name: "Repeater-1", Role: "repeater",
 		RxTime: firstSeen, IngestNow: firstSeen,
 	})

@@ -2,13 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/gorilla/mux"
 )
 
@@ -23,13 +24,13 @@ func TestGetNodeBatteryHistory_FromObserverMetrics(t *testing.T) {
 	// node + observer with matching pubkey (cases differ on purpose)
 	pkLower := "deadbeefcafef00d11223344"
 	idUpper := strings.ToUpper(pkLower)
-	mustCreateTestNode(t, ctx, db, database.NodeInput{PublicKey: pkLower, Name: "BatNode", Role: "repeater", RxTime: now, IngestNow: now})
+	mustCreateTestNode(t, ctx, db, nodes.Input{PublicKey: pkLower, Name: "BatNode", Role: "repeater", RxTime: now, IngestNow: now})
 	mustCreateTestObserver(t, ctx, db, idUpper, "BatNode", "", now)
 
 	// 3 metrics samples: 3700, 3500, 3200 mV
 	for i, mv := range []int{3700, 3500, 3200} {
 		ts := now.Add(time.Duration(-2+i) * time.Hour)
-		if err := db.CreateOrUpdateObserverMetrics(ctx, database.ObserverMetricsInput{
+		if err := db.CreateOrUpdateObserverMetrics(ctx, observers.MetricsInput{
 			ObserverID: strings.ToLower(idUpper),
 			Timestamp:  ts,
 			BatteryMv:  &mv,
@@ -38,7 +39,7 @@ func TestGetNodeBatteryHistory_FromObserverMetrics(t *testing.T) {
 		}
 	}
 	// One sample with NULL battery should be skipped
-	if err := db.CreateOrUpdateObserverMetrics(ctx, database.ObserverMetricsInput{
+	if err := db.CreateOrUpdateObserverMetrics(ctx, observers.MetricsInput{
 		ObserverID: strings.ToLower(idUpper),
 		Timestamp:  now.Add(-3 * time.Hour),
 	}); err != nil {
@@ -71,7 +72,7 @@ func TestNodeBatteryEndpoint(t *testing.T) {
 	mustCreateTestObserver(t, ctx, db, idUpper, "TestRepeater", "", now)
 	for i, mv := range []int{3800, 3600, 3200} {
 		ts := now.Add(time.Duration(-2+i) * time.Hour)
-		if err := db.CreateOrUpdateObserverMetrics(ctx, database.ObserverMetricsInput{
+		if err := db.CreateOrUpdateObserverMetrics(ctx, observers.MetricsInput{
 			ObserverID: strings.ToLower(idUpper),
 			Timestamp:  ts,
 			BatteryMv:  &mv,

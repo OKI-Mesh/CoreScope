@@ -2,11 +2,11 @@ package database_test
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -20,7 +20,7 @@ func TestEnumConstantsMatchSQLLiterals_DB(t *testing.T) {
 	seq := 0
 	insert := func(route types.RouteType, scope *string) error {
 		seq++
-		_, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		_, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			RawHex:      "AABB",
 			Hash:        fmt.Sprintf("enumliteral%04d", seq),
 			RouteType:   route,

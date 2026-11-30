@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func insertPathPackets(t *testing.T, db *database.DB, observerIdx int64, n *int,
 	for i := 0; i < count; i++ {
 		*n++
 		at := base.Add(time.Duration(*n) * time.Minute)
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        fmt.Sprintf("%016x", *n),
 			RawHex:      "aabb",
 			RouteType:   types.RouteType(0),
@@ -34,7 +35,7 @@ func insertPathPackets(t *testing.T, db *database.DB, observerIdx int64, n *int,
 			t.Fatalf("insert tx %d: %v", *n, err)
 		}
 		idx := observerIdx
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    &idx,
 			SNR:            fptr(-10.0),

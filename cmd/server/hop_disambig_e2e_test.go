@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"testing"
 	"time"
 
@@ -75,7 +76,7 @@ type t1201Node struct {
 func t1201InsertNode(t *testing.T, ctx context.Context, db *database.DB, n t1201Node) {
 	t.Helper()
 	seen := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: n.pk,
 		Name:      "node-" + n.pk[:4],
 		Role:      "repeater",

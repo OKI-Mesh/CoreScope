@@ -2,11 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 
@@ -25,14 +25,14 @@ func TestRepro810(t *testing.T) {
 	recent := now.Add(-1 * time.Hour)
 	observer1 := mustCreateTestObserver(t, ctx, db, "obs1", "O1", "", recent)
 	observer2 := mustCreateTestObserver(t, ctx, db, "obs2", "O2", "", recent)
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: "aabbccdd11223344",
 		Name:      "R",
 		Role:      "repeater",
 		RxTime:    recent,
 		IngestNow: now,
 	})
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: "eeff00112233aabb",
 		Name:      "Relay",
 		Role:      "repeater",

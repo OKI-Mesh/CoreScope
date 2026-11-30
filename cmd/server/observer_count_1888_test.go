@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func seedObserversForCount(t *testing.T, db *database.DB) {
 	now := time.Now().UTC()
 
 	for _, id := range []string{"live1", "live2", "live3", "nullflag"} {
-		if _, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+		if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 			ID:        id,
 			Name:      ptr("Observer " + id),
 			LastSeen:  now,
@@ -36,7 +37,7 @@ func seedObserversForCount(t *testing.T, db *database.DB) {
 		}
 	}
 
-	if _, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "gone1",
 		Name:      ptr("Gone One"),
 		LastSeen:  now,

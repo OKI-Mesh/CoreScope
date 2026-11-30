@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -41,7 +43,7 @@ func setupChannelScopeDB(t *testing.T) *database.DB {
 	ctx := t.Context()
 	now := time.Now().UTC()
 
-	observerIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observerIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "obs1",
 		Name:      ptr("Observer One"),
 		IATA:      "BRU",
@@ -66,7 +68,7 @@ func setupChannelScopeDB(t *testing.T) *database.DB {
 	for i, r := range rows {
 		ts := now.Add(time.Duration(i-3) * time.Minute)
 
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			RawHex:      "AABB",
 			Hash:        r.hash,
 			RouteType:   r.routeType,
@@ -79,7 +81,7 @@ func setupChannelScopeDB(t *testing.T) *database.DB {
 			t.Fatalf("insert tx %s: %v", r.hash, err)
 		}
 
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(observerIdx),
 			Direction:      ptr("RX"),
@@ -226,7 +228,7 @@ func TestBroadcastMapsCarryScopeName(t *testing.T) {
 		txMax := store.MaxTransmissionID()
 		now := time.Now().UTC()
 
-		txID, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			RawHex:      "AABB",
 			Hash:        "cccccccccccccc04",
 			RouteType:   types.RouteType(0),
@@ -241,7 +243,7 @@ func TestBroadcastMapsCarryScopeName(t *testing.T) {
 		if !isNew {
 			t.Fatalf("hash cccccccccccccc04 already existed")
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(observerID),
 			Direction:      ptr("RX"),
@@ -270,7 +272,7 @@ func TestBroadcastMapsCarryScopeName(t *testing.T) {
 			t.Fatalf("max observation id: %v", err)
 		}
 
-		freshID, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+		freshID, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 			ID:        strings.Repeat("e", 64),
 			Name:      ptr("scope-fresh"),
 			IATA:      "LAX",
@@ -287,7 +289,7 @@ func TestBroadcastMapsCarryScopeName(t *testing.T) {
 			`SELECT id FROM transmissions WHERE hash = $1`, chScopeHashUnknown).Scan(&txID); err != nil {
 			t.Fatalf("lookup tx: %v", err)
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(freshID),
 			Direction:      ptr("RX"),

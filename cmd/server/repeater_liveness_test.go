@@ -1,11 +1,13 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -20,7 +22,7 @@ func TestRepeaterRelayActivity_Active(t *testing.T) {
 	pubkey := "aabbccdd" + strings.Repeat("1", 56)
 	observerKey := scopeKey(50)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey,
 		Name:      "RepActive",
 		Role:      "repeater",
@@ -32,7 +34,7 @@ func TestRepeaterRelayActivity_Active(t *testing.T) {
 		t.Fatalf("seed node: %v", err)
 	}
 
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        observerKey,
 		Name:      ptr("Relay Observer"),
 		IATA:      "SFO",
@@ -45,7 +47,7 @@ func TestRepeaterRelayActivity_Active(t *testing.T) {
 	}
 
 	relayedAt := now.Add(-2 * time.Hour)
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "a1e1a00000000001",
 		RawHex:      "0100",
 		RouteType:   1,
@@ -55,7 +57,7 @@ func TestRepeaterRelayActivity_Active(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(obsIdx),
 		SNR:            fptr(5.0),
@@ -104,7 +106,7 @@ func seedUnscopedRelayFixture(t *testing.T) (*PacketStore, string) {
 	now := time.Now().UTC()
 	pubkey := "aabbccdd" + strings.Repeat("1", 56)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey,
 		Name:      "RepUnscoped",
 		Role:      "repeater",
@@ -115,7 +117,7 @@ func seedUnscopedRelayFixture(t *testing.T) (*PacketStore, string) {
 	}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        scopeKey(52),
 		Name:      ptr("Unscoped Observer"),
 		IATA:      "SFO",
@@ -135,7 +137,7 @@ func seedUnscopedRelayFixture(t *testing.T) (*PacketStore, string) {
 		{"a2e1000000000001", routeTypeFlood},
 		{"a2e1000000000002", 2},
 	} {
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        p.hash,
 			RawHex:      "0100",
 			RouteType:   p.routeType,
@@ -145,7 +147,7 @@ func seedUnscopedRelayFixture(t *testing.T) (*PacketStore, string) {
 		if err != nil {
 			t.Fatalf("seed transmission %s: %v", p.hash, err)
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    iptr64(obsIdx),
 			SNR:            fptr(5.0),
@@ -199,7 +201,7 @@ func TestRepeaterRelayActivity_Idle(t *testing.T) {
 	now := time.Now().UTC()
 	pubkey := "ccddeeff" + strings.Repeat("5", 56)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey,
 		Name:      "RepIdle",
 		Role:      "repeater",
@@ -241,7 +243,7 @@ func TestRepeaterRelayActivity_Stale(t *testing.T) {
 	now := time.Now().UTC()
 	pubkey := "11223344" + strings.Repeat("5", 56)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey,
 		Name:      "RepStale",
 		Role:      "repeater",
@@ -252,7 +254,7 @@ func TestRepeaterRelayActivity_Stale(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        scopeKey(53),
 		Name:      ptr("Stale Observer"),
 		IATA:      "SFO",
@@ -265,7 +267,7 @@ func TestRepeaterRelayActivity_Stale(t *testing.T) {
 	}
 
 	staleAt := now.Add(-48 * time.Hour).Truncate(time.Millisecond)
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "a3e1000000000001",
 		RawHex:      "0100",
 		RouteType:   1,
@@ -275,7 +277,7 @@ func TestRepeaterRelayActivity_Stale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(obsIdx),
 		SNR:            fptr(5.0),
@@ -319,7 +321,7 @@ func TestRepeaterRelayActivity_IgnoresAdverts(t *testing.T) {
 	now := time.Now().UTC()
 	pubkey := "deadbeef" + strings.Repeat("0", 55) + "1"
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey,
 		Name:      "RepAdvertOnly",
 		Role:      "repeater",
@@ -330,7 +332,7 @@ func TestRepeaterRelayActivity_IgnoresAdverts(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        scopeKey(54),
 		Name:      ptr("Advert Observer"),
 		IATA:      "SFO",
@@ -343,7 +345,7 @@ func TestRepeaterRelayActivity_IgnoresAdverts(t *testing.T) {
 	}
 
 	advertAt := now.Add(-2 * time.Hour)
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "a4e1000000000001",
 		RawHex:      "0140de",
 		RouteType:   1,
@@ -353,7 +355,7 @@ func TestRepeaterRelayActivity_IgnoresAdverts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(obsIdx),
 		SNR:            fptr(5.0),
@@ -406,7 +408,7 @@ func TestRepeaterRelayActivity_PrefixHop(t *testing.T) {
 	now := time.Now().UTC()
 	pubkey := "a36a21290d9c25a158130fe7c489541210d5f09f25fab997db5e942fb7680510"
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey,
 		Name:      "RepPrefix",
 		Role:      "repeater",
@@ -417,7 +419,7 @@ func TestRepeaterRelayActivity_PrefixHop(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        scopeKey(55),
 		Name:      ptr("Prefix Observer"),
 		IATA:      "SFO",
@@ -430,7 +432,7 @@ func TestRepeaterRelayActivity_PrefixHop(t *testing.T) {
 	}
 
 	relayedAt := now.Add(-2 * time.Hour)
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "a5e1000000000001",
 		RawHex:      "0100",
 		RouteType:   1,
@@ -440,7 +442,7 @@ func TestRepeaterRelayActivity_PrefixHop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(obsIdx),
 		SNR:            fptr(5.0),
@@ -487,7 +489,7 @@ func TestRepeaterRelayActivity_DedupAcrossPrefixAndFullKey(t *testing.T) {
 	now := time.Now().UTC()
 	pubkey := "a36a21290d9c25a158130fe7c489541210d5f09f25fab997db5e942fb7680510"
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: pubkey,
 		Name:      "RepDedup",
 		Role:      "repeater",
@@ -498,7 +500,7 @@ func TestRepeaterRelayActivity_DedupAcrossPrefixAndFullKey(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        scopeKey(56),
 		Name:      ptr("Dedup Observer"),
 		IATA:      "SFO",
@@ -511,7 +513,7 @@ func TestRepeaterRelayActivity_DedupAcrossPrefixAndFullKey(t *testing.T) {
 	}
 
 	relayedAt := now.Add(-2 * time.Hour)
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "a6e1000000000001",
 		RawHex:      "0100",
 		RouteType:   1,
@@ -521,7 +523,7 @@ func TestRepeaterRelayActivity_DedupAcrossPrefixAndFullKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(obsIdx),
 		SNR:            fptr(5.0),

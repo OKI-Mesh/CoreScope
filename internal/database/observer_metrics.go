@@ -14,20 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// ObserverMetricsInput is one sample to store. The optional counters are
-// cumulative since boot and must fit a 32-bit integer.
-type ObserverMetricsInput struct {
-	ObserverID  string // observer pubkey
-	Timestamp   time.Time
-	NoiseFloor  *float64
-	TxAirSecs   *int
-	RxAirSecs   *int
-	RecvErrors  *int
-	BatteryMv   *int
-	PacketsSent *int
-	PacketsRecv *int
-}
-
 func int4Fits(field string, v *int) error {
 	if v != nil && (*v < math.MinInt32 || *v > math.MaxInt32) {
 		return fmt.Errorf("observer metric %s %d does not fit a 32-bit integer", field, *v)
@@ -48,7 +34,7 @@ func truncUnit(r observers.Resolution) string {
 
 // CreateOrUpdateObserverMetrics stores a sample, replacing the stored one with
 // the same observer and timestamp.
-func (db *DB) CreateOrUpdateObserverMetrics(ctx context.Context, input ObserverMetricsInput) error {
+func (db *DB) CreateOrUpdateObserverMetrics(ctx context.Context, input observers.MetricsInput) error {
 	for field, v := range map[string]*int{
 		"tx_air_secs": input.TxAirSecs, "rx_air_secs": input.RxAirSecs, "recv_errors": input.RecvErrors,
 		"battery_mv": input.BatteryMv, "packets_sent": input.PacketsSent, "packets_recv": input.PacketsRecv,

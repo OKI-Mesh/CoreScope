@@ -1,6 +1,7 @@
 package retention
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func TestPruneHidesSilentObserversAndDeletesTheirMetrics(t *testing.T) {
 	// The prune deletes the metrics of the observers it hides.
 	for _, pubkey := range []string{"obs-old", "obs-new"} {
 		noise := -110.0
-		if err := db.CreateOrUpdateObserverMetrics(ctx, database.ObserverMetricsInput{ObserverID: pubkey, Timestamp: now, NoiseFloor: &noise}); err != nil {
+		if err := db.CreateOrUpdateObserverMetrics(ctx, observers.MetricsInput{ObserverID: pubkey, Timestamp: now, NoiseFloor: &noise}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,13 +131,13 @@ func TestPurgeKeepsAnObserverThatObservationsStillReference(t *testing.T) {
 	now := time.Now().UTC()
 	idx := inactiveObserver(t, db, "obs-referenced", now, 90)
 
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash: "h1", RawHex: "AA", RouteType: types.RouteFlood, PayloadType: types.PayloadADVERT, DecodedJSON: "{}",
 	}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	if _, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID, ObserverIdx: &idx, Timestamp: now,
 	}, nil, nil); err != nil || !inserted {
 		t.Fatalf("observation: inserted=%v err=%v", inserted, err)
@@ -160,7 +161,7 @@ func TestPurgeKeepsAnObserverThatMetricsStillReference(t *testing.T) {
 	now := time.Now().UTC()
 	inactiveObserver(t, db, "obs-metrics", now, 90)
 	noise := -100.0
-	if err := db.CreateOrUpdateObserverMetrics(ctx, database.ObserverMetricsInput{ObserverID: "obs-metrics", Timestamp: now, NoiseFloor: &noise}); err != nil {
+	if err := db.CreateOrUpdateObserverMetrics(ctx, observers.MetricsInput{ObserverID: "obs-metrics", Timestamp: now, NoiseFloor: &noise}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -3,6 +3,8 @@ package database_test
 import (
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"slices"
 	"strings"
 	"sync"
@@ -105,7 +107,7 @@ func seedRollupFixture(t *testing.T, db *database.DB) rollupFixture {
 	var f rollupFixture
 	f.tx = map[string]int64{}
 	for i, name := range []string{"rollup-o1", "rollup-o2"} {
-		id, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+		id, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 			ID:        fmt.Sprintf("%064x", 0x0c00+i),
 			Name:      &name,
 			IATA:      "BRU",
@@ -125,15 +127,15 @@ func seedRollupFixture(t *testing.T, db *database.DB) rollupFixture {
 	scope := "#oh"
 	for _, tx := range []struct {
 		name  string
-		input database.TransmissionInput
+		input transmissions.Input
 		first time.Time
 	}{
-		{"t1", database.TransmissionInput{Hash: "aa01", RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: "{}"}, at(2, 9, 5, 0)},
-		{"t2", database.TransmissionInput{Hash: "aa02", RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: "{}"}, at(2, 9, 50, 0)},
-		{"t3", database.TransmissionInput{Hash: "aa03", RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(5), DecodedJSON: "{}", ChannelHash: "3A", ChannelEncrypted: true}, at(5, 23, 59, 0)},
-		{"t4", database.TransmissionInput{Hash: "aa04", RawHex: "AA", RouteType: types.RouteType(0), PayloadType: types.PayloadType(4), DecodedJSON: "{}", ScopeName: &scope}, at(6, 0, 0, 0)},
-		{"t5", database.TransmissionInput{Hash: "aa05", RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(5), DecodedJSON: "{}", ChannelHash: "3A", ChannelEncrypted: true}, at(10, 14, 30, 0)},
-		{"t6", database.TransmissionInput{Hash: "aa06", RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(5), DecodedJSON: "{}", ChannelHash: "5B", ChannelEncrypted: false}, at(10, 14, 40, 0)},
+		{"t1", transmissions.Input{Hash: "aa01", RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: "{}"}, at(2, 9, 5, 0)},
+		{"t2", transmissions.Input{Hash: "aa02", RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: "{}"}, at(2, 9, 50, 0)},
+		{"t3", transmissions.Input{Hash: "aa03", RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(5), DecodedJSON: "{}", ChannelHash: "3A", ChannelEncrypted: true}, at(5, 23, 59, 0)},
+		{"t4", transmissions.Input{Hash: "aa04", RawHex: "AA", RouteType: types.RouteType(0), PayloadType: types.PayloadType(4), DecodedJSON: "{}", ScopeName: &scope}, at(6, 0, 0, 0)},
+		{"t5", transmissions.Input{Hash: "aa05", RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(5), DecodedJSON: "{}", ChannelHash: "3A", ChannelEncrypted: true}, at(10, 14, 30, 0)},
+		{"t6", transmissions.Input{Hash: "aa06", RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(5), DecodedJSON: "{}", ChannelHash: "5B", ChannelEncrypted: false}, at(10, 14, 40, 0)},
 	} {
 		id, isNew, err := db.CreateOrUpdateTransmission(ctx, tx.input, tx.first)
 		if err != nil || !isNew {
@@ -168,7 +170,7 @@ func seedRollupFixture(t *testing.T, db *database.DB) rollupFixture {
 // by the same observer of the same transmission from being a duplicate.
 func (f rollupFixture) addObservation(t *testing.T, db *database.DB, tx string, observer int64, at time.Time, snr, rssi *float64, pathHash string) {
 	t.Helper()
-	_, inserted, err := db.InsertObservationWithHops(t.Context(), database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(t.Context(), transmissions.ObservationInput{
 		TransmissionID: f.tx[tx],
 		ObserverIdx:    &observer,
 		SNR:            snr,
@@ -446,7 +448,7 @@ func TestPruneTransmissionsBatchKeepsATransmissionStillBeingHeard(t *testing.T) 
 	cutoff := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
 
 	for _, hash := range []string{"bb01", "bb02"} {
-		if _, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		if _, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash: hash, RawHex: "AA", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: "{}",
 		}, old); err != nil || !isNew {
 			t.Fatalf("transmission %s: isNew=%v err=%v", hash, isNew, err)

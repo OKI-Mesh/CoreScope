@@ -2,11 +2,11 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -42,7 +42,7 @@ func newAffinityFixture(t *testing.T, store *Store, at time.Time) *affinityFixtu
 		observerID: strings.Repeat("0b", 32),
 	}
 	for name, key := range map[string]string{"a": f.a, "b": f.b, "c": f.c, "d": f.d} {
-		if err := store.db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := store.db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: key, Name: name, Role: "repeater", RxTime: at, IngestNow: at,
 		}); err != nil {
 			t.Fatalf("seed node %s: %v", name, err)
@@ -75,7 +75,7 @@ func (f *affinityFixture) ingest(t *testing.T, store *Store, at time.Time, from,
 		PathJSON:    pathJSON,
 		DecodedJSON: "{}",
 		FromPubkey:  from,
-		Advert:      &database.NodeInput{PublicKey: from, Name: "origin", Role: "repeater", RxTime: at, IngestNow: at},
+		Advert:      &nodes.Input{PublicKey: from, Name: "origin", Role: "repeater", RxTime: at, IngestNow: at},
 	}
 	if _, err := store.InsertTransmission(t.Context(), pkt); err != nil {
 		t.Fatalf("InsertTransmission %d: %v", f.packets, err)
@@ -167,7 +167,7 @@ func TestInsertTransmissionWritesResolvedPath(t *testing.T) {
 	observerID := strings.Repeat("0b", 32)
 	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 
-	if err := store.db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := store.db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: fromPK,
 		Name:      "from-node",
 		Role:      "repeater",
@@ -178,7 +178,7 @@ func TestInsertTransmissionWritesResolvedPath(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed from-node: %v", err)
 	}
-	if err := store.db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := store.db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: hopPK,
 		Name:      "first-hop",
 		Role:      "repeater",
@@ -260,7 +260,7 @@ func TestInsertTransmissionDoesNotClobberResolvedPathOnAllNil(t *testing.T) {
 	observerID := strings.Repeat("0b", 32)
 	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 
-	if err := store.db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := store.db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: fromPK,
 		Name:      "from-node",
 		Role:      "repeater",
@@ -271,7 +271,7 @@ func TestInsertTransmissionDoesNotClobberResolvedPathOnAllNil(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed from-node: %v", err)
 	}
-	if err := store.db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := store.db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: hopPK,
 		Name:      "first-hop",
 		Role:      "repeater",
