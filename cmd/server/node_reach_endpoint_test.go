@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -84,7 +87,7 @@ func newReachIntegrationDB(t *testing.T, obsHops []string) (*database.DB, string
 			if i == node.adverts-1 {
 				rx = lastSeen
 			}
-			if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+			if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 				PublicKey: node.pubkey,
 				Name:      node.name,
 				Role:      "repeater",
@@ -98,7 +101,7 @@ func newReachIntegrationDB(t *testing.T, obsHops []string) (*database.DB, string
 		}
 	}
 
-	observerIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observerIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "obs1",
 		Name:      ptr("OBS1"),
 		LastSeen:  now,
@@ -108,7 +111,7 @@ func newReachIntegrationDB(t *testing.T, obsHops []string) (*database.DB, string
 		t.Fatalf("seed observer: %v", err)
 	}
 
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "reach-integration-tx",
 		RawHex:      "AA",
 		RouteType:   types.RouteType(1),
@@ -117,7 +120,7 @@ func newReachIntegrationDB(t *testing.T, obsHops []string) (*database.DB, string
 	if err != nil {
 		t.Fatalf("seed tx: %v", err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    ptr(observerIdx),
 		Direction:      ptr("RX"),
@@ -269,7 +272,7 @@ func TestNodeReach_ShapeAndClamp(t *testing.T) {
 		time.Date(2026, 6, 4, 0, 0, 0, 0, time.UTC),
 		time.Date(2026, 6, 7, 0, 0, 0, 0, time.UTC),
 	} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: pk,
 			Name:      "BE-Test",
 			Role:      "repeater",

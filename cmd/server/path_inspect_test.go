@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
@@ -202,7 +202,7 @@ func TestHandlePathInspect_ValidRequest(t *testing.T) {
 	pad := strings.Repeat("0", 56)
 	lat1, lon1 := 37.0, -122.0
 	lat2, lon2 := 37.01, -122.01
-	seeded := []database.NodeInput{
+	seeded := []nodes.Input{
 		{PublicKey: "aabb1234" + pad, Name: "NodeA", Role: "repeater", Lat: &lat1, Lon: &lon1, RxTime: now, IngestNow: now},
 		{PublicKey: "aabb5678" + pad, Name: "NodeA2", Role: "repeater", RxTime: now, IngestNow: now},
 		{PublicKey: "ccdd5678" + pad, Name: "NodeB", Role: "repeater", Lat: &lat2, Lon: &lon2, RxTime: now, IngestNow: now},
@@ -242,7 +242,7 @@ func TestHandlePathInspect_PathTrustMarksShortPrefixSpeculative(t *testing.T) {
 	srv.cfg = &Config{PathTrust: &PathTrustConfig{MinHashBytesForMapping: 2}}
 
 	now := time.Now().UTC()
-	insertInspectNodes(t, srv, []database.NodeInput{
+	insertInspectNodes(t, srv, []nodes.Input{
 		{PublicKey: inspectKey("aabb1234"), Name: "NodeA", Role: "repeater", RxTime: now, IngestNow: now},
 	})
 
@@ -278,7 +278,7 @@ func inspectKey(prefix string) string {
 	return prefix + strings.Repeat("0", 64-len(prefix))
 }
 
-func insertInspectNodes(t *testing.T, srv *Server, nodes []database.NodeInput) {
+func insertInspectNodes(t *testing.T, srv *Server, nodes []nodes.Input) {
 	t.Helper()
 	ctx := t.Context()
 	for _, n := range nodes {

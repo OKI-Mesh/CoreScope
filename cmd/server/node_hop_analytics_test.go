@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
@@ -298,7 +300,7 @@ func hopInsertNode(t *testing.T, db *database.DB, pk, name string, adverts int) 
 	now := time.Now().UTC()
 
 	for i := 0; i < adverts; i++ {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: pk,
 			Name:      name,
 			Role:      "repeater",
@@ -316,7 +318,7 @@ func hopInsertTx(t *testing.T, db *database.DB, hash string, route types.RouteTy
 	t.Helper()
 	ctx := t.Context()
 
-	id, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	id, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:   hash,
 		RawHex: "0100", RouteType: route,
 		PayloadType: payload,
@@ -464,7 +466,7 @@ func TestHandleNodeHopAnalytics(t *testing.T) {
 	hopInsertNode(t, db, hopOther, "Other", 1)
 	hopInsertNode(t, db, hopCollider, "Collider", 1)
 
-	observerIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observerIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        scopeKey(0xd1),
 		Name:      ptr("hop-observer"),
 		IATA:      "CVG",
@@ -489,7 +491,7 @@ func TestHandleNodeHopAnalytics(t *testing.T) {
 		{"hop_old", "DD", old, types.RouteFlood, types.PayloadGRP_TXT, []string{"ab12"}},
 	}
 	for _, s := range seeds {
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        s.hash,
 			RawHex:      s.rawHex,
 			RouteType:   s.route,
@@ -498,7 +500,7 @@ func TestHandleNodeHopAnalytics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed tx %s: %v", s.hash, err)
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(observerIdx),
 			Direction:      ptr("RX"),

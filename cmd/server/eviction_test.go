@@ -2,13 +2,13 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -281,7 +281,7 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 
 	// Create a packet indexed via resolved_path pubkeys
 	relayPK := strings.Repeat("ab", 32)
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: relayPK,
 		Name:      "Relay",
 		Role:      "repeater",

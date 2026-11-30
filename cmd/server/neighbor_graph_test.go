@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
@@ -134,10 +135,10 @@ func seedZeroHopAdverts(t testing.TB, db *database.DB, originator string, observ
 	ctx := t.Context()
 	for i := 0; i < count; i++ {
 		first := at.Add(time.Duration(i+1) * time.Second)
-		id, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		id, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash: fmt.Sprintf("%s%04d", originator[:8], i), RawHex: fmt.Sprintf("1100%02X", i),
 			RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: `{"name":"adv"}`,
-			Advert: &database.NodeInput{PublicKey: originator, Name: "adv", Role: "repeater", RxTime: first, IngestNow: first},
+			Advert: &nodes.Input{PublicKey: originator, Name: "adv", Role: "repeater", RxTime: first, IngestNow: first},
 		}, first)
 		if err != nil || !isNew {
 			t.Fatalf("advert %d: isNew=%v err=%v", i, isNew, err)

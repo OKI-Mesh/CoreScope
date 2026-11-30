@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -41,7 +42,7 @@ func createTestDBMultiDay(t *testing.T, numDays, txPerDay int) string {
 		for i := 0; i < txPerDay; i++ {
 			txTime := base.Add(time.Duration(i) * time.Minute)
 			hash := fmt.Sprintf("hash%06d", id)
-			txID := mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+			txID := mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 				RawHex: "aa", Hash: hash, RouteType: types.RouteTransportFlood,
 				PayloadType: types.PayloadADVERT, DecodedJSON: `{}`,
 			}, txTime)
@@ -70,7 +71,7 @@ func createTestDBWithAgedPackets(t *testing.T, recentCount, oldCount int) string
 		for i := 0; i < count; i++ {
 			seen := base.Add(time.Duration(i) * time.Minute)
 			hash := fmt.Sprintf("aged%012d", id)
-			txID := mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+			txID := mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 				RawHex: "aa", Hash: hash, RouteType: types.RouteTransportFlood,
 				PayloadType: types.PayloadADVERT, DecodedJSON: `{}`,
 			}, seen)

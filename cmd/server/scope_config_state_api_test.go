@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +28,7 @@ func setupScopeConfigStateServer(t *testing.T) (*Server, *mux.Router) {
 func seedScopeConfigNode(t *testing.T, ctx context.Context, db *database.DB, pubkey string, name string, role types.NodeRole, lat, lon float64, scope *string) {
 	t.Helper()
 	now := time.Now().UTC()
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: pubkey,
 		Name:      name,
 		Role:      role,

@@ -1,11 +1,11 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 )
 
@@ -30,7 +30,7 @@ func seedObserver(t *testing.T, s *Store, id string, ageDays int) time.Time {
 	t.Helper()
 	ctx := t.Context()
 	old := time.Now().UTC().AddDate(0, 0, -ageDays).Truncate(time.Second)
-	if _, err := s.db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := s.db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        id,
 		Name:      ptr(id),
 		IATA:      "LAX",

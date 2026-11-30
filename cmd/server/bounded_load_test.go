@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
@@ -152,7 +154,7 @@ func seedAgedPackets(tb testing.TB, db *database.DB, numRecent, numOld int) {
 	ctx := tb.Context()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	observerIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observerIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        strings.Repeat("e3", 32),
 		Name:      ptr("Obs1"),
 		IATA:      "BRU",
@@ -168,7 +170,7 @@ func seedAgedPackets(tb testing.TB, db *database.DB, numRecent, numOld int) {
 		tb.Helper()
 		for i := 0; i < n; i++ {
 			at := start.Add(time.Duration(i) * step)
-			txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+			txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 				Hash:        fmt.Sprintf("%s%012x", hashPrefix, i),
 				RawHex:      rawHex,
 				RouteType:   types.RouteType(0),
@@ -179,7 +181,7 @@ func seedAgedPackets(tb testing.TB, db *database.DB, numRecent, numOld int) {
 				tb.Fatalf("insert %s transmission %d: %v", hashPrefix, i, err)
 			}
 			idx := observerIdx
-			_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+			_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 				TransmissionID: txID,
 				ObserverIdx:    &idx,
 				SNR:            nil,

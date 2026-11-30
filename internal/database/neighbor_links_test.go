@@ -1,13 +1,15 @@
 package database_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -27,25 +29,25 @@ func TestListNeighborLinksReturnsTheStoredLinksOfTheRequestedDays(t *testing.T) 
 	relayC := "bb33" + strings.Repeat("0", 60)
 	observerKey := "e100" + strings.Repeat("0", 60)
 
-	observer, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observer, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: observerKey, Name: str("ob"), IATA: "BRU", LastSeen: at, IngestNow: at})
 	if err != nil {
 		t.Fatalf("observer: %v", err)
 	}
 	for name, key := range map[string]string{"a": relayA, "b": relayB, "c": relayC} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: key, Name: name, Role: types.RoleRepeater, RxTime: at, IngestNow: at}); err != nil {
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{PublicKey: key, Name: name, Role: types.RoleRepeater, RxTime: at, IngestNow: at}); err != nil {
 			t.Fatalf("node %s: %v", name, err)
 		}
 	}
-	id, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	id, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash: "ee001", RawHex: "110001", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: `{"name":"adv"}`,
-		Advert: &database.NodeInput{PublicKey: origin, Name: "o", Role: types.RoleCompanion, RxTime: at, IngestNow: at},
+		Advert: &nodes.Input{PublicKey: origin, Name: "o", Role: types.RoleCompanion, RxTime: at, IngestNow: at},
 	}, at)
 	if err != nil || !isNew {
 		t.Fatalf("packet: isNew=%v err=%v", isNew, err)
 	}
 	heard := at.Add(30 * time.Second)
-	if _, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	if _, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: id, ObserverIdx: &observer, SNR: fl(6.5), RSSI: fl(-88), Timestamp: heard},
 		[]string{"aa", "bb"}, []*string{nil, nil}); err != nil || !inserted {
 		t.Fatalf("observation: inserted=%v err=%v", inserted, err)
@@ -104,28 +106,28 @@ func TestListNodePubkeysByRegionNamesTheNodesHeardInThoseRegions(t *testing.T) {
 	nodeBru := "aa11" + strings.Repeat("0", 60)
 	nodeLax := "bb22" + strings.Repeat("0", 60)
 	nodeBoth := "cc33" + strings.Repeat("0", 60)
-	observers := map[string]int64{}
+	observerIdx := map[string]int64{}
 	for iata, id := range map[string]string{"BRU": "e100" + strings.Repeat("0", 60), "LAX": "e200" + strings.Repeat("0", 60)} {
-		idx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{ID: id, Name: str(iata), IATA: iata, LastSeen: at, IngestNow: at})
+		idx, err := db.CreateOrUpdateObserver(ctx, observers.Input{ID: id, Name: str(iata), IATA: iata, LastSeen: at, IngestNow: at})
 		if err != nil {
 			t.Fatalf("observer %s: %v", iata, err)
 		}
-		observers[iata] = idx
+		observerIdx[iata] = idx
 	}
 	n := 0
 	heard := func(node string, iata string) {
 		t.Helper()
 		n++
 		first := at.Add(time.Duration(n) * time.Minute)
-		id, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		id, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash: "ad" + strings.Repeat("0", 2) + string(rune('a'+n)), RawHex: "1100" + strings.Repeat("0", 1) + string(rune('A'+n)),
 			RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: `{"name":"adv"}`,
-			Advert: &database.NodeInput{PublicKey: node, Name: "n", Role: types.RoleRepeater, RxTime: first, IngestNow: first},
+			Advert: &nodes.Input{PublicKey: node, Name: "n", Role: types.RoleRepeater, RxTime: first, IngestNow: first},
 		}, first)
 		if err != nil || !isNew {
 			t.Fatalf("advert %d: isNew=%v err=%v", n, isNew, err)
 		}
-		dbtest.Observation(t, db, id, observers[iata], first.Add(time.Second), 5, -90)
+		dbtest.Observation(t, db, id, observerIdx[iata], first.Add(time.Second), 5, -90)
 	}
 	heard(nodeBru, "BRU")
 	heard(nodeLax, "LAX")
@@ -170,27 +172,27 @@ func TestListNodeDegreesCountsDistinctLinkedNodesAcrossDaysAndDeletedNodesLeave(
 	relayC := "cc33" + strings.Repeat("0", 60)
 	observerKey := "e100" + strings.Repeat("0", 60)
 
-	observer, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observer, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: observerKey, Name: str("ob"), IATA: "BRU", LastSeen: dayOne, IngestNow: dayOne})
 	if err != nil {
 		t.Fatalf("observer: %v", err)
 	}
 	for name, key := range map[string]string{"a": relayA, "b": relayB, "c": relayC} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: key, Name: name, Role: types.RoleRepeater, RxTime: dayOne, IngestNow: dayOne}); err != nil {
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{PublicKey: key, Name: name, Role: types.RoleRepeater, RxTime: dayOne, IngestNow: dayOne}); err != nil {
 			t.Fatalf("node %s: %v", name, err)
 		}
 	}
 	heardPath := func(hash, rawHex string, at time.Time, hops ...string) {
 		t.Helper()
-		id, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		id, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash: hash, RawHex: rawHex, RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: `{"name":"adv"}`,
-			Advert: &database.NodeInput{PublicKey: origin, Name: "o", Role: types.RoleCompanion, RxTime: at, IngestNow: at},
+			Advert: &nodes.Input{PublicKey: origin, Name: "o", Role: types.RoleCompanion, RxTime: at, IngestNow: at},
 		}, at)
 		if err != nil || !isNew {
 			t.Fatalf("packet %s: isNew=%v err=%v", hash, isNew, err)
 		}
 		resolved := make([]*string, len(hops))
-		if _, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		if _, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: id, ObserverIdx: &observer, SNR: fl(6.5), RSSI: fl(-88), Timestamp: at.Add(30 * time.Second)},
 			hops, resolved); err != nil || !inserted {
 			t.Fatalf("observation %s: inserted=%v err=%v", hash, inserted, err)
@@ -247,25 +249,25 @@ func TestListNeighborLinksNamesEveryObserverThatReportedAPathAndNoneForATrace(t 
 
 	var observerIdx []int64
 	for _, key := range []string{observerOne, observerTwo} {
-		idx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{ID: key, Name: str("ob"), IATA: "BRU", LastSeen: at, IngestNow: at})
+		idx, err := db.CreateOrUpdateObserver(ctx, observers.Input{ID: key, Name: str("ob"), IATA: "BRU", LastSeen: at, IngestNow: at})
 		if err != nil {
 			t.Fatalf("observer %s: %v", key, err)
 		}
 		observerIdx = append(observerIdx, idx)
 	}
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: relay, Name: "relay", Role: types.RoleRepeater, RxTime: at, IngestNow: at}); err != nil {
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{PublicKey: relay, Name: "relay", Role: types.RoleRepeater, RxTime: at, IngestNow: at}); err != nil {
 		t.Fatalf("relay: %v", err)
 	}
-	id, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	id, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash: "ee001", RawHex: "110001", RouteType: types.RouteType(1), PayloadType: types.PayloadType(4), DecodedJSON: `{"name":"adv"}`,
-		Advert: &database.NodeInput{PublicKey: origin, Name: "o", Role: types.RoleCompanion, RxTime: at, IngestNow: at},
+		Advert: &nodes.Input{PublicKey: origin, Name: "o", Role: types.RoleCompanion, RxTime: at, IngestNow: at},
 	}, at)
 	if err != nil || !isNew {
 		t.Fatalf("packet: isNew=%v err=%v", isNew, err)
 	}
 	for i, idx := range observerIdx {
 		heard := at.Add(time.Duration(i+1) * time.Second)
-		if _, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		if _, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: id, ObserverIdx: &idx, Timestamp: heard}, []string{"aa"}, []*string{nil}); err != nil || !inserted {
 			t.Fatalf("observation %d: inserted=%v err=%v", i, inserted, err)
 		}

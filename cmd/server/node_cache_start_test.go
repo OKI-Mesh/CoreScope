@@ -2,11 +2,10 @@ package main
 
 import (
 	"context"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 func TestStartNodeCache_PopulatesSnapshotBeforeReturning(t *testing.T) {
@@ -17,7 +16,7 @@ func TestStartNodeCache_PopulatesSnapshotBeforeReturning(t *testing.T) {
 	seen := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	pubkeyA := "a1b2" + strings.Repeat("0", 60)
 	pubkeyB := "c3d4" + strings.Repeat("0", 60)
-	for _, n := range []database.NodeInput{
+	for _, n := range []nodes.Input{
 		{PublicKey: pubkeyA, Name: "Alpha", Role: "repeater", Lat: nil, Lon: nil, RxTime: seen, IngestNow: seen},
 		{PublicKey: pubkeyB, Name: "Bravo", Role: "repeater", Lat: nil, Lon: nil, RxTime: seen, IngestNow: seen},
 	} {

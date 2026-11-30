@@ -2,12 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 func TestObserverEndpointsMatchSpec(t *testing.T) {
@@ -21,7 +21,7 @@ func TestObserverEndpointsMatchSpec(t *testing.T) {
 		return time.Date(2026, time.April, 5, 0, minute, 0, 0, time.UTC)
 	}
 	sample := func(minute int, noise float64, battery, tx, rx, errs, sent, recv int) {
-		mustCreateTestObserverMetrics(t, ctx, srv.db, database.ObserverMetricsInput{
+		mustCreateTestObserverMetrics(t, ctx, srv.db, observers.MetricsInput{
 			ObserverID: "obs1", Timestamp: at(minute),
 			NoiseFloor: &noise, BatteryMv: &battery,
 			TxAirSecs: &tx, RxAirSecs: &rx, RecvErrors: &errs, PacketsSent: &sent, PacketsRecv: &recv,
@@ -87,7 +87,7 @@ func TestObserverMetricsSamplesMatchSpec(t *testing.T) {
 		return time.Date(2026, time.April, 5, 0, minute, 0, 0, time.UTC)
 	}
 	sample := func(minute int, noise float64, battery, tx, rx, errs, sent, recv int) {
-		mustCreateTestObserverMetrics(t, ctx, srv.db, database.ObserverMetricsInput{
+		mustCreateTestObserverMetrics(t, ctx, srv.db, observers.MetricsInput{
 			ObserverID: "obs1", Timestamp: at(minute),
 			NoiseFloor: &noise, BatteryMv: &battery,
 			TxAirSecs: &tx, RxAirSecs: &rx, RecvErrors: &errs, PacketsSent: &sent, PacketsRecv: &recv,
@@ -148,12 +148,12 @@ func TestObserverMetricsSummaryMatchesSpec(t *testing.T) {
 	battery := 4000
 	for i, noise := range []float64{-110, -100, -90} {
 		nf := noise
-		mustCreateTestObserverMetrics(t, ctx, srv.db, database.ObserverMetricsInput{
+		mustCreateTestObserverMetrics(t, ctx, srv.db, observers.MetricsInput{
 			ObserverID: "obs1", Timestamp: now.Add(-time.Duration(3-i) * time.Hour),
 			NoiseFloor: &nf, BatteryMv: &battery,
 		})
 	}
-	mustCreateTestObserverMetrics(t, ctx, srv.db, database.ObserverMetricsInput{
+	mustCreateTestObserverMetrics(t, ctx, srv.db, observers.MetricsInput{
 		ObserverID: "obs2", Timestamp: now.Add(-time.Hour),
 	})
 

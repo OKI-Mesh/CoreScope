@@ -10,6 +10,9 @@ package dbtest
 import (
 	"context"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,7 +48,7 @@ func Observer(tb testing.TB, db *database.DB, pubkey, name, iata string, firstSe
 	if name != "" {
 		storedName = &name
 	}
-	id, err := db.CreateOrUpdateObserver(tb.Context(), database.ObserverInput{
+	id, err := db.CreateOrUpdateObserver(tb.Context(), observers.Input{
 		ID:        pubkey,
 		Name:      storedName,
 		IATA:      iata,
@@ -62,7 +65,7 @@ func Observer(tb testing.TB, db *database.DB, pubkey, name, iata string, firstSe
 // and returns its id. channel is the bare channel hash ("#name" or "3A").
 func ChannelTx(tb testing.TB, db *database.DB, hash, channel, decodedJSON string, firstSeen time.Time) int64 {
 	tb.Helper()
-	id, isNew, err := db.CreateOrUpdateTransmission(tb.Context(), database.TransmissionInput{
+	id, isNew, err := db.CreateOrUpdateTransmission(tb.Context(), transmissions.Input{
 		RawHex:      "AABB",
 		Hash:        hash,
 		RouteType:   types.RouteType(1),
@@ -82,7 +85,7 @@ func ChannelTx(tb testing.TB, db *database.DB, hash, channel, decodedJSON string
 // EncryptedChannelTx is ChannelTx for a channel the ingestor could not decrypt.
 func EncryptedChannelTx(tb testing.TB, db *database.DB, hash, channel, rawHex string, firstSeen time.Time) int64 {
 	tb.Helper()
-	id, isNew, err := db.CreateOrUpdateTransmission(tb.Context(), database.TransmissionInput{
+	id, isNew, err := db.CreateOrUpdateTransmission(tb.Context(), transmissions.Input{
 		RawHex:           rawHex,
 		Hash:             hash,
 		RouteType:        types.RouteType(1),
@@ -117,7 +120,7 @@ func Observation(tb testing.TB, db *database.DB, txID, observerID int64, at time
 			resolved[i] = &pk
 		}
 	}
-	_, inserted, err := db.InsertObservationWithHops(tb.Context(), database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(tb.Context(), transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    ptr(observerID),
 		Direction:      ptr("RX"),
@@ -143,7 +146,7 @@ func SeedTransmissions(tb testing.TB, db *database.DB, numTx int) {
 	observerID := Observer(tb, db, "obs1", "obs1", "", now, now)
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i := 1; i <= numTx; i++ {
-		TxWithObservation(tb, db, observerID, database.TransmissionInput{
+		TxWithObservation(tb, db, observerID, transmissions.Input{
 			RawHex:         "aabb",
 			Hash:           fmt.Sprintf("h%08d", i),
 			RouteType:      types.RouteType(0),
@@ -165,7 +168,7 @@ func SeedAgedPackets(tb testing.TB, db *database.DB, numRecent, numOld int) {
 	insert := func(hashPrefix, rawHex string, n int, start time.Time) {
 		tb.Helper()
 		for i := 0; i < n; i++ {
-			TxWithObservation(tb, db, observerID, database.TransmissionInput{
+			TxWithObservation(tb, db, observerID, transmissions.Input{
 				RawHex:         rawHex,
 				Hash:           hashPrefix + strconv.Itoa(i),
 				RouteType:      types.RouteType(0),
@@ -181,7 +184,7 @@ func SeedAgedPackets(tb testing.TB, db *database.DB, numRecent, numOld int) {
 
 // TxWithObservation inserts a transmission plus one observation by observerIdx
 // carrying the given hop prefixes (all unresolved). It returns the transmission id.
-func TxWithObservation(tb testing.TB, db *database.DB, observerIdx int64, in database.TransmissionInput, rx time.Time, snr, rssi float64, hops ...string) int64 {
+func TxWithObservation(tb testing.TB, db *database.DB, observerIdx int64, in transmissions.Input, rx time.Time, snr, rssi float64, hops ...string) int64 {
 	tb.Helper()
 	ctx := context.Background()
 
@@ -189,7 +192,7 @@ func TxWithObservation(tb testing.TB, db *database.DB, observerIdx int64, in dat
 	if err != nil {
 		tb.Fatalf("dbtest: insert transmission %s: %v", in.Hash, err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    &observerIdx,
 		SNR:            &snr,
@@ -208,12 +211,12 @@ func TxWithObservation(tb testing.TB, db *database.DB, observerIdx int64, in dat
 // Node inserts a node through the real writer with last_seen = lastSeen.
 func Node(tb testing.TB, db *database.DB, pubkey string, name string, role types.NodeRole, lastSeen time.Time) {
 	tb.Helper()
-	NodeWith(tb, db, database.NodeInput{PublicKey: pubkey, Name: name, Role: role, RxTime: lastSeen})
+	NodeWith(tb, db, nodes.Input{PublicKey: pubkey, Name: name, Role: role, RxTime: lastSeen})
 }
 
 // NodeWith inserts a node from a full NodeInput, for tests that need
 // coordinates (Lat/Lon) or a specific RxTime.
-func NodeWith(tb testing.TB, db *database.DB, in database.NodeInput) {
+func NodeWith(tb testing.TB, db *database.DB, in nodes.Input) {
 	tb.Helper()
 	if err := db.CreateOrUpdateNode(context.Background(), in); err != nil {
 		tb.Fatalf("dbtest: create node %s: %v", in.PublicKey, err)
@@ -224,7 +227,7 @@ func NodeWith(tb testing.TB, db *database.DB, in database.NodeInput) {
 // last_seen = lastSeen.
 func NodeAt(tb testing.TB, db *database.DB, pubkey string, lat, lon float64, lastSeen time.Time) {
 	tb.Helper()
-	NodeWith(tb, db, database.NodeInput{
+	NodeWith(tb, db, nodes.Input{
 		PublicKey: pubkey,
 		Lat:       &lat,
 		Lon:       &lon,
@@ -237,7 +240,7 @@ func NodeAt(tb testing.TB, db *database.DB, pubkey string, lat, lon float64, las
 // TxWithObservation directly when a test needs hops or other transmission fields.
 func Advert(tb testing.TB, db *database.DB, observerIdx int64, hash, rawHex string, route types.RouteType, decodedJSON string, at time.Time, snr, rssi float64) int64 {
 	tb.Helper()
-	return TxWithObservation(tb, db, observerIdx, database.TransmissionInput{
+	return TxWithObservation(tb, db, observerIdx, transmissions.Input{
 		RawHex:      rawHex,
 		Hash:        hash,
 		RouteType:   route,

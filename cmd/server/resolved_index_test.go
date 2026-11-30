@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +23,7 @@ import (
 func insertRelayPacket(t *testing.T, db *database.DB, observerIdx int64, p relayPacket) int64 {
 	t.Helper()
 	ctx := t.Context()
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        p.Hash,
 		RawHex:      "0100",
 		RouteType:   p.RouteType,
@@ -31,7 +33,7 @@ func insertRelayPacket(t *testing.T, db *database.DB, observerIdx int64, p relay
 	if err != nil {
 		t.Fatalf("seed transmission %s: %v", p.Hash, err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(observerIdx),
 		SNR:            fptr(5.0),
@@ -49,7 +51,7 @@ func insertRelayPacket(t *testing.T, db *database.DB, observerIdx int64, p relay
 
 func seedRepeater(t *testing.T, db *database.DB, pk string, at time.Time) {
 	t.Helper()
-	if err := db.CreateOrUpdateNode(t.Context(), database.NodeInput{
+	if err := db.CreateOrUpdateNode(t.Context(), nodes.Input{
 		PublicKey: pk,
 		Name:      "repeater-" + pk[:8],
 		Role:      "repeater",
@@ -168,7 +170,7 @@ func TestNodePaths_HashCollisionFilteredBySQL(t *testing.T) {
 	falsePK := "aa" + strings.Repeat("2", 62)
 	seedRepeater(t, db, realPK, seenAt)
 	seedRepeater(t, db, falsePK, seenAt)
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(90), Name: ptr("Collision Observer"), IATA: "SFO", Meta: nil, LastSeen: seenAt, IngestNow: seenAt,
 	})
 	if err != nil {
@@ -362,7 +364,7 @@ func TestEviction_ByNodeCleanup_OnDemandSQL(t *testing.T) {
 	staleAt := now.Add(-48 * time.Hour)
 	relayPK := strings.Repeat("e1", 32)
 	seedRepeater(t, db, relayPK, staleAt)
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(81), Name: ptr("Evict Observer"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {
@@ -404,7 +406,7 @@ func TestRunEviction_NoLockDuringSQLFetch(t *testing.T) {
 
 	now := time.Now().UTC()
 	staleAt := now.Add(-48 * time.Hour)
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(82), Name: ptr("NoLock Observer"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {
@@ -820,7 +822,7 @@ func TestResolvedPubkeyIndex_BoundedByEviction(t *testing.T) {
 
 	now := time.Now().UTC()
 	staleAt := now.Add(-2 * time.Hour)
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(84), Name: ptr("Bounded Observer"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {
@@ -923,7 +925,7 @@ func TestRunEviction_TriggersCompaction(t *testing.T) {
 	pk2 := strings.Repeat("d2", 32)
 	seedRepeater(t, db, pk, staleAt)
 	seedRepeater(t, db, pk2, staleAt)
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(85), Name: ptr("Compaction Observer"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {
@@ -973,7 +975,7 @@ func TestResolvedPubkeyIndex_MemoryStableThroughEvictionCycles(t *testing.T) {
 
 	now := time.Now().UTC()
 	staleAt := now.Add(-2 * time.Hour)
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: scopeKey(86), Name: ptr("Cycle Observer"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {

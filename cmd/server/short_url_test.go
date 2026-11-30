@@ -2,12 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 // Issue #772 — shortened URL for easier sending over the mesh.
@@ -41,7 +41,7 @@ func TestNodeDetailRoute_PrefixResolves(t *testing.T) {
 // Route-level: GET /api/nodes/<ambiguous-prefix> returns 409 with a hint.
 func TestNodeDetailRoute_PrefixAmbiguous(t *testing.T) {
 	srv, router := setupTestServer(t)
-	mustCreateTestNode(t, t.Context(), srv.db, database.NodeInput{
+	mustCreateTestNode(t, t.Context(), srv.db, nodes.Input{
 		PublicKey: "aabbccdd99887766",
 		Name:      "OtherNode",
 		Role:      "companion",

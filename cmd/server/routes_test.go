@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
@@ -55,7 +57,7 @@ func padKey(prefix string) string {
 
 func seedNode(t *testing.T, db *database.DB, pk string, name string, role types.NodeRole, lat, lon *float64, at time.Time) {
 	t.Helper()
-	if err := db.CreateOrUpdateNode(t.Context(), database.NodeInput{
+	if err := db.CreateOrUpdateNode(t.Context(), nodes.Input{
 		PublicKey: pk, Name: name, Role: role, Lat: lat, Lon: lon, RxTime: at, IngestNow: at,
 	}); err != nil {
 		t.Fatalf("seed node %q: %v", name, err)
@@ -64,7 +66,7 @@ func seedNode(t *testing.T, db *database.DB, pk string, name string, role types.
 
 func seedObserver(t *testing.T, db *database.DB, id, iata string, at time.Time) int64 {
 	t.Helper()
-	idx, err := db.CreateOrUpdateObserver(t.Context(), database.ObserverInput{
+	idx, err := db.CreateOrUpdateObserver(t.Context(), observers.Input{
 		ID: id, Name: ptr("observer-" + iata), IATA: iata, Meta: nil, LastSeen: at, IngestNow: at,
 	})
 	if err != nil {
@@ -144,18 +146,18 @@ func insertAdvert(t *testing.T, db *database.DB, observerIdx int64, a advertPack
 	if !a.Role.Valid() {
 		t.Fatalf("advert %s: invalid role %q", a.Hash, a.Role)
 	}
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        a.Hash,
 		RawHex:      a.RawHex,
 		RouteType:   a.RouteType,
 		PayloadType: a.PayloadType,
 		DecodedJSON: fmt.Sprintf(`{"name":%q,"pubKey":%q}`, a.Name, a.PubKey),
-		Advert:      &database.NodeInput{PublicKey: a.PubKey, Name: a.Name, Role: a.Role, RxTime: a.At, IngestNow: a.At},
+		Advert:      &nodes.Input{PublicKey: a.PubKey, Name: a.Name, Role: a.Role, RxTime: a.At, IngestNow: a.At},
 	}, a.At)
 	if err != nil {
 		t.Fatalf("seed transmission %s: %v", a.Hash, err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(observerIdx),
 		SNR:            fptr(5.0),
@@ -1253,7 +1255,7 @@ func TestChannelMessagesWithRegion(t *testing.T) {
 		{"c0a0000000000001", "SJCUser: In region", "SJCUser", now.Add(-1 * time.Hour), sjcIdx},
 		{"c0a0000000000002", "OtherUser: Cross region", "OtherUser", now.Add(-30 * time.Minute), sfoIdx},
 	} {
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        m.hash,
 			RawHex:      "eeff",
 			RouteType:   1,
@@ -1264,7 +1266,7 @@ func TestChannelMessagesWithRegion(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed transmission %s: %v", m.hash, err)
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    iptr64(m.observe),
 			SNR:            fptr(11.0),
@@ -2341,7 +2343,7 @@ func TestInconsistentNodesExcludesCompanions(t *testing.T) {
 		{"bb" + strings.Repeat("2", 62), types.RoleRoom},
 		{"cc" + strings.Repeat("3", 62), types.RoleCompanion},
 	} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: n.pk,
 			Name:      "Node-" + string(n.role),
 			Role:      n.role,
@@ -2512,7 +2514,7 @@ func TestLatestSeenMaintained(t *testing.T) {
 	obs2 := seedObserver(t, db, scopeKey(131), "OAK", now)
 
 	firstSeenA := now.Add(-2 * time.Hour)
-	txA, _, err := db.CreateOrUpdateTransmission(t.Context(), database.TransmissionInput{
+	txA, _, err := db.CreateOrUpdateTransmission(t.Context(), transmissions.Input{
 		Hash: "1a00000000000001", RawHex: "aa01", RouteType: 1, PayloadType: 2, DecodedJSON: "{}",
 	}, firstSeenA)
 	if err != nil {
@@ -2525,7 +2527,7 @@ func TestLatestSeenMaintained(t *testing.T) {
 		{obs1, firstSeenA},
 		{obs2, firstSeenA.Add(10 * time.Minute)},
 	} {
-		_, inserted, err := db.InsertObservationWithHops(t.Context(), database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(t.Context(), transmissions.ObservationInput{
 			TransmissionID: txA, ObserverIdx: iptr64(o.idx), SNR: fptr(5.0), RSSI: fptr(-90.0), Timestamp: o.at,
 		}, nil, nil)
 		if err != nil {
@@ -2584,7 +2586,7 @@ func TestQueryGroupedPacketsSortedByLatest(t *testing.T) {
 		{"5017000000000001", "aa01", "old first", now.Add(-48 * time.Hour), now.Add(-5 * time.Minute)},
 		{"5017000000000002", "bb02", "new first", now.Add(-1 * time.Hour), now.Add(-72 * time.Hour)},
 	} {
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        p.hash,
 			RawHex:      p.raw,
 			RouteType:   1,
@@ -2594,7 +2596,7 @@ func TestQueryGroupedPacketsSortedByLatest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed tx %s: %v", p.hash, err)
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID, ObserverIdx: iptr64(obsIdx), SNR: fptr(10.0), RSSI: fptr(-90.0), Timestamp: p.observedAt,
 		}, nil, nil)
 		if err != nil {
@@ -3353,7 +3355,7 @@ func TestMetricsAPIEndpoints(t *testing.T) {
 	now := time.Now().UTC()
 	observerKey := scopeKey(105)
 	seedObserver(t, srv.db, observerKey, "SFO", now)
-	if err := srv.db.CreateOrUpdateObserverMetrics(ctx, database.ObserverMetricsInput{
+	if err := srv.db.CreateOrUpdateObserverMetrics(ctx, observers.MetricsInput{
 		ObserverID: observerKey,
 		Timestamp:  now.Add(-1 * time.Hour),
 		NoiseFloor: fptr(-112.0),
@@ -3583,7 +3585,7 @@ func TestHandleScopeStats(t *testing.T) {
 		{"5c0e000000000004", nil, 0},
 	}
 	for i, r := range rows {
-		if _, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		if _, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        r.hash,
 			RawHex:      "aa",
 			RouteType:   r.route,

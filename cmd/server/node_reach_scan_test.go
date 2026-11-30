@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -76,7 +78,7 @@ func seedReachObservations(t *testing.T, db *database.DB, count int) {
 	t.Helper()
 	ctx := t.Context()
 	now := time.Now().UTC()
-	observerIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observerIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "obs-extra",
 		Name:      ptr("obs-extra"),
 		LastSeen:  now,
@@ -87,7 +89,7 @@ func seedReachObservations(t *testing.T, db *database.DB, count int) {
 	}
 	hashes := []string{"reach-extra-1", "reach-extra-2", "reach-extra-3", "reach-extra-4"}
 	for _, hash := range hashes[:count] {
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        hash,
 			RawHex:      "AA",
 			RouteType:   types.RouteType(1),
@@ -96,7 +98,7 @@ func seedReachObservations(t *testing.T, db *database.DB, count int) {
 		if err != nil {
 			t.Fatalf("seed tx %s: %v", hash, err)
 		}
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(observerIdx),
 			Direction:      ptr("RX"),

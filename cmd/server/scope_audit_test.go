@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,7 +13,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
@@ -61,7 +62,7 @@ func seedTransmissionRouteAt(t *testing.T, s *PacketStore, forwarder string, see
 	ctx := t.Context()
 	scopeSeedCounter++
 
-	txID, _, err := s.db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := s.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        fmt.Sprintf("%016x", scopeSeedCounter),
 		RawHex:      "AA",
 		RouteType:   routeType,
@@ -73,7 +74,7 @@ func seedTransmissionRouteAt(t *testing.T, s *PacketStore, forwarder string, see
 		t.Fatalf("seed transmission: %v", err)
 	}
 
-	_, inserted, err := s.db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := s.db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    nil,
 		SNR:            nil,
@@ -123,7 +124,7 @@ func insertDeclared(t *testing.T, srv *Server, target string, observedAt time.Ti
 	t.Helper()
 	_ = truncated
 	ctx := t.Context()
-	if err := srv.db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := srv.db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: target,
 		Name:      "",
 		Role:      "repeater",
@@ -767,7 +768,7 @@ func seedUnmatchedRawAt(t *testing.T, s *PacketStore, forwarder, rawHex string, 
 	scopeSeedCounter++
 
 	unmatched := ""
-	txID, _, err := s.db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := s.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        fmt.Sprintf("%016x", scopeSeedCounter),
 		RawHex:      rawHex,
 		RouteType:   routeType,
@@ -779,7 +780,7 @@ func seedUnmatchedRawAt(t *testing.T, s *PacketStore, forwarder, rawHex string, 
 		t.Fatalf("seed unmatched transmission: %v", err)
 	}
 
-	_, inserted, err := s.db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := s.db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    nil,
 		SNR:            nil,

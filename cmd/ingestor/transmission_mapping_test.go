@@ -1,12 +1,12 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -48,7 +48,7 @@ func TestInsertTransmissionMapsEveryPacketDataField(t *testing.T) {
 		Code1:             "AABB",
 		Code2:             "CCDD",
 		FromPubkey:        advertiser,
-		Advert: &database.NodeInput{
+		Advert: &nodes.Input{
 			PublicKey: advertiser,
 			Name:      "Advertiser",
 			Role:      "repeater",

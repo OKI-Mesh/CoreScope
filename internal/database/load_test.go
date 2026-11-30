@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"reflect"
 	"slices"
 	"strings"
@@ -45,7 +46,7 @@ func seedLoadObservations(tb testing.TB, db *database.DB) loadFixture {
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	txs := seedLoadTransmissions(tb, db, base)
 
-	for _, n := range []database.NodeInput{
+	for _, n := range []nodes.Input{
 		{PublicKey: "aaaa", Name: "Hop A", Role: "repeater", RxTime: base, IngestNow: base},
 		{PublicKey: "cccc", Name: "Hop C", Role: "repeater", RxTime: base, IngestNow: base},
 	} {

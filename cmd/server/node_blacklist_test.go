@@ -2,12 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/gorilla/mux"
 )
 
@@ -74,8 +74,8 @@ func TestConfigBlacklistEmptyEntries(t *testing.T) {
 func TestBlacklistFiltersHandleNodes(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
-	mustCreateTestNode(t, ctx, db, database.NodeInput{PublicKey: "goodnode", Name: "GoodNode", Role: "companion"})
-	mustCreateTestNode(t, ctx, db, database.NodeInput{PublicKey: "badnode", Name: "BadNode", Role: "companion"})
+	mustCreateTestNode(t, ctx, db, nodes.Input{PublicKey: "goodnode", Name: "GoodNode", Role: "companion"})
+	mustCreateTestNode(t, ctx, db, nodes.Input{PublicKey: "badnode", Name: "BadNode", Role: "companion"})
 
 	cfg := &Config{
 		NodeBlacklist: []string{"badnode"},
@@ -109,7 +109,7 @@ func TestBlacklistFiltersHandleNodes(t *testing.T) {
 func TestBlacklistFiltersNodeDetail(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
-	mustCreateTestNode(t, ctx, db, database.NodeInput{PublicKey: "badnode", Name: "BadNode", Role: "companion"})
+	mustCreateTestNode(t, ctx, db, nodes.Input{PublicKey: "badnode", Name: "BadNode", Role: "companion"})
 
 	cfg := &Config{
 		NodeBlacklist: []string{"badnode"},
@@ -129,8 +129,8 @@ func TestBlacklistFiltersNodeDetail(t *testing.T) {
 func TestBlacklistFiltersNodeSearch(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
-	mustCreateTestNode(t, ctx, db, database.NodeInput{PublicKey: "badnode", Name: "TrollNode", Role: "companion"})
-	mustCreateTestNode(t, ctx, db, database.NodeInput{PublicKey: "goodnode", Name: "GoodNode", Role: "companion"})
+	mustCreateTestNode(t, ctx, db, nodes.Input{PublicKey: "badnode", Name: "TrollNode", Role: "companion"})
+	mustCreateTestNode(t, ctx, db, nodes.Input{PublicKey: "goodnode", Name: "GoodNode", Role: "companion"})
 
 	cfg := &Config{
 		NodeBlacklist: []string{"badnode"},
@@ -161,7 +161,7 @@ func TestBlacklistFiltersNodeSearch(t *testing.T) {
 func TestNoBlacklistPassesAll(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
-	mustCreateTestNode(t, ctx, db, database.NodeInput{PublicKey: "somenode", Name: "SomeNode", Role: "companion"})
+	mustCreateTestNode(t, ctx, db, nodes.Input{PublicKey: "somenode", Name: "SomeNode", Role: "companion"})
 
 	cfg := &Config{}
 	srv := NewServer(db, cfg, NewHub())
@@ -241,7 +241,7 @@ func TestBlacklistFiltersNeighborGraph(t *testing.T) {
 func TestBlacklistFiltersResolveHops(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
-	mustCreateTestNode(t, ctx, db, database.NodeInput{PublicKey: "badnode", Name: "BadNode", Role: "companion"})
+	mustCreateTestNode(t, ctx, db, nodes.Input{PublicKey: "badnode", Name: "BadNode", Role: "companion"})
 
 	cfg := &Config{
 		NodeBlacklist: []string{"badnode"},

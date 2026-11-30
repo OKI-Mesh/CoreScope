@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"net/http"
 	"strings"
@@ -9,7 +11,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/gorilla/mux"
@@ -196,7 +197,7 @@ func TestResolveMatchesSpec(t *testing.T) {
 	checker := newSpecChecker(t)
 	db := setupTestDB(t)
 	now := time.Now().UTC()
-	for _, n := range []database.NodeInput{
+	for _, n := range []nodes.Input{
 		{PublicKey: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", Name: "lone-rp", Role: "repeater", RxTime: now, IngestNow: now},
 		{PublicKey: "deadbeef00000000000000000000000000000000000000000000000000000001", Name: "twin-one", Role: "repeater", RxTime: now, IngestNow: now},
 		{PublicKey: "deadbeef00000000000000000000000000000000000000000000000000000002", Name: "twin-two", Role: "repeater", RxTime: now, IngestNow: now},
@@ -235,7 +236,7 @@ func TestNodeBatteryMatchesSpec(t *testing.T) {
 	const pubkey = "aabbccdd11223344"
 	mustCreateTestObserver(t, ctx, db, strings.ToUpper(pubkey), "TestRepeater", "", now)
 	for i, mv := range []int{3800, 3600, 3200} {
-		if err := db.CreateOrUpdateObserverMetrics(ctx, database.ObserverMetricsInput{
+		if err := db.CreateOrUpdateObserverMetrics(ctx, observers.MetricsInput{
 			ObserverID: pubkey,
 			Timestamp:  now.Add(time.Duration(-2+i) * time.Hour),
 			BatteryMv:  &mv,

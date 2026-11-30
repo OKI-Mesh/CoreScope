@@ -1,11 +1,12 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -45,12 +46,12 @@ func TestMultiByteCapability_RegionFiltered_PreservesConfirmedStatus(t *testing.
 	// to "confirmed" via the global advert evidence.
 	pkA := "aaa0000000000001"
 	decodedA := `{"pubKey":"` + pkA + `","name":"Node-A","type":"ADVERT","flags":{"isRepeater":true}}`
-	nodeA := &database.NodeInput{PublicKey: pkA, Name: "Node-A", Role: "repeater"}
+	nodeA := &nodes.Input{PublicKey: pkA, Name: "Node-A", Role: "repeater"}
 
 	// Zero-hop direct advert (route_type=2, payload_type=4),
 	// pathByte 0x40 → hash_size bits 01 → 2 bytes.
 	// Heard by obs-SJC ONLY.
-	directID := mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+	directID := mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 		RawHex:      "1240aabbccdd",
 		Hash:        "a_zh_direct",
 		RouteType:   types.RouteDirect,

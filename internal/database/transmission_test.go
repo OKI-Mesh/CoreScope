@@ -3,6 +3,8 @@ package database_test
 import (
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"math"
 	"reflect"
 	"slices"
@@ -92,13 +94,13 @@ func TestQueryMultiNodePackets(t *testing.T) {
 		nodeC = "0011223344556677"
 	)
 	seed := func(hash, from string, at time.Time) int64 {
-		return dbtest.TxWithObservation(t, db, obsIdx, database.TransmissionInput{
+		return dbtest.TxWithObservation(t, db, obsIdx, transmissions.Input{
 			RawHex:      "0180" + hash,
 			Hash:        hash,
 			RouteType:   types.RouteType(1),
 			PayloadType: types.PayloadType(4),
 			DecodedJSON: `{}`,
-			Advert:      &database.NodeInput{PublicKey: from, Name: "node-" + from, Role: "repeater", RxTime: at, IngestNow: at},
+			Advert:      &nodes.Input{PublicKey: from, Name: "node-" + from, Role: "repeater", RxTime: at, IngestNow: at},
 		}, at, 10.0, -90)
 	}
 
@@ -234,7 +236,7 @@ func TestGetMaxTransmissionID(t *testing.T) {
 		obsIdx := dbtest.Observer(t, db, "obsa", "Obs A", "SEA", now, now)
 		var last int64
 		for _, hash := range []string{"AA01", "AA02", "AA03"} {
-			last = dbtest.TxWithObservation(t, db, obsIdx, database.TransmissionInput{
+			last = dbtest.TxWithObservation(t, db, obsIdx, transmissions.Input{
 				RawHex: hash, Hash: hash,
 				RouteType: types.RouteType(1), PayloadType: types.PayloadType(4),
 				DecodedJSON: `{}`,
@@ -260,7 +262,7 @@ func TestListGroupTextTransmissions_ExcludesOtherPayloadTypes_DB(t *testing.T) {
 	chat := dbtest.ChannelTx(t, db, "kind_hash_chat", "#kind",
 		`{"type":"CHAN","channel":"#kind","text":"Alpha: hi","sender":"Alpha"}`, seen)
 
-	_, isNew, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	_, isNew, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		RawHex:      "CCDD",
 		Hash:        "kind_hash_other",
 		RouteType:   types.RouteType(1),
@@ -413,24 +415,24 @@ func seedQueryPackets(t *testing.T, db *database.DB) queryPackets {
 	b := queryBase
 	obsA := dbtest.Observer(t, db, "obsa", "Obs A", "SEA", b, b)
 	obsB := dbtest.Observer(t, db, "obsb", "Obs B", "PDX", b, b)
-	advert := func(key string, at time.Time) *database.NodeInput {
-		return &database.NodeInput{PublicKey: key, Name: "node-" + key, Role: "repeater", RxTime: at, IngestNow: at}
+	advert := func(key string, at time.Time) *nodes.Input {
+		return &nodes.Input{PublicKey: key, Name: "node-" + key, Role: "repeater", RxTime: at, IngestNow: at}
 	}
 
 	var p queryPackets
-	p.t1 = dbtest.TxWithObservation(t, db, obsA, database.TransmissionInput{
+	p.t1 = dbtest.TxWithObservation(t, db, obsA, transmissions.Input{
 		RawHex: "0180e1", Hash: "e1", RouteType: types.RouteFlood, PayloadType: types.PayloadADVERT,
 		DecodedJSON: `{}`, Advert: advert(queryNodeA, b),
 	}, b, 10.0, -90)
-	p.t2 = dbtest.TxWithObservation(t, db, obsA, database.TransmissionInput{
+	p.t2 = dbtest.TxWithObservation(t, db, obsA, transmissions.Input{
 		RawHex: "0180e2", Hash: "e2", RouteType: types.RouteFlood, PayloadType: types.PayloadGRP_TXT,
 		DecodedJSON: `{}`, ChannelHash: "3A",
 	}, b.Add(time.Hour), 9.0, -91)
-	p.t3 = dbtest.TxWithObservation(t, db, obsB, database.TransmissionInput{
+	p.t3 = dbtest.TxWithObservation(t, db, obsB, transmissions.Input{
 		RawHex: "0180e3", Hash: "e3", RouteType: types.RouteDirect, PayloadType: types.PayloadADVERT,
 		DecodedJSON: `{}`, Advert: advert(queryNodeB, b.Add(2*time.Hour)),
 	}, b.Add(2*time.Hour), 8.0, -92)
-	p.t4 = dbtest.TxWithObservation(t, db, obsA, database.TransmissionInput{
+	p.t4 = dbtest.TxWithObservation(t, db, obsA, transmissions.Input{
 		RawHex: "0180e4", Hash: "e4", RouteType: types.RouteFlood, PayloadType: types.PayloadGRP_TXT,
 		DecodedJSON: `{}`, ChannelHash: "3A", ChannelEncrypted: true,
 	}, b.Add(3*time.Hour), 7.0, -93)
@@ -697,7 +699,7 @@ func TestGetPacketByHash_MatchesTheListingRow_DB(t *testing.T) {
 func TestCreateOrUpdateTransmission_DuplicateHashKeepsTheFirst_DB(t *testing.T) {
 	db := newDB(t)
 	ctx := t.Context()
-	in := database.TransmissionInput{
+	in := transmissions.Input{
 		RawHex: "0180e1", Hash: "e1", RouteType: types.RouteFlood, PayloadType: types.PayloadGRP_TXT, DecodedJSON: `{}`,
 	}
 
@@ -727,8 +729,8 @@ func TestCreateOrUpdateTransmission_DuplicateHashKeepsTheFirst_DB(t *testing.T) 
 func TestCreateOrUpdateTransmission_NormalizesHashAndAdvertKey_DB(t *testing.T) {
 	db := newDB(t)
 	ctx := t.Context()
-	advert := &database.NodeInput{PublicKey: "AABBCCDD11223344", Name: "Node", Role: "repeater", RxTime: queryBase, IngestNow: queryBase}
-	in := database.TransmissionInput{
+	advert := &nodes.Input{PublicKey: "AABBCCDD11223344", Name: "Node", Role: "repeater", RxTime: queryBase, IngestNow: queryBase}
+	in := transmissions.Input{
 		RawHex: "0180e1ab", Hash: " E1AB ", RouteType: types.RouteFlood, PayloadType: types.PayloadADVERT, DecodedJSON: `{}`, Advert: advert,
 	}
 
@@ -760,17 +762,17 @@ func TestCreateOrUpdateTransmission_NormalizesHashAndAdvertKey_DB(t *testing.T) 
 func TestCreateOrUpdateTransmission_RejectsBadInput_DB(t *testing.T) {
 	db := newDB(t)
 	ctx := t.Context()
-	good := database.TransmissionInput{
+	good := transmissions.Input{
 		RawHex: "0180e1", Hash: "e1", RouteType: types.RouteFlood, PayloadType: types.PayloadGRP_TXT, DecodedJSON: `{}`,
 	}
-	advert := &database.NodeInput{PublicKey: queryNodeA, Name: "Node", Role: "repeater", RxTime: queryBase, IngestNow: queryBase}
+	advert := &nodes.Input{PublicKey: queryNodeA, Name: "Node", Role: "repeater", RxTime: queryBase, IngestNow: queryBase}
 
-	cases := map[string]func(in *database.TransmissionInput){
-		"not hex":               func(in *database.TransmissionInput) { in.RawHex = "ZZ" },
-		"odd length hex":        func(in *database.TransmissionInput) { in.RawHex = "ABC" },
-		"empty hash":            func(in *database.TransmissionInput) { in.Hash = "  " },
-		"negative version":      func(in *database.TransmissionInput) { in.PayloadVersion = -1 },
-		"bad frame with advert": func(in *database.TransmissionInput) { in.RawHex = "ZZ"; in.Advert = advert },
+	cases := map[string]func(in *transmissions.Input){
+		"not hex":               func(in *transmissions.Input) { in.RawHex = "ZZ" },
+		"odd length hex":        func(in *transmissions.Input) { in.RawHex = "ABC" },
+		"empty hash":            func(in *transmissions.Input) { in.Hash = "  " },
+		"negative version":      func(in *transmissions.Input) { in.PayloadVersion = -1 },
+		"bad frame with advert": func(in *transmissions.Input) { in.RawHex = "ZZ"; in.Advert = advert },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -865,8 +867,8 @@ func TestCountFloodAdvertsForNode_CountsScopedAndUnscopedFloods_DB(t *testing.T)
 	db := newDB(t)
 	ctx := t.Context()
 	b := queryBase
-	node := func(key string) *database.NodeInput {
-		return &database.NodeInput{PublicKey: key, Name: "node-" + key, Role: "repeater", RxTime: b, IngestNow: b}
+	node := func(key string) *nodes.Input {
+		return &nodes.Input{PublicKey: key, Name: "node-" + key, Role: "repeater", RxTime: b, IngestNow: b}
 	}
 
 	scopeTx(t, db, "fa_at_since", types.RouteFlood, nil, b, node(queryNodeA))                                   // not strictly after

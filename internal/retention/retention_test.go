@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -132,7 +133,7 @@ func seedTransmissions(t *testing.T, db *database.DB, now time.Time, n, obsPerTx
 	observerIdx := make([]int64, obsPerTx)
 	for j := range obsPerTx {
 		name := fmt.Sprintf("prune-obs-%d", j)
-		idx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+		idx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 			ID:        fmtObserver(j),
 			Name:      &name,
 			IATA:      "BRU",
@@ -146,7 +147,7 @@ func seedTransmissions(t *testing.T, db *database.DB, now time.Time, n, obsPerTx
 	}
 
 	for i := 1; i <= n; i++ {
-		txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash:        fmt.Sprintf("%08x%08x", ageDays, i),
 			RawHex:      "AA",
 			RouteType:   types.RouteTransportFlood,
@@ -158,7 +159,7 @@ func seedTransmissions(t *testing.T, db *database.DB, now time.Time, n, obsPerTx
 		}
 		for j := range obsPerTx {
 			snr, rssi := 1.0, -100.0
-			_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+			_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 				TransmissionID: txID,
 				ObserverIdx:    &observerIdx[j],
 				SNR:            &snr,
@@ -408,7 +409,7 @@ func seedEveryWindow(t *testing.T, db *database.DB, now time.Time) Policy {
 	observer := fmtObserver(0)
 	for _, at := range []time.Time{old, recent} {
 		noise := -110.0
-		if err := db.CreateOrUpdateObserverMetrics(ctx, database.ObserverMetricsInput{ObserverID: observer, Timestamp: at, NoiseFloor: &noise}); err != nil {
+		if err := db.CreateOrUpdateObserverMetrics(ctx, observers.MetricsInput{ObserverID: observer, Timestamp: at, NoiseFloor: &noise}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.InsertClientReception(ctx, types.ClientReception{

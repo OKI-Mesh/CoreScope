@@ -1,6 +1,7 @@
 package database_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestCreateOrUpdateObserver_OlderLastSeenNeverMovesBack_DB(t *testing.T) {
 	recent := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	write := func(id string, lastSeen, ingestNow time.Time) {
 		t.Helper()
-		if _, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+		if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 			ID: id, IATA: "SJC", LastSeen: lastSeen, IngestNow: ingestNow,
 		}); err != nil {
 			t.Fatalf("CreateOrUpdateObserver(%s, last_seen %v, ingest_now %v): %v", id, lastSeen, ingestNow, err)

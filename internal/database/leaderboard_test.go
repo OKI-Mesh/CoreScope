@@ -1,6 +1,7 @@
 package database_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"slices"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func seedLeaderboard(tb testing.TB, db *database.DB, base time.Time) {
 	}); err != nil {
 		tb.Fatal(err)
 	}
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: "rxc", Name: "Hill Repeater",
 	}); err != nil {
 		tb.Fatal(err)

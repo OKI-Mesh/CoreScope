@@ -15,20 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// internal/database/observations.go
-type ObservationInput struct {
-	TransmissionID int64
-	ObserverIdx    *int64
-	Direction      *string
-	SNR            *float64
-	RSSI           *float64
-	Score          *float64
-	PathHash       string
-	Timestamp      time.Time
-	RawHex         string
-}
-
-func (db *DB) InsertObservationWithHops(ctx context.Context, obs ObservationInput, hops []string, resolved []*string) (obsID int64, inserted bool, err error) {
+func (db *DB) InsertObservationWithHops(ctx context.Context, obs transmissions.ObservationInput, hops []string, resolved []*string) (obsID int64, inserted bool, err error) {
 	hopPrefixes := make([]string, len(hops))
 	for i, h := range hops {
 		hopPrefixes[i] = normalizeKey(h)

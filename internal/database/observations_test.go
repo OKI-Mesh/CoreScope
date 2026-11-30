@@ -1,6 +1,8 @@
 package database_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"slices"
 	"testing"
 	"time"
@@ -128,7 +130,7 @@ func TestListObserverReceptions_MissingSignalValues_DB(t *testing.T) {
 		`{"type":"CHAN","channel":"#nosig","text":"Alpha: hi","sender":"Alpha"}`, seen)
 
 	direction := "RX"
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: tx,
 		ObserverIdx:    &obs,
 		Direction:      &direction,
@@ -169,7 +171,7 @@ func TestListObserverReceptions_ObserverNameStates_DB(t *testing.T) {
 	snr := 10.0
 	rssi := -90.0
 
-	neverNamed, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	neverNamed, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "obsnever",
 		Name:      nil,
 		IATA:      "SJC",
@@ -179,7 +181,7 @@ func TestListObserverReceptions_ObserverNameStates_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blankNamed, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	blankNamed, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "obsblank",
 		Name:      ptr(""),
 		IATA:      "SJC",
@@ -194,7 +196,7 @@ func TestListObserverReceptions_ObserverNameStates_DB(t *testing.T) {
 		t.Helper()
 		txID := dbtest.ChannelTx(t, db, hash, "#noname",
 			`{"type":"CHAN","channel":"#noname","text":"`+sender+`: hi","sender":"`+sender+`"}`, seen)
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    observerIdx,
 			Direction:      &direction,
@@ -250,7 +252,7 @@ func TestInsertObservationWithHops_StoresNormalizedPathAndFrame_DB(t *testing.T)
 	obs := dbtest.Observer(t, db, "obsa", "Obs A", "CVG", nodesNow, nodesNow)
 	tx := dbtest.ChannelTx(t, db, "path_hash", "3A", `{"k":1}`, nodesNow)
 
-	id, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	id, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: tx, ObserverIdx: &obs, Direction: ptr("RX"),
 		SNR: ptr(7.5), RSSI: ptr(-90.0), Timestamp: nodesNow.Add(time.Minute), RawHex: "CCDD",
 	}, []string{"AA", "Bb", "cc"}, []*string{ptr("AAAA"), nil})
@@ -303,7 +305,7 @@ func TestInsertObservationWithHops_BadFrameStoresNothing_DB(t *testing.T) {
 	obs := dbtest.Observer(t, db, "obsa", "Obs A", "CVG", nodesNow, nodesNow)
 	tx := dbtest.ChannelTx(t, db, "bad_frame_hash", "3A", `{"k":1}`, nodesNow)
 
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: tx, ObserverIdx: &obs, Timestamp: nodesNow, RawHex: "ZZ",
 	}, nil, nil)
 	if err == nil || inserted {
@@ -324,7 +326,7 @@ func TestInsertObservationWithHops_DuplicateIsNotInsertedTwice_DB(t *testing.T) 
 	ctx := t.Context()
 	obs := dbtest.Observer(t, db, "obsa", "Obs A", "CVG", nodesNow, nodesNow)
 	tx := dbtest.ChannelTx(t, db, "dup_hash", "3A", `{"k":1}`, nodesNow)
-	in := database.ObservationInput{
+	in := transmissions.ObservationInput{
 		TransmissionID: tx, ObserverIdx: &obs, Direction: ptr("RX"),
 		SNR: ptr(7.5), RSSI: ptr(-90.0), Timestamp: nodesNow, RawHex: "AABB",
 	}
@@ -357,19 +359,19 @@ func TestObservationRawHexForHash_StoresOnlyFramesThatDifferFromTheTransmission_
 	obsC := dbtest.Observer(t, db, "obsc", "Obs C", "LUK", nodesNow, nodesNow)
 	tx := dbtest.ChannelTx(t, db, "frames_hash", "3A", `{"k":1}`, nodesNow)
 
-	idSame, _, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	idSame, _, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: tx, ObserverIdx: &obsA, Timestamp: nodesNow, RawHex: "AABB",
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	idB, _, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	idB, _, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: tx, ObserverIdx: &obsB, Timestamp: nodesNow.Add(time.Second), RawHex: "CCDD",
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	idC, _, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	idC, _, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: tx, ObserverIdx: &obsC, Timestamp: nodesNow.Add(2 * time.Second), RawHex: "1122",
 	}, nil, nil)
 	if err != nil {
@@ -402,13 +404,13 @@ func TestListObservations_NewestFirstAndEmpties_DB(t *testing.T) {
 	obsB := dbtest.Observer(t, db, "obsb", "Obs B", "DAY", nodesNow, nodesNow)
 	tx := dbtest.ChannelTx(t, db, "order_hash", "3A", `{"k":1}`, nodesNow)
 
-	idOld, _, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	idOld, _, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: tx, ObserverIdx: &obsA, Timestamp: nodesNow.Add(time.Minute),
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	idNew, _, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	idNew, _, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: tx, ObserverIdx: &obsB, Timestamp: nodesNow.Add(2 * time.Minute),
 	}, nil, nil)
 	if err != nil {
@@ -467,7 +469,7 @@ func TestGetMaxObservationID_DB(t *testing.T) {
 	tx := dbtest.ChannelTx(t, db, "max_hash", "3A", `{"k":1}`, nodesNow)
 	var last int64
 	for i, pathHash := range []string{"a001", "a002", "a003"} {
-		id, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		id, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: tx, ObserverIdx: &obs, PathHash: pathHash,
 			Timestamp: nodesNow.Add(time.Duration(i) * time.Minute),
 		}, nil, nil)
@@ -564,7 +566,7 @@ func seedResolvedPaths(t *testing.T, db *database.DB) resolvedFixture {
 		txD: dbtest.ChannelTx(t, db, "res_d", "3A", `{"k":4}`, nodesNow),
 	}
 	insert := func(tx int64, pathHash string, at time.Time, hops []string, resolved []*string) int64 {
-		id, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		id, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: tx, ObserverIdx: &obs, PathHash: pathHash, Timestamp: at,
 		}, hops, resolved)
 		if err != nil || !inserted {
@@ -725,7 +727,7 @@ func TestResolvedPaths_AResolvedPubkeyWithoutANodeStaysUnresolved_DB(t *testing.
 	obs := dbtest.Observer(t, db, "obsa", "Obs A", "CVG", nodesNow, nodesNow)
 	tx := dbtest.ChannelTx(t, db, "ghost_hash", "3A", `{"k":1}`, nodesNow)
 
-	obsID, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	obsID, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: tx, ObserverIdx: &obs, Timestamp: nodesNow.Add(time.Minute),
 	}, []string{"ff"}, []*string{ptr("ffff")})
 	if err != nil || !inserted {

@@ -14,27 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ObserverInput is one observer write. Name is nil when the observer sent no
-// name, which keeps the stored name; a non-nil Name is written as given, so a
-// pointer to "" overwrites the stored name with a blank one.
-type ObserverInput struct {
-	ID        string
-	Name      *string
-	IATA      string
-	Meta      *observers.Meta
-	LastSeen  time.Time // envelope/receive time
-	IngestNow time.Time // wall clock at ingest; caps how far last_seen may advance
-}
-
-// ObserverMetadataInput carries a retained status message's metadata. Name has
-// the same nil-versus-blank meaning as ObserverInput.Name.
-type ObserverMetadataInput struct {
-	ID   string
-	Name *string
-	IATA string
-	Meta *observers.Meta
-}
-
 // ResolveObserverAndTouch looks up the observer's internal id by its
 // real-world identifier (pubkey/station id) and, if found, touches its
 // last_seen/last_packet_at to ingestNow. Returns nil if the observer is
@@ -62,7 +41,7 @@ func (db *DB) ResolveObserverAndTouch(ctx context.Context, observerID string, in
 	return &id
 }
 
-func (db *DB) CreateOrUpdateObserver(ctx context.Context, o ObserverInput) (int64, error) {
+func (db *DB) CreateOrUpdateObserver(ctx context.Context, o observers.Input) (int64, error) {
 	o.ID = normalizeKey(o.ID)
 	if o.ID == "" {
 		return 0, errors.New("observer ID is empty")
@@ -113,7 +92,7 @@ func (db *DB) ReactivateObserver(ctx context.Context, pubkey string) error {
 // message to an existing observer row. It never inserts, never advances
 // last_seen, and never clears inactive: a retained message is not a sign
 // of life.
-func (db *DB) UpdateObserverMetadataIfRetained(ctx context.Context, in ObserverMetadataInput) error {
+func (db *DB) UpdateObserverMetadataIfRetained(ctx context.Context, in observers.MetadataInput) error {
 	meta := observers.Meta{}
 	if in.Meta != nil {
 		meta = *in.Meta

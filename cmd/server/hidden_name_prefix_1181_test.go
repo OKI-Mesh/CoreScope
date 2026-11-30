@@ -2,13 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 // TestHiddenNamePrefix_1181 verifies operator-configurable name-prefix hiding
@@ -21,7 +20,7 @@ func TestHiddenNamePrefix_1181_NodesList(t *testing.T) {
 
 	// Insert a node whose name starts with the configured 🚫 prefix.
 	now := time.Now().UTC()
-	mustCreateTestNode(t, t.Context(), srv.db, database.NodeInput{
+	mustCreateTestNode(t, t.Context(), srv.db, nodes.Input{
 		PublicKey: "deadbeef00001181", Name: "🚫 ban me", Role: "companion", RxTime: now, IngestNow: now,
 	})
 
@@ -69,7 +68,7 @@ func TestHiddenNamePrefix_1181_Search(t *testing.T) {
 	srv, router := setupTestServer(t)
 
 	now := time.Now().UTC()
-	mustCreateTestNode(t, t.Context(), srv.db, database.NodeInput{
+	mustCreateTestNode(t, t.Context(), srv.db, nodes.Input{
 		PublicKey: "deadbeef00001182", Name: "🚫 search me", Role: "companion", RxTime: now, IngestNow: now,
 	})
 
@@ -102,7 +101,7 @@ func TestHiddenNamePrefix_1181_Detail(t *testing.T) {
 
 	pk := "deadbeef00001183"
 	now := time.Now().UTC()
-	mustCreateTestNode(t, t.Context(), srv.db, database.NodeInput{
+	mustCreateTestNode(t, t.Context(), srv.db, nodes.Input{
 		PublicKey: pk, Name: "🚫 detail me", Role: "companion", RxTime: now, IngestNow: now,
 	})
 

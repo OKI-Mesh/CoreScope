@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
@@ -377,7 +378,7 @@ func TestGetBulkHealth_AreaBypassesCap(t *testing.T) {
 	now := time.Now().UTC()
 
 	for i := 0; i < 510; i++ {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: fmt.Sprintf("%064x", i+1),
 			Name:      fmt.Sprintf("node-%d", i),
 			Role:      "repeater",

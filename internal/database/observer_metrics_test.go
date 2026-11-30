@@ -22,7 +22,7 @@ func seedMetricsObservers(tb testing.TB, db *database.DB) {
 	dbtest.Observer(tb, db, "obs3", "Obs Three", "LUK", metricsBase, metricsBase)
 }
 
-func storeMetrics(tb testing.TB, db *database.DB, inputs ...database.ObserverMetricsInput) {
+func storeMetrics(tb testing.TB, db *database.DB, inputs ...observers.MetricsInput) {
 	tb.Helper()
 	for _, in := range inputs {
 		if err := db.CreateOrUpdateObserverMetrics(tb.Context(), in); err != nil {
@@ -54,14 +54,14 @@ func TestGetObserverMetrics_RawRoundTripOldestFirst_DB(t *testing.T) {
 	b := metricsBase
 
 	storeMetrics(t, db,
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b.Add(20 * time.Minute),
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b.Add(20 * time.Minute),
 			NoiseFloor: ptr(-99.5), TxAirSecs: ptr(30), RxAirSecs: ptr(40), RecvErrors: ptr(2),
 			BatteryMv: ptr(3700), PacketsSent: ptr(50), PacketsRecv: ptr(60)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b,
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b,
 			NoiseFloor: ptr(-101.25), TxAirSecs: ptr(10), RxAirSecs: ptr(20), RecvErrors: ptr(0),
 			BatteryMv: ptr(3800), PacketsSent: ptr(5), PacketsRecv: ptr(6)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b.Add(10 * time.Minute)},
-		database.ObserverMetricsInput{ObserverID: "obs2", Timestamp: b.Add(5 * time.Minute), NoiseFloor: ptr(-80.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b.Add(10 * time.Minute)},
+		observers.MetricsInput{ObserverID: "obs2", Timestamp: b.Add(5 * time.Minute), NoiseFloor: ptr(-80.0)},
 	)
 
 	got := rawMetrics(t, db, "obs1")
@@ -98,8 +98,8 @@ func TestCreateOrUpdateObserverMetrics_ReplacesSameTimestamp_DB(t *testing.T) {
 	seedMetricsObservers(t, db)
 
 	storeMetrics(t, db,
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: metricsBase, NoiseFloor: ptr(-100.0), BatteryMv: ptr(3800)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: metricsBase, NoiseFloor: ptr(-90.0), BatteryMv: ptr(3600)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: metricsBase, NoiseFloor: ptr(-100.0), BatteryMv: ptr(3800)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: metricsBase, NoiseFloor: ptr(-90.0), BatteryMv: ptr(3600)},
 	)
 
 	got := rawMetrics(t, db, "obs1")
@@ -115,7 +115,7 @@ func TestCreateOrUpdateObserverMetrics_RejectsCountersThatDoNotFitInt4_DB(t *tes
 	db := newDB(t)
 	seedMetricsObservers(t, db)
 
-	err := db.CreateOrUpdateObserverMetrics(t.Context(), database.ObserverMetricsInput{
+	err := db.CreateOrUpdateObserverMetrics(t.Context(), observers.MetricsInput{
 		ObserverID: "obs1", Timestamp: metricsBase, PacketsSent: ptr(3_000_000_000),
 	})
 	if err == nil {
@@ -132,9 +132,9 @@ func TestGetObserverMetrics_SinceAndUntilAreInclusive_DB(t *testing.T) {
 	b := metricsBase
 
 	storeMetrics(t, db,
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b, NoiseFloor: ptr(-100.0)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b.Add(10 * time.Minute), NoiseFloor: ptr(-101.0)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b.Add(20 * time.Minute), NoiseFloor: ptr(-102.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b, NoiseFloor: ptr(-100.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b.Add(10 * time.Minute), NoiseFloor: ptr(-101.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b.Add(20 * time.Minute), NoiseFloor: ptr(-102.0)},
 	)
 
 	cases := []struct {
@@ -165,12 +165,12 @@ func TestGetObserverMetrics_BucketsKeepLastSamplePerUTCHourAndDay_DB(t *testing.
 	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 
 	storeMetrics(t, db,
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: day.Add(12*time.Hour + 5*time.Minute), NoiseFloor: ptr(-100.0)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: day.Add(12*time.Hour + 35*time.Minute), NoiseFloor: ptr(-101.0)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: day.Add(13*time.Hour + 10*time.Minute), NoiseFloor: ptr(-102.0)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: day.Add(13*time.Hour + 50*time.Minute), NoiseFloor: ptr(-103.0)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: day.Add(23*time.Hour + 30*time.Minute), NoiseFloor: ptr(-104.0)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: day.Add(24*time.Hour + 30*time.Minute), NoiseFloor: ptr(-105.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: day.Add(12*time.Hour + 5*time.Minute), NoiseFloor: ptr(-100.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: day.Add(12*time.Hour + 35*time.Minute), NoiseFloor: ptr(-101.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: day.Add(13*time.Hour + 10*time.Minute), NoiseFloor: ptr(-102.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: day.Add(13*time.Hour + 50*time.Minute), NoiseFloor: ptr(-103.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: day.Add(23*time.Hour + 30*time.Minute), NoiseFloor: ptr(-104.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: day.Add(24*time.Hour + 30*time.Minute), NoiseFloor: ptr(-105.0)},
 	)
 
 	hourly, err := db.GetObserverMetrics(t.Context(), "obs1", nil, nil, observers.Hourly)
@@ -208,14 +208,14 @@ func TestGetMetricsSummary_RanksByMaxNoiseFloorThenPubkey_DB(t *testing.T) {
 	b := metricsBase
 
 	storeMetrics(t, db,
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b.Add(-time.Hour), NoiseFloor: ptr(-50.0), BatteryMv: ptr(4200)},
-		database.ObserverMetricsInput{ObserverID: "obs2", Timestamp: b.Add(10 * time.Minute), NoiseFloor: ptr(-95.0), BatteryMv: ptr(3500)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b, NoiseFloor: ptr(-110.0), BatteryMv: ptr(4000)},
-		database.ObserverMetricsInput{ObserverID: "obs0", Timestamp: b.Add(5 * time.Minute), NoiseFloor: ptr(-90.0)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b.Add(20 * time.Minute), BatteryMv: ptr(3800)},
-		database.ObserverMetricsInput{ObserverID: "obs2", Timestamp: b, NoiseFloor: ptr(-90.0), BatteryMv: ptr(3600)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b.Add(10 * time.Minute), NoiseFloor: ptr(-100.0), BatteryMv: ptr(3900)},
-		database.ObserverMetricsInput{ObserverID: "obs3", Timestamp: b, BatteryMv: ptr(3300)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b.Add(-time.Hour), NoiseFloor: ptr(-50.0), BatteryMv: ptr(4200)},
+		observers.MetricsInput{ObserverID: "obs2", Timestamp: b.Add(10 * time.Minute), NoiseFloor: ptr(-95.0), BatteryMv: ptr(3500)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b, NoiseFloor: ptr(-110.0), BatteryMv: ptr(4000)},
+		observers.MetricsInput{ObserverID: "obs0", Timestamp: b.Add(5 * time.Minute), NoiseFloor: ptr(-90.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b.Add(20 * time.Minute), BatteryMv: ptr(3800)},
+		observers.MetricsInput{ObserverID: "obs2", Timestamp: b, NoiseFloor: ptr(-90.0), BatteryMv: ptr(3600)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b.Add(10 * time.Minute), NoiseFloor: ptr(-100.0), BatteryMv: ptr(3900)},
+		observers.MetricsInput{ObserverID: "obs3", Timestamp: b, BatteryMv: ptr(3300)},
 	)
 
 	got, err := db.GetMetricsSummary(t.Context(), b)
@@ -270,7 +270,7 @@ func TestGetMetricsSummary_RanksByMaxNoiseFloorThenPubkey_DB(t *testing.T) {
 func TestGetMetricsSummary_NoSamplesInWindow_DB(t *testing.T) {
 	db := newDB(t)
 	seedMetricsObservers(t, db)
-	storeMetrics(t, db, database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: metricsBase, NoiseFloor: ptr(-100.0)})
+	storeMetrics(t, db, observers.MetricsInput{ObserverID: "obs1", Timestamp: metricsBase, NoiseFloor: ptr(-100.0)})
 
 	got, err := db.GetMetricsSummary(t.Context(), metricsBase.Add(time.Hour))
 	if err != nil {
@@ -287,9 +287,9 @@ func TestPruneObserverMetrics_DeletesOnlyOlderSamples_DB(t *testing.T) {
 	b := metricsBase
 
 	storeMetrics(t, db,
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b.Add(-2 * time.Hour), NoiseFloor: ptr(-100.0)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: b, NoiseFloor: ptr(-101.0)},
-		database.ObserverMetricsInput{ObserverID: "obs2", Timestamp: b.Add(time.Hour), NoiseFloor: ptr(-102.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b.Add(-2 * time.Hour), NoiseFloor: ptr(-100.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: b, NoiseFloor: ptr(-101.0)},
+		observers.MetricsInput{ObserverID: "obs2", Timestamp: b.Add(time.Hour), NoiseFloor: ptr(-102.0)},
 	)
 
 	removed, err := db.PruneObserverMetrics(t.Context(), b)
@@ -311,7 +311,7 @@ func TestObserverMetrics_PubkeyIsCaseInsensitive_DB(t *testing.T) {
 	db := newDB(t)
 	seedMetricsObservers(t, db)
 
-	storeMetrics(t, db, database.ObserverMetricsInput{ObserverID: "OBS1", Timestamp: metricsBase, NoiseFloor: ptr(-100.0)})
+	storeMetrics(t, db, observers.MetricsInput{ObserverID: "OBS1", Timestamp: metricsBase, NoiseFloor: ptr(-100.0)})
 
 	for _, key := range []string{"obs1", "OBS1", " Obs1 "} {
 		if got := rawMetrics(t, db, key); len(got) != 1 {
@@ -324,7 +324,7 @@ func TestCreateOrUpdateObserverMetrics_UnknownObserverIsRejected_DB(t *testing.T
 	db := newDB(t)
 	seedMetricsObservers(t, db)
 
-	err := db.CreateOrUpdateObserverMetrics(t.Context(), database.ObserverMetricsInput{
+	err := db.CreateOrUpdateObserverMetrics(t.Context(), observers.MetricsInput{
 		ObserverID: "ghost", Timestamp: metricsBase, NoiseFloor: ptr(-100.0),
 	})
 	if err == nil {
@@ -341,7 +341,7 @@ func TestCreateOrUpdateObserverMetrics_EveryCounterIsRangeChecked_DB(t *testing.
 
 	tooBig := ptr(math.MaxInt32 + 1)
 	tooSmall := ptr(math.MinInt32 - 1)
-	cases := map[string]database.ObserverMetricsInput{
+	cases := map[string]observers.MetricsInput{
 		"tx_air_secs":  {TxAirSecs: tooBig},
 		"rx_air_secs":  {RxAirSecs: tooSmall},
 		"recv_errors":  {RecvErrors: tooBig},
@@ -360,7 +360,7 @@ func TestCreateOrUpdateObserverMetrics_EveryCounterIsRangeChecked_DB(t *testing.
 		t.Errorf("nothing must be stored for rejected samples, got %+v", got)
 	}
 
-	storeMetrics(t, db, database.ObserverMetricsInput{
+	storeMetrics(t, db, observers.MetricsInput{
 		ObserverID: "obs1", Timestamp: metricsBase, PacketsRecv: ptr(math.MaxInt32), PacketsSent: ptr(math.MinInt32),
 	})
 	got := rawMetrics(t, db, "obs1")
@@ -378,8 +378,8 @@ func TestGetObserverMetrics_DailyBucketsAreUTCWhateverTheSessionTimezone_DB(t *t
 
 	// 23:30 and 00:30 UTC are different UTC days but the same day in Los Angeles.
 	storeMetrics(t, db,
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: day.Add(23*time.Hour + 30*time.Minute), NoiseFloor: ptr(-104.0)},
-		database.ObserverMetricsInput{ObserverID: "obs1", Timestamp: day.Add(24*time.Hour + 30*time.Minute), NoiseFloor: ptr(-105.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: day.Add(23*time.Hour + 30*time.Minute), NoiseFloor: ptr(-104.0)},
+		observers.MetricsInput{ObserverID: "obs1", Timestamp: day.Add(24*time.Hour + 30*time.Minute), NoiseFloor: ptr(-105.0)},
 	)
 
 	if _, err := db.Pool().Exec(ctx, `DO $$ BEGIN

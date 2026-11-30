@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -36,7 +38,7 @@ func seedDistinctFrames(t *testing.T, db *database.DB, hash string) (string, []i
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
-	observerIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observerIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "frames-observer",
 		Name:      ptr("frames-observer"),
 		LastSeen:  now,
@@ -46,7 +48,7 @@ func seedDistinctFrames(t *testing.T, db *database.DB, hash string) (string, []i
 		t.Fatalf("seed observer: %v", err)
 	}
 
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		RawHex:      "CA000000",
 		Hash:        hash,
 		RouteType:   types.RouteType(1),
@@ -67,7 +69,7 @@ func seedDistinctFrames(t *testing.T, db *database.DB, hash string) (string, []i
 		{[]string{"dd"}, ""},
 	}
 	for i, f := range frames {
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    ptr(observerIdx),
 			Direction:      ptr("RX"),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
@@ -119,6 +120,6 @@ type PacketData struct {
 	Code1             string        // transport code 1 (scope), "" when the route carries none
 	Code2             string        // transport code 2 (return-region hint), "" when absent
 	FromPubkey        string        // pubkey of the originating node, for exact-match attribution (#1143)
-	Advert            *database.NodeInput
+	Advert            *nodes.Input
 	ChannelEncrypted  bool
 }

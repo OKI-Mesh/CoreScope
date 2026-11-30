@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +31,7 @@ func createTestDBWithResolvedPath(t *testing.T, numTx int, relayPubkeys []string
 	now := time.Now().UTC()
 	observerID := mustCreateTestObserver(t, ctx, db, "obs1", "Obs1", "", now)
 	for _, pubkey := range relayPubkeys {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: pubkey, Name: pubkey, Role: "repeater", RxTime: now, IngestNow: now,
 		}); err != nil {
 			t.Fatalf("create relay node: %v", err)
@@ -39,7 +41,7 @@ func createTestDBWithResolvedPath(t *testing.T, numTx int, relayPubkeys []string
 	for i := 0; i < numTx; i++ {
 		txTime := now.Add(-48 * time.Hour).Add(time.Duration(i) * time.Second)
 		hash := fmt.Sprintf("hash1558_%d", i)
-		txID := mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+		txID := mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 			RawHex: "aa", Hash: hash, RouteType: types.RouteFlood,
 			PayloadType: types.PayloadADVERT, DecodedJSON: `{}`,
 		}, txTime)

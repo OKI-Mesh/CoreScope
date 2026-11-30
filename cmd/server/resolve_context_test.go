@@ -2,13 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 // ─── resolveWithContext adapter ────────────────────────────────────────────────
@@ -66,7 +66,7 @@ func TestResolveHopsAPI_UniquePrefix(t *testing.T) {
 	now := time.Now().UTC()
 	uniquePK := "ff1122" + strings.Repeat("0", 58)
 
-	if err := srv.db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := srv.db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: uniquePK,
 		Name:      "UniqueNode",
 		Role:      "repeater",
@@ -112,7 +112,7 @@ func TestResolveHopsAPI_AmbiguousNoContext(t *testing.T) {
 		{"ee1aaaaaaa" + strings.Repeat("0", 54), "Node-E1", 37.0, -122.0},
 		{"ee1bbbbbbb" + strings.Repeat("0", 54), "Node-E2", 38.0, -121.0},
 	} {
-		if err := srv.db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := srv.db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: n.pk,
 			Name:      n.name,
 			Role:      "repeater",
@@ -172,7 +172,7 @@ func TestResolveHopsAPI_WithAffinityContext(t *testing.T) {
 		{d2PK, "Node-D2", 38.0, -121.0},
 		{contextPK, "Context", 37.1, -122.1},
 	} {
-		if err := srv.db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := srv.db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: n.pk,
 			Name:      n.name,
 			Role:      "repeater",
@@ -231,7 +231,7 @@ func TestResolveHopsAPI_ResponseShape(t *testing.T) {
 	srv, router := setupTestServer(t)
 
 	now := time.Now().UTC()
-	if err := srv.db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := srv.db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: "bb1aaaaaaa" + strings.Repeat("0", 54),
 		Name:      "Node-B1",
 		Role:      "repeater",

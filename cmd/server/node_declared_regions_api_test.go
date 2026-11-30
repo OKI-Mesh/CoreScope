@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -32,7 +33,7 @@ func tptr(t time.Time) *time.Time { return &t }
 // Scope nil means never asked (UpdateNodeConfiguredScope is not called);
 // sptr("") means it answered with nothing, which is a different thing.
 type scopedNode struct {
-	Node    database.NodeInput
+	Node    nodes.Input
 	Scope   *string
 	ScopeAt *time.Time // nil uses the node's receive time
 }
@@ -71,21 +72,21 @@ func TestHandleNodesExposesDeclaredRegions(t *testing.T) {
 
 	seedScopedNodes(t, srv.db, []scopedNode{
 		{
-			Node:    database.NodeInput{PublicKey: keyNamed, Name: "named-rp", Role: "repeater", Lat: fptr(51.0), Lon: fptr(4.0), RxTime: at, IngestNow: now},
+			Node:    nodes.Input{PublicKey: keyNamed, Name: "named-rp", Role: "repeater", Lat: fptr(51.0), Lon: fptr(4.0), RxTime: at, IngestNow: now},
 			Scope:   sptr("#be,*,be-bru"),
 			ScopeAt: tptr(at),
 		},
 		{
-			Node:    database.NodeInput{PublicKey: keyStarOnly, Name: "star-rp", Role: "repeater", Lat: fptr(51.1), Lon: fptr(4.1), RxTime: at, IngestNow: now},
+			Node:    nodes.Input{PublicKey: keyStarOnly, Name: "star-rp", Role: "repeater", Lat: fptr(51.1), Lon: fptr(4.1), RxTime: at, IngestNow: now},
 			Scope:   sptr("*"),
 			ScopeAt: tptr(at),
 		},
 		{
 			// Never asked: no Scope, so UpdateNodeConfiguredScope is not called.
-			Node: database.NodeInput{PublicKey: keyNever, Name: "never-rp", Role: "repeater", Lat: fptr(51.2), Lon: fptr(4.2), RxTime: at, IngestNow: now},
+			Node: nodes.Input{PublicKey: keyNever, Name: "never-rp", Role: "repeater", Lat: fptr(51.2), Lon: fptr(4.2), RxTime: at, IngestNow: now},
 		},
 		{
-			Node:    database.NodeInput{PublicKey: keyCompanion, Name: "phone", Role: "companion", Lat: fptr(51.3), Lon: fptr(4.3), RxTime: at, IngestNow: now},
+			Node:    nodes.Input{PublicKey: keyCompanion, Name: "phone", Role: "companion", Lat: fptr(51.3), Lon: fptr(4.3), RxTime: at, IngestNow: now},
 			Scope:   sptr("be,*"),
 			ScopeAt: tptr(at),
 		},
@@ -129,7 +130,7 @@ func TestHandleNodeDetailExposesDeclaredRegions(t *testing.T) {
 
 	seedScopedNodes(t, srv.db, []scopedNode{
 		{
-			Node: database.NodeInput{
+			Node: nodes.Input{
 				PublicKey: keyDetail, Name: "detail-rp", Role: "repeater",
 				Lat: fptr(51.3), Lon: fptr(4.3),
 				RxTime: jan, IngestNow: now,
@@ -175,7 +176,7 @@ func TestScopeAuditAndNodesAgreeOnDeclaredRegions(t *testing.T) {
 	fixtures := make([]scopedNode, 0, len(cases))
 	for _, c := range cases {
 		fixtures = append(fixtures, scopedNode{
-			Node: database.NodeInput{
+			Node: nodes.Input{
 				PublicKey: c.key, Name: "rp-" + c.label, Role: "repeater",
 				Lat: fptr(51.0), Lon: fptr(4.0),
 				RxTime: at, IngestNow: now,
@@ -223,7 +224,7 @@ func TestNodesNeverCarryDeclaredRegionsTruncated(t *testing.T) {
 	keyCfg := scopeKey(0xc4)
 	seedScopedNodes(t, srv.db, []scopedNode{
 		{
-			Node:    database.NodeInput{PublicKey: keyCfg, Name: "cfg-rp", Role: "repeater", Lat: fptr(51.3), Lon: fptr(4.3), RxTime: jan, IngestNow: now},
+			Node:    nodes.Input{PublicKey: keyCfg, Name: "cfg-rp", Role: "repeater", Lat: fptr(51.3), Lon: fptr(4.3), RxTime: jan, IngestNow: now},
 			Scope:   sptr("be"),
 			ScopeAt: tptr(jan),
 		},

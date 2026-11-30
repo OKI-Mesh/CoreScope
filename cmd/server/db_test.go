@@ -1,7 +1,9 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"os"
 	"reflect"
 	"strings"
@@ -52,14 +54,14 @@ func seedTestData(t *testing.T, db *database.DB) {
 	const repeaterAdvert1 = `{"pubKey":"aabbccdd11223344","name":"TestRepeater","type":"ADVERT","timestamp":1700000000,"timestampISO":"2023-11-14T22:13:20.000Z","signature":"abcdef","flags":{"isRepeater":true},"lat":37.5,"lon":-122.0}`
 	const repeaterAdvert2 = `{"pubKey":"aabbccdd11223344","name":"TestRepeater","type":"ADVERT","timestamp":1700000100,"timestampISO":"2023-11-14T22:14:40.000Z","signature":"fedcba","flags":{"isRepeater":true},"lat":37.5,"lon":-122.0}`
 
-	tx1, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	tx1, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		RawHex:      "AABB",
 		Hash:        "abc123def4567890",
 		RouteType:   types.RouteType(1),
 		PayloadType: types.PayloadType(4),
 		DecodedJSON: repeaterAdvert1,
 		ChannelHash: "#test",
-		Advert:      &database.NodeInput{PublicKey: "aabbccdd11223344", Name: "TestRepeater", Role: "repeater", RxTime: recent, IngestNow: now},
+		Advert:      &nodes.Input{PublicKey: "aabbccdd11223344", Name: "TestRepeater", Role: "repeater", RxTime: recent, IngestNow: now},
 	}, recent)
 	if err != nil {
 		t.Fatalf("seed tx1: %v", err)
@@ -67,7 +69,7 @@ func seedTestData(t *testing.T, db *database.DB) {
 	dbtest.Observation(t, db, tx1, obs1, recent, 12.5, -90, "aa:aabbccdd11223344", "bb:eeff00112233aabb")
 	dbtest.Observation(t, db, tx1, obs2, recent.Add(-100*time.Second), 8.0, -95, "aa:aabbccdd11223344")
 
-	dbtest.TxWithObservation(t, db, obs1, database.TransmissionInput{
+	dbtest.TxWithObservation(t, db, obs1, transmissions.Input{
 		RawHex:      "CCDD",
 		Hash:        "1234567890abcdef",
 		RouteType:   types.RouteType(1),
@@ -76,13 +78,13 @@ func seedTestData(t *testing.T, db *database.DB) {
 		ChannelHash: "#test",
 	}, yesterday, 15.0, -85)
 
-	tx3, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	tx3, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		RawHex:      "AA1F",
 		Hash:        "def456abc1230099",
 		RouteType:   types.RouteType(1),
 		PayloadType: types.PayloadType(4),
 		DecodedJSON: repeaterAdvert2,
-		Advert:      &database.NodeInput{PublicKey: "aabbccdd11223344", Name: "TestRepeater", Role: "repeater", RxTime: yesterday, IngestNow: now},
+		Advert:      &nodes.Input{PublicKey: "aabbccdd11223344", Name: "TestRepeater", Role: "repeater", RxTime: yesterday, IngestNow: now},
 	}, yesterday)
 	if err != nil {
 		t.Fatalf("seed tx3: %v", err)
@@ -667,19 +669,19 @@ func TestGetObserverMetrics(t *testing.T) {
 	tx1, tx2, tx3 := 100, 200, 300
 	rx1, rx2, rx3 := 500, 800, 1100
 	errors1, errors2, errors3, battery := 3, 5, 8, 3720
-	mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+	mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 		ObserverID: "obs1", Timestamp: now.Add(-2 * time.Hour), NoiseFloor: &nf1,
 		TxAirSecs: &tx1, RxAirSecs: &rx1, RecvErrors: &errors1, BatteryMv: &battery,
 	})
-	mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+	mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 		ObserverID: "obs1", Timestamp: now.Add(-time.Hour), NoiseFloor: &nf2,
 		TxAirSecs: &tx2, RxAirSecs: &rx2, RecvErrors: &errors2,
 	})
-	mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+	mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 		ObserverID: "obs1", Timestamp: now, NoiseFloor: &nf3,
 		TxAirSecs: &tx3, RxAirSecs: &rx3, RecvErrors: &errors3,
 	})
-	mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+	mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 		ObserverID: "obs2", Timestamp: now.Add(-2 * time.Hour), NoiseFloor: &nf4,
 	})
 
@@ -733,13 +735,13 @@ func TestGetMetricsSummary(t *testing.T) {
 	now := time.Now().UTC()
 	nf1, nf2, nf3 := -112.0, -108.0, -115.0
 	battery := 3720
-	mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+	mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 		ObserverID: "obs1", Timestamp: now.Add(-2 * time.Hour), NoiseFloor: &nf1, BatteryMv: &battery,
 	})
-	mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+	mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 		ObserverID: "obs1", Timestamp: now.Add(-time.Hour), NoiseFloor: &nf2,
 	})
-	mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+	mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 		ObserverID: "obs2", Timestamp: now.Add(-2 * time.Hour), NoiseFloor: &nf3,
 	})
 
@@ -786,7 +788,7 @@ func TestObserverMetricsAPIEndpoints(t *testing.T) {
 
 	now := time.Now().UTC()
 	nf := -112.0
-	mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+	mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 		ObserverID: "obs1", Timestamp: now.Add(-time.Hour), NoiseFloor: &nf,
 	})
 
@@ -809,7 +811,7 @@ func TestGetObserverMetricsResolution(t *testing.T) {
 
 	metricAt := func(hour, minute int, noise, tx int) {
 		nf := float64(noise)
-		mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+		mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 			ObserverID: "obs1", Timestamp: time.Date(2026, time.April, 5, hour, minute, 0, 0, time.UTC),
 			NoiseFloor: &nf, TxAirSecs: &tx,
 		})
@@ -855,7 +857,7 @@ func TestHourlyResolutionDeltasNotNull(t *testing.T) {
 	since := time.Date(2026, time.April, 4, 0, 0, 0, 0, time.UTC)
 
 	observerPubkey := strings.Repeat("d", 64)
-	if _, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        observerPubkey,
 		Name:      ptr("Hourly"),
 		IATA:      "SJC",
@@ -867,7 +869,7 @@ func TestHourlyResolutionDeltasNotNull(t *testing.T) {
 	}
 
 	metricAt := func(hour int, noise float64, tx, rx, recvErrors, sent, received int) {
-		mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+		mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 			ObserverID: observerPubkey, Timestamp: time.Date(2026, time.April, 5, hour, 0, 0, 0, time.UTC),
 			NoiseFloor: &noise, TxAirSecs: &tx, RxAirSecs: &rx, RecvErrors: &recvErrors,
 			PacketsSent: &sent, PacketsRecv: &received,
@@ -896,7 +898,7 @@ func TestLastValuePreservesReboot(t *testing.T) {
 	since := time.Date(2026, time.April, 4, 0, 0, 0, 0, time.UTC)
 
 	observerPubkey := strings.Repeat("e", 64)
-	if _, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        observerPubkey,
 		Name:      ptr("Reboot"),
 		IATA:      "SJC",
@@ -908,7 +910,7 @@ func TestLastValuePreservesReboot(t *testing.T) {
 	}
 
 	metricAt := func(hour, minute int, noise float64, tx, rx, recvErrors, sent, received int) {
-		mustCreateTestObserverMetrics(t, ctx, db, database.ObserverMetricsInput{
+		mustCreateTestObserverMetrics(t, ctx, db, observers.MetricsInput{
 			ObserverID: observerPubkey, Timestamp: time.Date(2026, time.April, 5, hour, minute, 0, 0, time.UTC),
 			NoiseFloor: &noise, TxAirSecs: &tx, RxAirSecs: &rx, RecvErrors: &recvErrors,
 			PacketsSent: &sent, PacketsRecv: &received,
@@ -965,7 +967,7 @@ func TestGetScopeStats(t *testing.T) {
 	since := now.Add(-24 * time.Hour)
 	create := func(hash string, route types.RouteType, scope *string) {
 		t.Helper()
-		mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+		mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 			Hash: hash, RawHex: "AA01", RouteType: route, PayloadType: types.PayloadType(5), ScopeName: scope,
 		}, now)
 	}
@@ -1011,11 +1013,11 @@ func TestGetScopeStatsAdvertsByRole(t *testing.T) {
 	since := now.Add(-24 * time.Hour)
 	create := func(hash string, route types.RouteType, payload types.PayloadType, scope *string, pubkey string, role types.NodeRole) {
 		t.Helper()
-		var advert *database.NodeInput
+		var advert *nodes.Input
 		if pubkey != "" {
-			advert = &database.NodeInput{PublicKey: pubkey, Name: pubkey, Role: role, RxTime: now, IngestNow: now}
+			advert = &nodes.Input{PublicKey: pubkey, Name: pubkey, Role: role, RxTime: now, IngestNow: now}
 		}
-		mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+		mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 			Hash: hash, RawHex: "AA01", RouteType: route, PayloadType: payload, ScopeName: scope, Advert: advert,
 		}, now)
 	}
@@ -1044,7 +1046,7 @@ func TestGetScopeStatsAdvertsByRole(t *testing.T) {
 		create(row.hash, row.route, types.PayloadADVERT, row.scope, row.key, row.role)
 	}
 	old := now.Add(-48 * time.Hour)
-	mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+	mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 		Hash: "r7", RawHex: "AA01", RouteType: types.RouteFlood, PayloadType: types.PayloadADVERT,
 	}, old)
 	create("r6-non-advert", types.RouteTransportFlood, types.PayloadType(5), &named, "rpt", "repeater")
@@ -1093,13 +1095,13 @@ func TestLoadIndexesRelayHopsFromResolvedPath(t *testing.T) {
 	const relayPubkey = "relay000aabbccddeeff0011"
 	const senderPubkey = "sender00112233445566"
 
-	transmissionID := mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+	transmissionID := mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 		RawHex:      "FF01",
 		Hash:        "relaytest0001hash",
 		RouteType:   types.RouteFlood,
 		PayloadType: types.PayloadADVERT,
 		DecodedJSON: `{"pubKey":"` + senderPubkey + `","name":"Sender","type":"ADVERT"}`,
-		Advert: &database.NodeInput{
+		Advert: &nodes.Input{
 			PublicKey: senderPubkey,
 			Name:      "Sender",
 			Role:      "repeater",
@@ -1108,7 +1110,7 @@ func TestLoadIndexesRelayHopsFromResolvedPath(t *testing.T) {
 		},
 	}, now)
 	resolvedRelay := relayPubkey
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: relayPubkey,
 		Name:      "Relay",
 		Role:      "repeater",
@@ -1151,7 +1153,7 @@ func TestGetChannelsPreviewRespectsRegionFilter(t *testing.T) {
 	createMessage := func(hash, sender, text string, firstSeen time.Time, observerID int64) {
 		t.Helper()
 		decoded := `{"type":"CHAN","channel":"#shared","text":"` + sender + `: ` + text + `","sender":"` + sender + `"}`
-		id := mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+		id := mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 			RawHex:      hash,
 			Hash:        hash,
 			RouteType:   types.RouteFlood,

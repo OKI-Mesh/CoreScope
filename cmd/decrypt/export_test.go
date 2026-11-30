@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"os"
 	"testing"
 	"time"
@@ -64,7 +66,7 @@ func groupTextFrame(payloadType types.PayloadType, payload []byte) types.RawFram
 func seedTransmission(ctx context.Context, t *testing.T, db *database.DB, hash string, payloadType types.PayloadType, payload []byte, rx time.Time) (int64, types.RawFrame) {
 	t.Helper()
 	frame := groupTextFrame(payloadType, payload)
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		RawHex:           frame.Hex(),
 		Hash:             hash,
 		RouteType:        types.RouteFlood,
@@ -105,7 +107,7 @@ func TestExportChannel(t *testing.T) {
 		encryptGroupText(t, "#wardriving", sent+240, "Eve: third"), base.Add(4*time.Minute))
 
 	hilltop := "Hilltop"
-	observerID, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observerID, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "0f0f0f0f",
 		Name:      &hilltop,
 		IATA:      "CVG",
@@ -116,7 +118,7 @@ func TestExportChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	snr, rssi := 5.5, -92.0
-	if _, _, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	if _, _, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: firstID,
 		ObserverIdx:    &observerID,
 		SNR:            &snr,
@@ -126,7 +128,7 @@ func TestExportChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A second copy with no observer and no signal values.
-	if _, _, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	if _, _, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: firstID,
 		Timestamp:      base.Add(2 * time.Second),
 	}, nil, nil); err != nil {

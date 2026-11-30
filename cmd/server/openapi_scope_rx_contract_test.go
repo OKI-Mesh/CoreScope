@@ -2,12 +2,12 @@ package main
 
 import (
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
@@ -157,7 +157,7 @@ func TestScopeStatsMatchesSpec(t *testing.T) {
 		{"5c0e000000000003", sptr(""), 0},
 		{"5c0e000000000004", nil, 0},
 	} {
-		if _, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+		if _, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 			Hash: r.hash, RawHex: "aa", RouteType: r.route, PayloadType: 5, DecodedJSON: "{}", ScopeName: r.scope,
 		}, now); err != nil {
 			t.Fatalf("seed row %d: %v", i, err)

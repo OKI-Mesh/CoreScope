@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -42,7 +44,7 @@ func createTestDBAmbiguousPrefix(t *testing.T, relayA, relayB, hop, firstSeen st
 		{relayA, "Relay A", 50},
 		{relayB, "Relay B", 10},
 	} {
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: node.pubkey, Name: node.name, Role: "repeater", RxTime: now, IngestNow: now,
 		}); err != nil {
 			t.Fatalf("create node %s: %v", node.pubkey, err)
@@ -55,7 +57,7 @@ func createTestDBAmbiguousPrefix(t *testing.T, relayA, relayB, hop, firstSeen st
 	if err != nil {
 		t.Fatalf("parsing firstSeen %q: %v", firstSeen, err)
 	}
-	txID := mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+	txID := mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 		RawHex: "aa", Hash: "hashamb_1", RouteType: types.RouteFlood,
 		PayloadType: types.PayloadADVERT, DecodedJSON: `{}`,
 	}, firstSeenTime)

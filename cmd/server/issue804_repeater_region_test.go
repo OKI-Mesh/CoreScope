@@ -1,10 +1,10 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -42,11 +42,11 @@ func TestIssue804_AnalyticsAttributesByRepeaterRegion(t *testing.T) {
 
 	// PDX-Repeater node (lives in Portland)
 	pdxPK := "pdx0000000000001"
-	mustCreateTestNode(t, ctx, db, database.NodeInput{PublicKey: pdxPK, Name: "PDX-Repeater", Role: "repeater"})
+	mustCreateTestNode(t, ctx, db, nodes.Input{PublicKey: pdxPK, Name: "PDX-Repeater", Role: "repeater"})
 
 	// SJC-Repeater node (lives in San Jose) — sanity baseline
 	sjcPK := "sjc0000000000001"
-	mustCreateTestNode(t, ctx, db, database.NodeInput{PublicKey: sjcPK, Name: "SJC-Repeater", Role: "repeater"})
+	mustCreateTestNode(t, ctx, db, nodes.Input{PublicKey: sjcPK, Name: "SJC-Repeater", Role: "repeater"})
 
 	pdxDecoded := `{"pubKey":"` + pdxPK + `","name":"PDX-Repeater","type":"ADVERT","flags":{"isRepeater":true}}`
 	sjcDecoded := `{"pubKey":"` + sjcPK + `","name":"SJC-Repeater","type":"ADVERT","flags":{"isRepeater":true}}`

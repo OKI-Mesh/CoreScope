@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +10,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
@@ -47,10 +47,10 @@ func TestHandleNodePaths_AnchorBiasInconsistency_Issue1278(t *testing.T) {
 
 	latA, lonA := 0.0, 0.0
 	latB, lonB := 37.5, -122.0
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: nodeNoGPSPK, Name: "NodeNoGPS", Role: "repeater", Lat: &latA, Lon: &lonA, RxTime: recent, IngestNow: recent,
 	})
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: nodeGPSPK, Name: "NodeGPS", Role: "repeater", Lat: &latB, Lon: &lonB, RxTime: recent, IngestNow: recent,
 	})
 
@@ -67,7 +67,7 @@ func TestHandleNodePaths_AnchorBiasInconsistency_Issue1278(t *testing.T) {
 	// canonical because it has the longer path_json. Its resolved_path
 	// picks nodeGPS for "c0", NOT nodeNoGPS.
 	resolvedEE := "ee00000000000000000000000000000000000000000000000000000000000000"
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: resolvedEE, Name: "NodeEE", Role: "repeater", RxTime: recent, IngestNow: recent,
 	})
 	mustInsertUnobservedTestObservation(t, ctx, db, txID, recent, 0, 0,

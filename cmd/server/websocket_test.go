@@ -2,12 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/websocket"
 )
@@ -235,7 +235,7 @@ func TestPollerBroadcastsNewData(t *testing.T) {
 	defer poller.Stop()
 	time.Sleep(100 * time.Millisecond)
 
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "ee11ff22aabb3344",
 		RawHex:      "EEFF",
 		RouteType:   types.RouteFlood,
@@ -244,7 +244,7 @@ func TestPollerBroadcastsNewData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert tx: %v", err)
 	}
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    &obsIdx,
 		SNR:            fptr(5.0),
@@ -327,7 +327,7 @@ func TestPollerBroadcastsMultipleObservations(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	const hash = "57a2b0000000237a"
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        hash,
 		RawHex:      "FACE",
 		RouteType:   types.RouteFlood,
@@ -384,7 +384,7 @@ func TestPollerBroadcastsMultipleObservations(t *testing.T) {
 	observers := make(map[string]bool)
 	for _, o := range observations {
 		idx := o.observerIdx
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    &idx,
 			SNR:            fptr(o.snr),
@@ -418,7 +418,7 @@ func TestIngestNewObservationsBroadcast(t *testing.T) {
 	obsIdx2 := seedObserver(t, db, padKey("0b52"), "GNT", now)
 
 	const hash = "abc123def4567890"
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        hash,
 		RawHex:      "0a1b2c",
 		RouteType:   types.RouteFlood,
@@ -429,7 +429,7 @@ func TestIngestNewObservationsBroadcast(t *testing.T) {
 		t.Fatalf("insert tx: %v", err)
 	}
 	idx1 := obsIdx1
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    &idx1,
 		SNR:            fptr(12.5),
@@ -458,7 +458,7 @@ func TestIngestNewObservationsBroadcast(t *testing.T) {
 	}
 
 	idx2 := obsIdx2
-	_, inserted, err = db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err = db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    &idx2,
 		SNR:            fptr(6.0),
@@ -472,7 +472,7 @@ func TestIngestNewObservationsBroadcast(t *testing.T) {
 	if !inserted {
 		t.Fatalf("expected new observation 1 to be inserted for tx %d", txID)
 	}
-	_, inserted, err = db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err = db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    &idx1,
 		SNR:            fptr(5.0),

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"maps"
 	"math"
@@ -199,13 +201,13 @@ func TestIngestNewFromDB(t *testing.T) {
 		t.Fatalf("GetObserverID: %v", err)
 	}
 	now := time.Now().UTC()
-	newTxID := dbtest.TxWithObservation(t, db, obsIdx, database.TransmissionInput{
+	newTxID := dbtest.TxWithObservation(t, db, obsIdx, transmissions.Input{
 		RawHex:      "EEFF",
 		Hash:        "newhash123456abcd",
 		RouteType:   types.RouteType(1),
 		PayloadType: types.PayloadType(4),
 		DecodedJSON: `{"pubKey":"aabbccdd11223344","type":"ADVERT"}`,
-		Advert:      &database.NodeInput{PublicKey: "aabbccdd11223344", Name: "TestRepeater", Role: "repeater", RxTime: now, IngestNow: now},
+		Advert:      &nodes.Input{PublicKey: "aabbccdd11223344", Name: "TestRepeater", Role: "repeater", RxTime: now, IngestNow: now},
 	}, now, 10.0, -92, "cc")
 
 	// Ingest
@@ -590,8 +592,8 @@ func TestGetChannelMessagesDedupe(t *testing.T) {
 	}
 
 	const decoded = `{"type":"CHAN","channel":"#test","text":"Hello: World","sender":"TestUser"}`
-	channelTx := func(hash, rawHex string) database.TransmissionInput {
-		return database.TransmissionInput{
+	channelTx := func(hash, rawHex string) transmissions.Input {
+		return transmissions.Input{
 			RawHex:      rawHex,
 			Hash:        hash,
 			RouteType:   types.RouteType(1),
@@ -1001,7 +1003,7 @@ func TestPollerStartWithStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetObserverID: %v", err)
 	}
-	newTxID := dbtest.TxWithObservation(t, db, obsIdx, database.TransmissionInput{
+	newTxID := dbtest.TxWithObservation(t, db, obsIdx, transmissions.Input{
 		RawHex:      "FFEE",
 		Hash:        "pollerhash12345678",
 		RouteType:   types.RouteType(1),
@@ -1097,7 +1099,7 @@ func TestGetObserverPacketCounts(t *testing.T) {
 	dbtest.Observer(t, db, "obsc", "Obs C", "SEA", now, now) // no observations
 
 	seed := func(hash string, observer int64, at time.Time) {
-		dbtest.TxWithObservation(t, db, observer, database.TransmissionInput{
+		dbtest.TxWithObservation(t, db, observer, transmissions.Input{
 			RawHex: hash, Hash: hash,
 			RouteType: types.RouteType(1), PayloadType: types.PayloadType(4),
 			DecodedJSON: `{}`,
@@ -2253,7 +2255,7 @@ func TestStoreGetAnalyticsChannelsNumericHash(t *testing.T) {
 	}
 
 	grpTx := func(hash, rawHex, decoded string, snr, rssi float64) {
-		dbtest.TxWithObservation(t, db, obsIdx, database.TransmissionInput{
+		dbtest.TxWithObservation(t, db, obsIdx, transmissions.Input{
 			RawHex:      rawHex,
 			Hash:        hash,
 			RouteType:   types.RouteType(1),
@@ -3195,7 +3197,7 @@ func TestAnalyticsHashSizesZeroHopSkip(t *testing.T) {
 	// First: a flood advert with hashSize=2 (reliable, multi-hop)
 	// header 0x11 = route_type 1 (flood), payload_type 4
 	// pathByte 0x41 = hashSize bits 01 → size 2, hop_count 1
-	dbtest.TxWithObservation(t, db, obsIdx, database.TransmissionInput{
+	dbtest.TxWithObservation(t, db, obsIdx, transmissions.Input{
 		RawHex:      "1141aabbccdd",
 		Hash:        "az_flood",
 		RouteType:   types.RouteType(1),
@@ -3333,7 +3335,7 @@ func TestGetChannelMessagesDedupeRepeats(t *testing.T) {
 	obs2 := dbtest.Observer(t, db, "obs2", "Obs2", "LAX", firstSeen, recent)
 
 	chanTx := func(observer int64, hash, rawHex, decoded string, snr, rssi float64, hops ...string) int64 {
-		return dbtest.TxWithObservation(t, db, observer, database.TransmissionInput{
+		return dbtest.TxWithObservation(t, db, observer, transmissions.Input{
 			RawHex:      rawHex,
 			Hash:        hash,
 			RouteType:   types.RouteType(1),
@@ -3348,7 +3350,7 @@ func TestGetChannelMessagesDedupeRepeats(t *testing.T) {
 
 	// ...and again by obs2: the same transmission, a second observation.
 	snr, rssi := 11.0, -89.0
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: aliceID,
 		ObserverIdx:    &obs2,
 		SNR:            &snr,
@@ -3679,7 +3681,7 @@ func TestIngestNewFromDBDuplicateObs(t *testing.T) {
 		t.Fatalf("read existing path hash: %v", err)
 	}
 	snr, rssi := 11.0, -89.0
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: newTxID,
 		ObserverIdx:    &observerID,
 		SNR:            &snr,
@@ -3743,7 +3745,7 @@ func TestIngestNewObservations(t *testing.T) {
 
 	// Simulate a new observation arriving for the existing transmission AFTER
 	// the poller has already advanced past its transmission ID
-	observer3, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observer3, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        strings.Repeat("c", 64),
 		Name:      ptr("Observer Three"),
 		IATA:      "LAX",
@@ -3812,7 +3814,7 @@ func TestIngestNewObservations(t *testing.T) {
 
 		before := mustGetMaxObservationID(t, db, ctx)
 		snr, rssi := 12.5, -90.0
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: int64(initialTx.ID),
 			ObserverIdx:    &observer1,
 			SNR:            &snr,
@@ -3887,7 +3889,7 @@ func TestHandleNodeAnalyticsNameless(t *testing.T) {
 
 	// Insert a node without a name
 	lat, lon := 37.5, -122.0
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: "nameless_node_pk_1",
 		Role:      "repeater",
 		Lat:       &lat,
@@ -4475,7 +4477,7 @@ func TestIngestTraceBroadcastIncludesPath(t *testing.T) {
 	newTxID := mustCreateTestTransmission(t, ctx, db, testTransmission(
 		traceHex, "tracehash683test", "", types.RouteFlood, types.PayloadTRACE, "",
 	), now)
-	observerID, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	observerID, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        strings.Repeat("a", 64),
 		Name:      ptr("Observer One"),
 		IATA:      "SJC",

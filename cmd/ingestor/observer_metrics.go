@@ -3,16 +3,15 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"time"
-
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 // InsertMetrics inserts a metrics sample for an observer using ingestor wall clock.
 func (s *Store) InsertMetrics(ctx context.Context, data *MetricsData) error {
 	ts := RoundToInterval(time.Now().UTC(), s.sampleIntervalSec)
 
-	err := s.db.CreateOrUpdateObserverMetrics(ctx, database.ObserverMetricsInput{
+	err := s.db.CreateOrUpdateObserverMetrics(ctx, observers.MetricsInput{
 		ObserverID:  data.ObserverID,
 		Timestamp:   ts,
 		NoiseFloor:  data.NoiseFloor,

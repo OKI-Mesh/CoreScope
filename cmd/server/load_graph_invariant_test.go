@@ -1,10 +1,9 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"testing"
 	"time"
-
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 // TestLoadChunked_LoadsTheNeighborGraphWhenNoneIsLoaded pins the startup-ordering
@@ -19,7 +18,7 @@ func TestLoadChunked_LoadsTheNeighborGraphWhenNoneIsLoaded(t *testing.T) {
 
 	nodeA, nodeB := paddedKey("aaaa0001"), paddedKey("bbbb0002")
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{PublicKey: nodeA, Name: "A", Role: "repeater", RxTime: at, IngestNow: at}); err != nil {
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{PublicKey: nodeA, Name: "A", Role: "repeater", RxTime: at, IngestNow: at}); err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
 	observer := mustCreateTestObserver(t, ctx, db, nodeB, "B", "", at)

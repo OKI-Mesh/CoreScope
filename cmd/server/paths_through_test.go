@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -52,10 +53,10 @@ func TestHandleNodePaths_PrefixCollisionExclusion(t *testing.T) {
 
 	latA, lonA := 0.0, 0.0
 	latB, lonB := 37.5, -122.0
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: nodeAPK, Name: "NodeA", Role: "repeater", Lat: &latA, Lon: &lonA, RxTime: recent, IngestNow: recent,
 	})
-	mustCreateTestNode(t, ctx, db, database.NodeInput{
+	mustCreateTestNode(t, ctx, db, nodes.Input{
 		PublicKey: nodeBPK, Name: "NodeB", Role: "repeater", Lat: &latB, Lon: &lonB, RxTime: recent, IngestNow: recent,
 	})
 

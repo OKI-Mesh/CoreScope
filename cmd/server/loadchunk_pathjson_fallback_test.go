@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
@@ -25,13 +27,13 @@ func seedPathJSONNoResolvedPath(t *testing.T, db *database.DB, relayPubkey, hopP
 	now := time.Now().UTC()
 	observerID := mustCreateTestObserver(t, ctx, db, "obs1", "Obs1", "", now)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: relayPubkey, Name: "Relay One", Role: "repeater", RxTime: now, IngestNow: now,
 	}); err != nil {
 		t.Fatalf("create relay node: %v", err)
 	}
 
-	txID := mustCreateTestTransmission(t, ctx, db, database.TransmissionInput{
+	txID := mustCreateTestTransmission(t, ctx, db, transmissions.Input{
 		RawHex: "aa", Hash: "hashpjf_1", RouteType: types.RouteFlood,
 		PayloadType: types.PayloadADVERT, DecodedJSON: `{}`,
 	}, firstSeen)

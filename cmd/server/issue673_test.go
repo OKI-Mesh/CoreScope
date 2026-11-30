@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func setupIssue673Store(t *testing.T) (*PacketStore, *database.DB) {
 	t.Helper()
 	db := setupTestDB(t)
 	now := time.Now().UTC()
-	if err := db.CreateOrUpdateNode(t.Context(), database.NodeInput{
+	if err := db.CreateOrUpdateNode(t.Context(), nodes.Input{
 		PublicKey: issue673NodePK, Name: "Quail Hollow Park", Role: "repeater",
 		RxTime: now, IngestNow: now,
 	}); err != nil {

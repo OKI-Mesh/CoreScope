@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +12,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/gorilla/mux"
 )
 
@@ -33,7 +35,7 @@ func TestHandleNodePaths_HopName_CanonicalPathShowsTarget_1144(t *testing.T) {
 	siblingPK := "37bb0000" + strings.Repeat("b", 56)
 	observerKey := scopeKey(20)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: targetPK,
 		Name:      "CJS SF Mission",
 		Role:      "repeater",
@@ -44,7 +46,7 @@ func TestHandleNodePaths_HopName_CanonicalPathShowsTarget_1144(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed target node: %v", err)
 	}
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: siblingPK,
 		Name:      "Templeton Hills",
 		Role:      "repeater",
@@ -56,7 +58,7 @@ func TestHandleNodePaths_HopName_CanonicalPathShowsTarget_1144(t *testing.T) {
 		t.Fatalf("seed sibling node: %v", err)
 	}
 
-	obsIdx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obsIdx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        observerKey,
 		Name:      ptr("Paths Observer"),
 		IATA:      "SFO",
@@ -68,7 +70,7 @@ func TestHandleNodePaths_HopName_CanonicalPathShowsTarget_1144(t *testing.T) {
 		t.Fatalf("seed observer: %v", err)
 	}
 
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        "1144a1b2c3d4e5f6",
 		RawHex:      "aa",
 		RouteType:   1,
@@ -79,7 +81,7 @@ func TestHandleNodePaths_HopName_CanonicalPathShowsTarget_1144(t *testing.T) {
 		t.Fatalf("seed transmission: %v", err)
 	}
 
-	_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+	_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    iptr64(obsIdx),
 		SNR:            fptr(5.0),

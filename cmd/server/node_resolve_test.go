@@ -2,12 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/gorilla/mux"
 )
 
@@ -24,7 +24,7 @@ func TestResolvePrefix(t *testing.T) {
 	db := setupTestDB(t)
 	now := time.Now().UTC()
 
-	for _, n := range []database.NodeInput{
+	for _, n := range []nodes.Input{
 		{PublicKey: "efef7943505052b47f1809488ea4b4d3942d4ed72d2b1953b90a9f5e62a65fb5", Name: "NodeUnique", Role: "repeater", RxTime: now, IngestNow: now},
 		{PublicKey: "aabb110000000000000000000000000000000000000000000000000000000000", Name: "NodeA", Role: "repeater", RxTime: now, IngestNow: now},
 		{PublicKey: "aabb220000000000000000000000000000000000000000000000000000000000", Name: "NodeB", Role: "repeater", RxTime: now, IngestNow: now},
@@ -73,7 +73,7 @@ func TestResolvePrefixHidesBlacklistedAndHidden(t *testing.T) {
 	const blPK = "bbcc110000000000000000000000000000000000000000000000000000000000"
 	const hidPK = "ddee220000000000000000000000000000000000000000000000000000000000"
 
-	for _, n := range []database.NodeInput{
+	for _, n := range []nodes.Input{
 		{PublicKey: blPK, Name: "BlacklistedNode", Role: "repeater", RxTime: now, IngestNow: now},
 		{PublicKey: hidPK, Name: "🚫HiddenNode", Role: "repeater", RxTime: now, IngestNow: now},
 	} {

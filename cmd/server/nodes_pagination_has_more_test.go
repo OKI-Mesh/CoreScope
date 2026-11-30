@@ -3,13 +3,13 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/gorilla/mux"
 )
 
@@ -45,7 +45,7 @@ func TestNodesHasMoreSurvivesPostLimitFiltering(t *testing.T) {
 		case 4:
 			name = "🚫 hidden-4"
 		}
-		if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+		if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 			PublicKey: scopeKey(0xdead0000 + i),
 			Name:      name,
 			Role:      "repeater",

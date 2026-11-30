@@ -2,11 +2,11 @@ package database_test
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -200,7 +200,7 @@ func TestTransmissionHashSizeColumnMatchesRawFrameHashSize(t *testing.T) {
 	for _, route := range routes {
 		for _, rawHex := range frames {
 			n++
-			id, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+			id, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 				Hash: fmt.Sprintf("%04x", n), RawHex: rawHex, RouteType: route, PayloadType: types.PayloadType(4), DecodedJSON: "{}"}, rx)
 			if err != nil {
 				t.Fatalf("route %d frame %q: %v", route, rawHex, err)

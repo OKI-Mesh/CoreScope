@@ -7,12 +7,13 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http/httptest"
 	"sort"
 	"testing"
 	"time"
-
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 func iptr64(i int64) *int64 { return &i }
@@ -75,7 +76,7 @@ func TestParityWSMultiObserverGolden(t *testing.T) {
 	obs1Key := scopeKey(11)
 	obs2Key := scopeKey(12)
 
-	if err := db.CreateOrUpdateNode(ctx, database.NodeInput{
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
 		PublicKey: senderKey,
 		Name:      "Golden Sender",
 		Role:      "repeater",
@@ -87,13 +88,13 @@ func TestParityWSMultiObserverGolden(t *testing.T) {
 		t.Fatalf("seed sender node: %v", err)
 	}
 
-	obs1Idx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obs1Idx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: obs1Key, Name: ptr("Golden Obs 1"), IATA: "SJC", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {
 		t.Fatalf("seed observer 1: %v", err)
 	}
-	obs2Idx, err := db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	obs2Idx, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: obs2Key, Name: ptr("Golden Obs 2"), IATA: "SFO", Meta: nil, LastSeen: now, IngestNow: now,
 	})
 	if err != nil {
@@ -101,13 +102,13 @@ func TestParityWSMultiObserverGolden(t *testing.T) {
 	}
 
 	const goldenHash = "a1b2c3d4e5f60718"
-	txID, _, err := db.CreateOrUpdateTransmission(ctx, database.TransmissionInput{
+	txID, _, err := db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		Hash:        goldenHash,
 		RawHex:      "beef",
 		RouteType:   1,
 		PayloadType: 4,
 		DecodedJSON: `{"pubKey":"` + senderKey + `","type":"ADVERT"}`,
-		Advert:      &database.NodeInput{PublicKey: senderKey, Name: "sender", Role: "repeater", RxTime: now, IngestNow: now},
+		Advert:      &nodes.Input{PublicKey: senderKey, Name: "sender", Role: "repeater", RxTime: now, IngestNow: now},
 	}, now)
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
@@ -126,7 +127,7 @@ func TestParityWSMultiObserverGolden(t *testing.T) {
 		{obs1Idx, 7.0, -96, now.Add(2 * time.Second), []string{"aa", "bb", "cc"}, "ph3"},
 	}
 	for i, o := range observations {
-		_, inserted, err := db.InsertObservationWithHops(ctx, database.ObservationInput{
+		_, inserted, err := db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
 			TransmissionID: txID,
 			ObserverIdx:    iptr64(o.observerIdx),
 			SNR:            fptr(o.snr),

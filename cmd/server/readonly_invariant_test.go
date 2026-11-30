@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgtest"
 )
 
@@ -145,7 +145,7 @@ func TestOpenDBIsReadOnly(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	now := time.Now().UTC()
-	_, err = db.CreateOrUpdateObserver(ctx, database.ObserverInput{
+	_, err = db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID:        "0f0f0f0f",
 		Name:      ptr("should not be written"),
 		IATA:      "CVG",

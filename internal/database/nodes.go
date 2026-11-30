@@ -35,17 +35,6 @@ type NodeListParams struct {
 	ExcludeNamePrefixes []string   // hide nodes whose name starts with any of these (#1181)
 }
 
-type NodeInput struct {
-	PublicKey    string
-	Name         string
-	Role         types.NodeRole
-	Lat, Lon     *float64
-	BatteryMv    *int      // telemetry the advert carried; recorded in node_history, not on the node
-	TemperatureC *float64  // same
-	RxTime       time.Time // envelope/receive time
-	IngestNow    time.Time // wall clock; caps how far last_seen may advance
-}
-
 type NodeLocation struct {
 	PublicKey string
 	Lat, Lon  float64
@@ -108,7 +97,7 @@ func normalizeKeys(keys []string) []string {
 
 // CreateOrUpdateNode inserts a node or updates its name, role, position and
 // last_seen. last_seen never advances past IngestNow.
-func (db *DB) CreateOrUpdateNode(ctx context.Context, n NodeInput) error {
+func (db *DB) CreateOrUpdateNode(ctx context.Context, n nodes.Input) error {
 	if n.IngestNow.IsZero() {
 		n.IngestNow = time.Now().UTC()
 	}
