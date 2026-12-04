@@ -2,10 +2,10 @@ package database_test
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 )
 
@@ -14,7 +14,7 @@ func TestListDroppedPackets_LimitDefaultsAndClamps_DB(t *testing.T) {
 	ctx := t.Context()
 
 	for i := range 501 {
-		dp := database.DroppedPacket{Hash: fmt.Sprintf("h%03d", i), Reason: "bad_hash"}
+		dp := transmissions.Dropped{Hash: fmt.Sprintf("h%03d", i), Reason: "bad_hash"}
 		if err := db.InsertDroppedPacket(ctx, dp); err != nil {
 			t.Fatal(err)
 		}

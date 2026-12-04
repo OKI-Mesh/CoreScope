@@ -72,18 +72,18 @@ func TestListTransmissionsChunk_PagingAndBounds_DB(t *testing.T) {
 	at := func(h int) *time.Time { return ptr(base.Add(time.Duration(h) * time.Hour)) }
 	cases := []struct {
 		name string
-		q    database.ChunkQuery
+		q    transmissions.ChunkQuery
 		want []int64
 	}{
-		{"everything in id order", database.ChunkQuery{Limit: 10}, ids},
-		{"after id is exclusive", database.ChunkQuery{AfterID: ids[1], Limit: 10}, ids[2:]},
-		{"limit caps from the start", database.ChunkQuery{Limit: 2}, ids[:2]},
-		{"since is inclusive", database.ChunkQuery{Since: at(1), Limit: 10}, ids[1:]},
-		{"until is exclusive", database.ChunkQuery{Until: at(3), Limit: 10}, ids[:3]},
-		{"since and until together", database.ChunkQuery{Since: at(1), Until: at(3), Limit: 10}, ids[1:3]},
-		{"after id with limit", database.ChunkQuery{AfterID: ids[0], Limit: 2}, ids[1:3]},
-		{"zero limit returns nothing", database.ChunkQuery{Limit: 0}, []int64{}},
-		{"after the last id", database.ChunkQuery{AfterID: ids[3], Limit: 10}, []int64{}},
+		{"everything in id order", transmissions.ChunkQuery{Limit: 10}, ids},
+		{"after id is exclusive", transmissions.ChunkQuery{AfterID: ids[1], Limit: 10}, ids[2:]},
+		{"limit caps from the start", transmissions.ChunkQuery{Limit: 2}, ids[:2]},
+		{"since is inclusive", transmissions.ChunkQuery{Since: at(1), Limit: 10}, ids[1:]},
+		{"until is exclusive", transmissions.ChunkQuery{Until: at(3), Limit: 10}, ids[:3]},
+		{"since and until together", transmissions.ChunkQuery{Since: at(1), Until: at(3), Limit: 10}, ids[1:3]},
+		{"after id with limit", transmissions.ChunkQuery{AfterID: ids[0], Limit: 2}, ids[1:3]},
+		{"zero limit returns nothing", transmissions.ChunkQuery{Limit: 0}, []int64{}},
+		{"after the last id", transmissions.ChunkQuery{AfterID: ids[3], Limit: 10}, []int64{}},
 	}
 	for _, c := range cases {
 		got, err := db.ListTransmissionsChunk(t.Context(), c.q)
@@ -101,7 +101,7 @@ func TestListTransmissionsChunk_PagingAndBounds_DB(t *testing.T) {
 
 func TestListTransmissionsChunk_NegativeLimitIsAnError_DB(t *testing.T) {
 	db := newDB(t)
-	got, err := db.ListTransmissionsChunk(t.Context(), database.ChunkQuery{Limit: -1})
+	got, err := db.ListTransmissionsChunk(t.Context(), transmissions.ChunkQuery{Limit: -1})
 	if err == nil {
 		t.Fatal("want an error for a negative limit")
 	}
@@ -115,7 +115,7 @@ func TestListTransmissionsChunk_Fields_DB(t *testing.T) {
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	ids := seedLoadTransmissions(t, db, base)
 
-	got, err := db.ListTransmissionsChunk(t.Context(), database.ChunkQuery{Limit: 1})
+	got, err := db.ListTransmissionsChunk(t.Context(), transmissions.ChunkQuery{Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,16 +152,16 @@ func TestListTransmissionsChunk_BoundsUseLastSeenWhenSet_DB(t *testing.T) {
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	ids := seedLoadTransmissions(t, db, base)
 
-	if _, err := db.Pool().Exec(t.Context(), `UPDATE transmissions SET last_seen = first_seen`); err != nil {
+	if _, err := db.Conn().Pool().Exec(t.Context(), `UPDATE transmissions SET last_seen = first_seen`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool().Exec(t.Context(),
+	if _, err := db.Conn().Pool().Exec(t.Context(),
 		`UPDATE transmissions SET last_seen = $1 WHERE id = $2`, base.Add(5*time.Hour), ids[0]); err != nil {
 		t.Fatal(err)
 	}
 
 	since := base.Add(4 * time.Hour)
-	got, err := db.ListTransmissionsChunk(t.Context(), database.ChunkQuery{Since: &since, Limit: 10})
+	got, err := db.ListTransmissionsChunk(t.Context(), transmissions.ChunkQuery{Since: &since, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestListTransmissionsChunk_BoundsUseLastSeenWhenSet_DB(t *testing.T) {
 	}
 
 	until := base.Add(time.Hour)
-	got, err = db.ListTransmissionsChunk(t.Context(), database.ChunkQuery{Until: &until, Limit: 10})
+	got, err = db.ListTransmissionsChunk(t.Context(), transmissions.ChunkQuery{Until: &until, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestCountTransmissionsSince_MatchesChunkBounds_DB(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		chunk, err := db.ListTransmissionsChunk(t.Context(), database.ChunkQuery{Since: since, Limit: 100})
+		chunk, err := db.ListTransmissionsChunk(t.Context(), transmissions.ChunkQuery{Since: since, Limit: 100})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

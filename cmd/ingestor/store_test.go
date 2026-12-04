@@ -68,7 +68,7 @@ func TestOpenStore(t *testing.T) {
 	defer s.Close()
 
 	// Table and view existence are covered by TestGooseMigrationsAppliedOnFreshDB.
-	if err := s.db.Pool().Ping(t.Context()); err != nil {
+	if err := s.db.Conn().Pool().Ping(t.Context()); err != nil {
 		t.Fatalf("store opened but the pool can't reach the database: %v", err)
 	}
 }
@@ -1051,7 +1051,7 @@ func TestLoadTestThroughput(t *testing.T) {
 	t.Logf("=== LOAD TEST RESULTS ===")
 	t.Logf("Messages:     %d (%d goroutines × %d each)", totalMessages, goroutines, perGoroutine)
 	t.Logf("Writes/msg:   4 (InsertTx + UpsertNode + IncrAdvertCount + UpsertObserver)")
-	t.Logf("Pool:         max %d connections", s.db.Pool().Config().MaxConns)
+	t.Logf("Pool:         max %d connections", s.db.Conn().Pool().Config().MaxConns)
 	t.Logf("Duration:     %s", elapsed.Round(time.Millisecond))
 	t.Logf("Throughput:   %.1f msgs/sec (%.1f writes/sec)", msgsPerSec, msgsPerSec*4)
 	t.Logf("Latency p50:  %s", pct(50).Round(time.Microsecond))

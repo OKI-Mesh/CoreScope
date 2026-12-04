@@ -34,7 +34,7 @@ func newPacketStoreForTest(t testing.TB, db *database.DB) *PacketStore {
 	return store
 }
 
-func mustQueryPackets(t *testing.T, store *PacketStore, ctx context.Context, query database.PacketQuery) *api.PacketListResponse {
+func mustQueryPackets(t *testing.T, store *PacketStore, ctx context.Context, query transmissions.PacketQuery) *api.PacketListResponse {
 	t.Helper()
 	result, err := store.QueryPackets(ctx, query)
 	if err != nil {
@@ -52,7 +52,7 @@ func mustQueryMultiNodePackets(t *testing.T, store *PacketStore, ctx context.Con
 	return result
 }
 
-func mustQueryGroupedPackets(t *testing.T, store *PacketStore, ctx context.Context, query database.PacketQuery) *api.GroupedPacketListResponse {
+func mustQueryGroupedPackets(t *testing.T, store *PacketStore, ctx context.Context, query transmissions.PacketQuery) *api.GroupedPacketListResponse {
 	t.Helper()
 	result, err := store.QueryGroupedPackets(ctx, query)
 	if err != nil {
@@ -521,14 +521,14 @@ func TestTransmissionsForObserverIndex(t *testing.T) {
 	}
 
 	// Query packets for an observer — hits the byObserver index
-	result := mustQueryPackets(t, store, ctx, database.PacketQuery{Limit: 50, Observers: []string{"obs1"}, Order: "DESC"})
+	result := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Limit: 50, Observers: []string{"obs1"}, Order: "DESC"})
 	if result.Total < 1 {
 		t.Errorf("expected >=1 packets for obs1, got %d", result.Total)
 	}
 
 	// Query with observer + type (uses from != nil path in transmissionsForObserver)
 	pt := 4
-	result2 := mustQueryPackets(t, store, ctx, database.PacketQuery{Limit: 50, Observers: []string{"obs1"}, Type: &pt, Order: "DESC"})
+	result2 := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Limit: 50, Observers: []string{"obs1"}, Type: &pt, Order: "DESC"})
 	if result2.Total < 1 {
 		t.Errorf("expected >=1 filtered packets, got %d", result2.Total)
 	}
@@ -1286,35 +1286,35 @@ func TestStoreQueryPacketsEdgeCases(t *testing.T) {
 	}
 
 	t.Run("hash filter", func(t *testing.T) {
-		result := mustQueryPackets(t, store, ctx, database.PacketQuery{Hash: "abc123def4567890", Limit: 50, Order: "DESC"})
+		result := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Hash: "abc123def4567890", Limit: 50, Order: "DESC"})
 		if result.Total != 1 {
 			t.Errorf("expected 1, got %d", result.Total)
 		}
 	})
 
 	t.Run("non-existent hash", func(t *testing.T) {
-		result := mustQueryPackets(t, store, ctx, database.PacketQuery{Hash: "0000000000000000", Limit: 50, Order: "DESC"})
+		result := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Hash: "0000000000000000", Limit: 50, Order: "DESC"})
 		if result.Total != 0 {
 			t.Errorf("expected 0, got %d", result.Total)
 		}
 	})
 
 	t.Run("ASC order", func(t *testing.T) {
-		result := mustQueryPackets(t, store, ctx, database.PacketQuery{Limit: 50, Order: "ASC"})
+		result := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Limit: 50, Order: "ASC"})
 		if result.Total < 1 {
 			t.Error("expected results")
 		}
 	})
 
 	t.Run("offset beyond end", func(t *testing.T) {
-		result := mustQueryPackets(t, store, ctx, database.PacketQuery{Limit: 50, Offset: 9999, Order: "DESC"})
+		result := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Limit: 50, Offset: 9999, Order: "DESC"})
 		if len(result.Packets) != 0 {
 			t.Errorf("expected 0, got %d", len(result.Packets))
 		}
 	})
 
 	t.Run("node filter with index", func(t *testing.T) {
-		result := mustQueryPackets(t, store, ctx, database.PacketQuery{Node: "aabbccdd11223344", Limit: 50, Order: "DESC"})
+		result := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Node: "aabbccdd11223344", Limit: 50, Order: "DESC"})
 		if result.Total < 1 {
 			t.Error("expected >=1")
 		}
@@ -1322,7 +1322,7 @@ func TestStoreQueryPacketsEdgeCases(t *testing.T) {
 
 	t.Run("route filter", func(t *testing.T) {
 		rt := 1
-		result := mustQueryPackets(t, store, ctx, database.PacketQuery{Route: &rt, Limit: 50, Order: "DESC"})
+		result := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Route: &rt, Limit: 50, Order: "DESC"})
 		if result.Total < 1 {
 			t.Error("expected >=1")
 		}
@@ -1330,7 +1330,7 @@ func TestStoreQueryPacketsEdgeCases(t *testing.T) {
 
 	t.Run("since filter", func(t *testing.T) {
 		since := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-		result := mustQueryPackets(t, store, ctx, database.PacketQuery{FirstSeenAfter: &since, Limit: 50, Order: "DESC"})
+		result := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{FirstSeenAfter: &since, Limit: 50, Order: "DESC"})
 		if result.Total < 1 {
 			t.Error("expected >=1")
 		}
@@ -1338,7 +1338,7 @@ func TestStoreQueryPacketsEdgeCases(t *testing.T) {
 
 	t.Run("until filter", func(t *testing.T) {
 		until := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
-		result := mustQueryPackets(t, store, ctx, database.PacketQuery{FirstSeenBefore: &until, Limit: 50, Order: "DESC"})
+		result := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{FirstSeenBefore: &until, Limit: 50, Order: "DESC"})
 		if result.Total < 1 {
 			t.Error("expected >=1")
 		}
@@ -1737,7 +1737,7 @@ func TestTxPacket(t *testing.T) {
 		PathJSON:         `["aa"]`,
 		Direction:        "RX",
 	}
-	p := txPacket(tx, database.ResolvedPaths{}, false)
+	p := txPacket(tx, transmissions.ResolvedPaths{}, false)
 	if p.Id != 1 {
 		t.Error("expected id 1")
 	}
@@ -1761,13 +1761,13 @@ func TestTxPacketLazyObservations(t *testing.T) {
 	}
 
 	// Not requested: no observations
-	p := txPacket(tx, database.ResolvedPaths{}, false)
+	p := txPacket(tx, transmissions.ResolvedPaths{}, false)
 	if p.Observations != nil {
 		t.Error("txPacket without includeObservations should not include observations")
 	}
 
 	// Requested: observations included
-	p = txPacket(tx, database.ResolvedPaths{}, true)
+	p = txPacket(tx, transmissions.ResolvedPaths{}, true)
 	if p.Observations == nil {
 		t.Fatal("txPacket with includeObservations should include observations")
 	}
@@ -1817,7 +1817,7 @@ func TestStoreGetTimestamps(t *testing.T) {
 func observerIDByPubkey(t *testing.T, db *database.DB, pubkey string) int64 {
 	t.Helper()
 	var id int64
-	if err := db.SQL().QueryRowContext(t.Context(), `SELECT id FROM observers WHERE pubkey = $1`, pubkey).Scan(&id); err != nil {
+	if err := db.Conn().SQL().QueryRowContext(t.Context(), `SELECT id FROM observers WHERE pubkey = $1`, pubkey).Scan(&id); err != nil {
 		t.Fatalf("observer %q: %v", pubkey, err)
 	}
 	return id
@@ -1829,7 +1829,7 @@ func insertTestTx(t *testing.T, db *database.DB, rawHex, hash string, firstSeen 
 	ctx := t.Context()
 	var fromArg any // NULL when empty
 	if from != "" {
-		if _, err := db.SQL().ExecContext(ctx, `
+		if _, err := db.Conn().SQL().ExecContext(ctx, `
 			INSERT INTO nodes (public_key, name, role, last_seen, first_seen)
 			VALUES ($1, $1, 'repeater', $2, $2) ON CONFLICT (public_key) DO NOTHING`, from, firstSeen); err != nil {
 			t.Fatalf("seed node %s: %v", from, err)
@@ -1837,7 +1837,7 @@ func insertTestTx(t *testing.T, db *database.DB, rawHex, hash string, firstSeen 
 		fromArg = from
 	}
 	var id int64
-	if err := db.SQL().QueryRowContext(ctx, `
+	if err := db.Conn().SQL().QueryRowContext(ctx, `
 		INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, decoded_json, from_pubkey, last_seen)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $3) RETURNING id`,
 		rawHex, hash, firstSeen, routeType, payloadType, decodedJSON, fromArg).Scan(&id); err != nil {
@@ -2721,7 +2721,7 @@ func TestStoreQueryGroupedPackets(t *testing.T) {
 		t.Fatalf("LoadChunked(): %v", err)
 	}
 
-	result := mustQueryGroupedPackets(t, store, ctx, database.PacketQuery{Limit: 50, Order: "DESC"})
+	result := mustQueryGroupedPackets(t, store, ctx, transmissions.PacketQuery{Limit: 50, Order: "DESC"})
 	if result.Total < 1 {
 		t.Error("expected >=1 grouped packets")
 	}
@@ -2903,7 +2903,7 @@ func TestFilterPacketsEmptyRegion(t *testing.T) {
 	}
 
 	// Region with no observers → empty result
-	results := mustQueryPackets(t, store, ctx, database.PacketQuery{Region: "NONEXISTENT", Limit: 100})
+	results := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Region: "NONEXISTENT", Limit: 100})
 	if results.Total != 0 {
 		t.Errorf("expected 0 results for nonexistent region, got %d", results.Total)
 	}
@@ -2920,21 +2920,21 @@ func TestFilterPacketsSinceUntil(t *testing.T) {
 
 	// Since far future → empty
 	future := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
-	results := mustQueryPackets(t, store, ctx, database.PacketQuery{ObsSince: &future, Limit: 100})
+	results := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{ObsSince: &future, Limit: 100})
 	if results.Total != 0 {
 		t.Errorf("expected 0 results for far future since, got %d", results.Total)
 	}
 
 	// Until far past → empty
 	past := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
-	results = mustQueryPackets(t, store, ctx, database.PacketQuery{ObsUntil: &past, Limit: 100})
+	results = mustQueryPackets(t, store, ctx, transmissions.PacketQuery{ObsUntil: &past, Limit: 100})
 	if results.Total != 0 {
 		t.Errorf("expected 0 results for far past until, got %d", results.Total)
 	}
 
 	// Route filter
 	rt := 1
-	results = mustQueryPackets(t, store, ctx, database.PacketQuery{Route: &rt, Limit: 100})
+	results = mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Route: &rt, Limit: 100})
 	if results.Total == 0 {
 		t.Error("expected results for route_type=1 filter")
 	}
@@ -2951,13 +2951,13 @@ func TestFilterPacketsHashOnly(t *testing.T) {
 	}
 
 	// Single hash fast-path — found
-	results := mustQueryPackets(t, store, ctx, database.PacketQuery{Hash: "abc123def4567890", Limit: 100})
+	results := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Hash: "abc123def4567890", Limit: 100})
 	if results.Total != 1 {
 		t.Errorf("expected 1 result for known hash, got %d", results.Total)
 	}
 
 	// Single hash fast-path — not found
-	results = mustQueryPackets(t, store, ctx, database.PacketQuery{Hash: "0000000000000000", Limit: 100})
+	results = mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Hash: "0000000000000000", Limit: 100})
 	if results.Total != 0 {
 		t.Errorf("expected 0 results for unknown hash, got %d", results.Total)
 	}
@@ -2975,7 +2975,7 @@ func TestFilterPacketsObserverWithType(t *testing.T) {
 
 	// Observer + type filter (takes non-indexed path)
 	pt := 4
-	results := mustQueryPackets(t, store, ctx, database.PacketQuery{Observers: []string{"obs1"}, Type: &pt, Limit: 100})
+	results := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Observers: []string{"obs1"}, Type: &pt, Limit: 100})
 	_ = results // exercises the combined observer+type filter path
 }
 
@@ -2990,13 +2990,13 @@ func TestFilterPacketsNodeFilter(t *testing.T) {
 	}
 
 	// Node filter — exercises DecodedJSON containment check
-	results := mustQueryPackets(t, store, ctx, database.PacketQuery{Node: "aabbccdd11223344", Limit: 100})
+	results := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Node: "aabbccdd11223344", Limit: 100})
 	if results.Total == 0 {
 		t.Error("expected results for node filter")
 	}
 
 	// Node filter with hash combined
-	results = mustQueryPackets(t, store, ctx, database.PacketQuery{Node: "aabbccdd11223344", Hash: "abc123def4567890", Limit: 100})
+	results = mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Node: "aabbccdd11223344", Hash: "abc123def4567890", Limit: 100})
 	_ = results
 }
 
@@ -3629,7 +3629,7 @@ func TestDBQueryPacketsAllFilters(t *testing.T) {
 	rt := 1
 	since := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
-	result, _, err := db.QueryPackets(ctx, database.PacketQuery{
+	result, _, err := db.QueryPackets(ctx, transmissions.PacketQuery{
 		Limit:           50,
 		Type:            &pt,
 		Route:           &rt,
@@ -3675,7 +3675,7 @@ func TestIngestNewFromDBDuplicateObs(t *testing.T) {
 	dbtest.Observation(t, db, newTxID, observerID, now, 11, -89, hops...)
 
 	var pathHash string
-	if err := db.SQL().QueryRowContext(ctx,
+	if err := db.Conn().SQL().QueryRowContext(ctx,
 		`SELECT COALESCE(path_hash, '') FROM observations WHERE transmission_id = $1 AND observer_idx = $2 ORDER BY id LIMIT 1`,
 		newTxID, observerID).Scan(&pathHash); err != nil {
 		t.Fatalf("read existing path hash: %v", err)
@@ -3697,7 +3697,7 @@ func TestIngestNewFromDBDuplicateObs(t *testing.T) {
 	}
 
 	var rows int
-	if err := db.SQL().QueryRowContext(ctx,
+	if err := db.Conn().SQL().QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM observations WHERE transmission_id = $1`, newTxID).Scan(&rows); err != nil {
 		t.Fatalf("count observations: %v", err)
 	}
@@ -3758,7 +3758,7 @@ func TestIngestNewObservations(t *testing.T) {
 	}
 	dbtest.Observation(t, db, int64(initialTx.ID), observer3, time.Now().UTC(), 5, -100, []string{"aa", "bb", "cc"}...)
 	var inserted int
-	if err := db.SQL().QueryRowContext(ctx,
+	if err := db.Conn().SQL().QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM observations WHERE id > $1`, maxObsID).Scan(&inserted); err != nil {
 		t.Fatalf("count new observations: %v", err)
 	}
@@ -3806,7 +3806,7 @@ func TestIngestNewObservations(t *testing.T) {
 		}
 
 		var pathHash string
-		if err := db.SQL().QueryRowContext(ctx,
+		if err := db.Conn().SQL().QueryRowContext(ctx,
 			`SELECT COALESCE(path_hash, '') FROM observations WHERE transmission_id = $1 AND observer_idx = $2 ORDER BY id LIMIT 1`,
 			initialTx.ID, observer1).Scan(&pathHash); err != nil {
 			t.Fatalf("read existing path hash: %v", err)
@@ -3949,10 +3949,10 @@ func TestStoreQueryPacketsRegionFilter(t *testing.T) {
 		t.Fatalf("LoadChunked(): %v", err)
 	}
 
-	result := mustQueryPackets(t, store, ctx, database.PacketQuery{Region: "SJC", Limit: 50, Order: "DESC"})
+	result := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Region: "SJC", Limit: 50, Order: "DESC"})
 	_ = result
 
-	result2 := mustQueryPackets(t, store, ctx, database.PacketQuery{Region: "NONEXIST", Limit: 50, Order: "DESC"})
+	result2 := mustQueryPackets(t, store, ctx, transmissions.PacketQuery{Region: "NONEXIST", Limit: 50, Order: "DESC"})
 	if result2.Total != 0 {
 		t.Errorf("expected 0 for non-existent region, got %d", result2.Total)
 	}

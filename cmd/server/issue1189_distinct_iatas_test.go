@@ -1,12 +1,12 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -42,7 +42,7 @@ func TestQueryGroupedPacketsReturnsDistinctIATAs(t *testing.T) {
 	dbtest.Observation(t, db, txID, observerB, recent.Add(-30*time.Second), 8, -90, []string{"aa"}...)
 	dbtest.Observation(t, db, txID, observerC, recent.Add(-60*time.Second), 5, -95, []string{"aa"}...)
 
-	rows, total, err := db.QueryGroupedPackets(ctx, database.PacketQuery{Limit: 50})
+	rows, total, err := db.QueryGroupedPackets(ctx, transmissions.PacketQuery{Limit: 50})
 	if err != nil {
 		t.Fatalf("QueryGroupedPackets: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestQueryGroupedPacketsDistinctIATAsEmptyWhenNoIATA(t *testing.T) {
 	), now)
 	dbtest.Observation(t, db, txID, observerID, recent, 10, -85, nil...)
 
-	rows, total, err := db.QueryGroupedPackets(ctx, database.PacketQuery{Limit: 50})
+	rows, total, err := db.QueryGroupedPackets(ctx, transmissions.PacketQuery{Limit: 50})
 	if err != nil {
 		t.Fatalf("QueryGroupedPackets: %v", err)
 	}

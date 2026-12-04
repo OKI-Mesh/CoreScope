@@ -59,7 +59,7 @@ func TestInsertClientReception_DedupesOnKey_DB(t *testing.T) {
 	}
 
 	var rssi int
-	if err := db.SQL().QueryRowContext(ctx,
+	if err := db.Conn().SQL().QueryRowContext(ctx,
 		`SELECT rssi FROM client_receptions WHERE rx_pubkey = $1 AND heard_key = $2 AND rx_at = $3`,
 		"rxa", "a1b2", base).Scan(&rssi); err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func TestInsertClientReception_NullableSignalFields_DB(t *testing.T) {
 	}
 
 	var rssiNull, snrNull, accNull bool
-	if err := db.SQL().QueryRowContext(ctx,
+	if err := db.Conn().SQL().QueryRowContext(ctx,
 		`SELECT rssi IS NULL, snr IS NULL, pos_acc_m IS NULL FROM client_receptions WHERE rx_pubkey = $1`,
 		"rxa").Scan(&rssiNull, &snrNull, &accNull); err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestInsertClientRfSample_DedupesAndKeepsMissingCountersNull_DB(t *testing.T
 
 	var uptime int64
 	var recvErrorsNull, errorsNull bool
-	if err := db.SQL().QueryRowContext(ctx,
+	if err := db.Conn().SQL().QueryRowContext(ctx,
 		`SELECT uptime_secs, recv_errors IS NULL, errors IS NULL FROM client_rf_samples WHERE rx_pubkey = $1 AND sampled_at = $2`,
 		"rxa", base).Scan(&uptime, &recvErrorsNull, &errorsNull); err != nil {
 		t.Fatal(err)
@@ -239,7 +239,7 @@ func TestCreateOrUpdateClientObserver_DB(t *testing.T) {
 
 	var name string
 	var lastSeen time.Time
-	if err := db.SQL().QueryRowContext(ctx,
+	if err := db.Conn().SQL().QueryRowContext(ctx,
 		`SELECT name, last_seen FROM client_observers WHERE pubkey = $1`, "rxa").Scan(&name, &lastSeen); err != nil {
 		t.Fatal(err)
 	}

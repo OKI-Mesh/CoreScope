@@ -44,18 +44,18 @@ func TestGetNodeLocationsByKeys(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected node location for test repeater, got keys %v", locs)
 		}
-		if entry.Lat == nil || *entry.Lat != 37.77 {
-			t.Errorf("lat = %v, want 37.77", entry.Lat)
+		if entry.Position == nil || entry.Position.Lat != 37.77 || entry.Position.Lon != -122.42 {
+			t.Errorf("position = %+v, want 37.77,-122.42", entry.Position)
 		}
-		if entry.Lon == nil || *entry.Lon != -122.42 {
-			t.Errorf("lon = %v, want -122.42", entry.Lon)
+		if entry.PublicKey != pk {
+			t.Errorf("public key = %q, want %q", entry.PublicKey, pk)
 		}
 		if entry.Role == nil || *entry.Role != "repeater" {
 			t.Errorf("role = %v, want repeater", entry.Role)
 		}
 	})
 
-	t.Run("node without coordinates is present with nil lat/lon", func(t *testing.T) {
+	t.Run("node without coordinates is present with a nil position", func(t *testing.T) {
 		locs, err := db.GetNodeLocationsByKeys(ctx, []string{"eeff00112233aabb"})
 		if err != nil {
 			t.Fatalf("GetNodeLocationsByKeys: %v", err)
@@ -64,8 +64,8 @@ func TestGetNodeLocationsByKeys(t *testing.T) {
 		if !ok {
 			t.Fatal("node without coordinates should still be returned")
 		}
-		if entry.Lat != nil || entry.Lon != nil {
-			t.Errorf("lat/lon = %v/%v, want nil/nil", entry.Lat, entry.Lon)
+		if entry.Position != nil {
+			t.Errorf("position = %+v, want nil", entry.Position)
 		}
 	})
 
@@ -301,21 +301,21 @@ func TestListNodes_FiltersPagingAndTotal_DB(t *testing.T) {
 
 	cases := []struct {
 		name      string
-		params    database.NodeListParams
+		params    nodes.ListParams
 		want      []string
 		wantTotal int64
 	}{
-		{"default: newest last_seen first", database.NodeListParams{}, []string{"aa05", "aa04", "aa03", "aa02", "aa01"}, 5},
-		{"role", database.NodeListParams{Role: "repeater"}, []string{"aa05", "aa03", "aa01"}, 3},
-		{"search is a case-insensitive substring", database.NodeListParams{Search: "REPEATER"}, []string{"aa03", "aa01"}, 2},
-		{"before bounds first_seen inclusively", database.NodeListParams{Before: ptr(nodesNow.Add(-3 * time.Hour))}, []string{"aa03", "aa02", "aa01"}, 3},
-		{"heard since is exclusive", database.NodeListParams{HeardSince: ptr(nodesNow.Add(-3 * time.Hour))}, []string{"aa05", "aa04"}, 2},
-		{"exclude keys, any case", database.NodeListParams{ExcludeKeys: []string{"AA04"}}, []string{"aa05", "aa03", "aa02", "aa01"}, 4},
-		{"exclude name prefixes", database.NodeListParams{ExcludeNamePrefixes: []string{"[test]", "  "}}, []string{"aa04", "aa03", "aa02", "aa01"}, 4},
-		{"limit and offset page, total ignores them", database.NodeListParams{Limit: 2, Offset: 1}, []string{"aa04", "aa03"}, 5},
-		{"limit with a filter", database.NodeListParams{Role: "repeater", Limit: 1}, []string{"aa05"}, 3},
-		{"offset past the end", database.NodeListParams{Offset: 99}, []string{}, 5},
-		{"negative offset counts as zero", database.NodeListParams{Limit: 1, Offset: -3}, []string{"aa05"}, 5},
+		{"default: newest last_seen first", nodes.ListParams{}, []string{"aa05", "aa04", "aa03", "aa02", "aa01"}, 5},
+		{"role", nodes.ListParams{Role: "repeater"}, []string{"aa05", "aa03", "aa01"}, 3},
+		{"search is a case-insensitive substring", nodes.ListParams{Search: "REPEATER"}, []string{"aa03", "aa01"}, 2},
+		{"before bounds first_seen inclusively", nodes.ListParams{Before: ptr(nodesNow.Add(-3 * time.Hour))}, []string{"aa03", "aa02", "aa01"}, 3},
+		{"heard since is exclusive", nodes.ListParams{HeardSince: ptr(nodesNow.Add(-3 * time.Hour))}, []string{"aa05", "aa04"}, 2},
+		{"exclude keys, any case", nodes.ListParams{ExcludeKeys: []string{"AA04"}}, []string{"aa05", "aa03", "aa02", "aa01"}, 4},
+		{"exclude name prefixes", nodes.ListParams{ExcludeNamePrefixes: []string{"[test]", "  "}}, []string{"aa04", "aa03", "aa02", "aa01"}, 4},
+		{"limit and offset page, total ignores them", nodes.ListParams{Limit: 2, Offset: 1}, []string{"aa04", "aa03"}, 5},
+		{"limit with a filter", nodes.ListParams{Role: "repeater", Limit: 1}, []string{"aa05"}, 3},
+		{"offset past the end", nodes.ListParams{Offset: 99}, []string{}, 5},
+		{"negative offset counts as zero", nodes.ListParams{Limit: 1, Offset: -3}, []string{"aa05"}, 5},
 	}
 	for _, c := range cases {
 		list, total, err := db.ListNodes(t.Context(), c.params)
@@ -339,7 +339,7 @@ func TestListNodes_SortByName_DB(t *testing.T) {
 		nodeAt("aa13", "beta", "repeater", nodesNow.Add(-time.Hour)),
 	)
 
-	list, _, err := db.ListNodes(t.Context(), database.NodeListParams{Sort: database.NodeSortName})
+	list, _, err := db.ListNodes(t.Context(), nodes.ListParams{Sort: nodes.SortName})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestListNodes_SortByName_DB(t *testing.T) {
 		t.Errorf("want ascending by name %v, got %v", want, nodeKeys(list))
 	}
 
-	list, _, err = db.ListNodes(t.Context(), database.NodeListParams{Sort: "bogus"})
+	list, _, err = db.ListNodes(t.Context(), nodes.ListParams{Sort: "bogus"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestRoleCounts_ActiveWindowAndAll_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (database.RoleCounts{Repeaters: 1, Rooms: 1, Companions: 1, Sensors: 0}); active != want {
+	if want := (nodes.RoleCounts{Repeaters: 1, Rooms: 1, Companions: 1, Sensors: 0}); active != want {
 		t.Errorf("active window: want %+v, got %+v", want, active)
 	}
 
@@ -378,7 +378,7 @@ func TestRoleCounts_ActiveWindowAndAll_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (database.RoleCounts{Repeaters: 0, Rooms: 1, Companions: 1, Sensors: 0}); short != want {
+	if want := (nodes.RoleCounts{Repeaters: 0, Rooms: 1, Companions: 1, Sensors: 0}); short != want {
 		t.Errorf("a 12 hour window: want %+v, got %+v", want, short)
 	}
 
@@ -386,7 +386,7 @@ func TestRoleCounts_ActiveWindowAndAll_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (database.RoleCounts{Repeaters: 2, Rooms: 1, Companions: 1, Sensors: 1}); all != want {
+	if want := (nodes.RoleCounts{Repeaters: 2, Rooms: 1, Companions: 1, Sensors: 1}); all != want {
 		t.Errorf("all nodes: want %+v, got %+v", want, all)
 	}
 }
@@ -483,7 +483,7 @@ func TestUpdateNodeMultibyteCapsAndList_DB(t *testing.T) {
 		nodeAt("aa03", "Three", "repeater", nodesNow),
 	)
 
-	caps := []database.NodeMultibyteCap{
+	caps := []nodes.MultibyteCap{
 		{PublicKey: "AA01", Sup: 2, Evidence: "advert"},
 		{PublicKey: "aa02", Sup: 1, Evidence: "path"},
 		{PublicKey: "ffff", Sup: 2, Evidence: "ghost"},
@@ -507,7 +507,7 @@ func TestUpdateNodeMultibyteCapsAndList_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slices.SortFunc(listed, func(a, b database.MultibyteCapNode) int {
+	slices.SortFunc(listed, func(a, b nodes.MultibyteNode) int {
 		return compareStrings(a.Pubkey, b.Pubkey)
 	})
 	if len(listed) != 2 || listed[0].Pubkey != "aa01" || listed[0].Sup != 2 || listed[0].Evidence != "advert" ||
@@ -558,7 +558,7 @@ func TestDeleteNodesByPubkeys_DB(t *testing.T) {
 	}
 }
 
-func TestListAllNodesAndLocatedNodesAndHealth_DB(t *testing.T) {
+func TestListAllNodesAndPositionsAndHealth_DB(t *testing.T) {
 	db := newDB(t)
 	seedNodes(t, db,
 		nodes.Input{PublicKey: "bb02", Name: "Placed", Role: "repeater", Lat: ptr(39.1), Lon: ptr(-84.5), RxTime: nodesNow, IngestNow: nodesNow},
@@ -573,18 +573,12 @@ func TestListAllNodesAndLocatedNodesAndHealth_DB(t *testing.T) {
 		t.Errorf("want every node ordered by public key, got %v", nodeKeys(all))
 	}
 
-	located, err := db.ListLocatedNodes(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(located) != 1 || located[0].PublicKey != "bb02" || located[0].Lat != 39.1 || located[0].Lon != -84.5 {
-		t.Errorf("want only the node with coordinates, got %+v", located)
-	}
 	positions, err := db.ListNodePositions(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(positions) != 1 || positions[0].PublicKey != "bb02" {
+	if len(positions) != 1 || positions[0].PublicKey != "bb02" || positions[0].Position == nil ||
+		positions[0].Position.Lat != 39.1 || positions[0].Position.Lon != -84.5 {
 		t.Errorf("want only the node with a position, got %+v", positions)
 	}
 
@@ -594,6 +588,12 @@ func TestListAllNodesAndLocatedNodesAndHealth_DB(t *testing.T) {
 	}
 	if len(prune) != 2 {
 		t.Fatalf("want both nodes for geo pruning, got %+v", prune)
+	}
+	for _, n := range prune {
+		withPosition := n.PublicKey == "bb02"
+		if (n.Position != nil) != withPosition {
+			t.Errorf("node %s position = %+v, want present=%v", n.PublicKey, n.Position, withPosition)
+		}
 	}
 
 	health, err := db.ListNodeHealth(t.Context())
@@ -652,7 +652,7 @@ func TestCreateOrUpdateNode_TheSameKeyInAnotherCaseIsTheSameNode_DB(t *testing.T
 	}
 	seedNodes(t, db, nodeAt("aabbccddeeff11223344", "renamed", "companion", nodesNow))
 
-	list, total, err := db.ListNodes(t.Context(), database.NodeListParams{})
+	list, total, err := db.ListNodes(t.Context(), nodes.ListParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -704,7 +704,7 @@ func TestListNodes_RegionsMatchTheObserversThatHeardTheNodesAdverts_DB(t *testin
 		{"no region is every node", nil, []string{"aa01", "aa02", "aa03", "aa04"}, 4},
 	}
 	for _, c := range cases {
-		list, total, err := db.ListNodes(ctx, database.NodeListParams{Regions: c.regions})
+		list, total, err := db.ListNodes(ctx, nodes.ListParams{Regions: c.regions})
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -735,7 +735,7 @@ func TestNodeTelemetry_ShownByGetAndListAndAbsentWithoutAnAdvert_DB(t *testing.T
 	if sensor.BatteryMv == nil || *sensor.BatteryMv != 3700 || sensor.TemperatureC == nil || *sensor.TemperatureC != 28.5 {
 		t.Errorf("GetNodeByPubkey: want 3700 mV and 28.5 C, got %v and %v", sensor.BatteryMv, sensor.TemperatureC)
 	}
-	list, _, err := db.ListNodes(ctx, database.NodeListParams{Role: "sensor"})
+	list, _, err := db.ListNodes(ctx, nodes.ListParams{Role: "sensor"})
 	if err != nil {
 		t.Fatal(err)
 	}

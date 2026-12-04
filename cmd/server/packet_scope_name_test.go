@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
@@ -21,7 +20,7 @@ import (
 
 func TestTxPacketScopeNameMatchedRegion(t *testing.T) {
 	scope := "#belgium"
-	p := txPacket(&StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "aa", ScopeName: &scope}}, database.ResolvedPaths{}, false)
+	p := txPacket(&StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "aa", ScopeName: &scope}}, transmissions.ResolvedPaths{}, false)
 	if p.ScopeName == nil || *p.ScopeName != "#belgium" {
 		t.Errorf("scope_name = %#v, want %q", p.ScopeName, "#belgium")
 	}
@@ -29,7 +28,7 @@ func TestTxPacketScopeNameMatchedRegion(t *testing.T) {
 
 func TestTxPacketScopeNameUnknownScope(t *testing.T) {
 	scope := ""
-	p := txPacket(&StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "aa", ScopeName: &scope}}, database.ResolvedPaths{}, false)
+	p := txPacket(&StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "aa", ScopeName: &scope}}, transmissions.ResolvedPaths{}, false)
 	if p.ScopeName == nil {
 		t.Fatal("scope_name missing for a transport-scoped packet with an unmatched region")
 	}
@@ -39,7 +38,7 @@ func TestTxPacketScopeNameUnknownScope(t *testing.T) {
 }
 
 func TestTxPacketScopeNameNotTransportScoped(t *testing.T) {
-	p := txPacket(&StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "aa", ScopeName: nil}}, database.ResolvedPaths{}, false)
+	p := txPacket(&StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "aa", ScopeName: nil}}, transmissions.ResolvedPaths{}, false)
 	if p.ScopeName != nil {
 		t.Errorf("scope_name = %#v, want nil for a non-transport-scoped packet", p.ScopeName)
 	}

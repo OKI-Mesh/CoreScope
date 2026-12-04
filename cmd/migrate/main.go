@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"log"
 	"os"
 	"os/signal"
@@ -30,13 +31,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := database.OpenReadWrite(ctx, *dsn)
+	dbConn, err := dbconn.OpenReadWrite(ctx, *dsn)
 	if err != nil {
 		log.Fatalf("open: %v", err)
 	}
+	db := database.New(dbConn)
 	defer db.Close()
 
-	sqlDB := db.SQL() // database/sql handle over the same pool, for the migrate calls
+	sqlDB := dbConn.SQL() // database/sql handle over the same pool, for the migrate calls
 	defer sqlDB.Close()
 
 	current, err := database.CurrentSchemaVersion(ctx, sqlDB)

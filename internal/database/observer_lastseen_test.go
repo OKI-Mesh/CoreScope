@@ -11,7 +11,7 @@ import (
 func observerLastSeen(t *testing.T, db *database.DB, pubkey string) time.Time {
 	t.Helper()
 	var lastSeen time.Time
-	if err := db.Pool().QueryRow(t.Context(), `SELECT last_seen FROM observers WHERE pubkey = $1`, pubkey).Scan(&lastSeen); err != nil {
+	if err := db.Conn().Pool().QueryRow(t.Context(), `SELECT last_seen FROM observers WHERE pubkey = $1`, pubkey).Scan(&lastSeen); err != nil {
 		t.Fatalf("read last_seen for %s: %v", pubkey, err)
 	}
 	return lastSeen.UTC()

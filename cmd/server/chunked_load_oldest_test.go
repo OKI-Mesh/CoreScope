@@ -20,6 +20,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
@@ -38,10 +39,11 @@ func createTestDBReverseTime(tb testing.TB, numTx int) string {
 	tb.Helper()
 	dsn := pgtest.NewDatabase(tb)
 
-	db, err := database.OpenReadWrite(tb.Context(), dsn)
+	dbConn, err := dbconn.OpenReadWrite(tb.Context(), dsn)
 	if err != nil {
 		tb.Fatal(err)
 	}
+	db := database.New(dbConn)
 	defer db.Close()
 
 	now := time.Now().UTC().Truncate(time.Second)

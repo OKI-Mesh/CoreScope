@@ -326,7 +326,7 @@ func TestRunNeighborRollupRebuildsTodayAndYesterdayJustAfterMidnight(t *testing.
 func TestRunNeighborRollupSkipsWhileAnotherRunnerHoldsTheLock(t *testing.T) {
 	db := dbtest.New(t)
 	var run database.RollupRun
-	err := pgdb.New(db.Pool()).InTx(t.Context(), func(q *pgdb.Queries) error {
+	err := pgdb.New(db.Conn().Pool()).InTx(t.Context(), func(q *pgdb.Queries) error {
 		held, err := q.TryRollupXactLock(t.Context(), database.RollupLockKey)
 		if err != nil || !held {
 			return fmt.Errorf("taking the lock: held=%v err=%v", held, err)

@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"html"
 	"log"
 	"os"
@@ -142,10 +144,11 @@ LIMITATIONS
 }
 
 func run(ctx context.Context, dsn, ch, format, output string) error {
-	db, err := database.OpenReadOnly(ctx, dsn)
+	dbConn, err := dbconn.OpenReadOnly(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
+	db := database.New(dbConn)
 	defer db.Close()
 
 	messages, total, decrypted, err := exportChannel(ctx, db, ch, pageSize)
@@ -284,7 +287,7 @@ func splitGroupText(frame types.RawFrame) (path []string, payload []byte, err er
 	return env.Path.Hops, env.Payload, nil
 }
 
-func toObservers(receptions []database.ObserverReception) []Observer {
+func toObservers(receptions []transmissions.ObserverReception) []Observer {
 	var observers []Observer
 	for _, r := range receptions {
 		o := Observer{Timestamp: r.ReceivedAt.UTC().Format(time.RFC3339)}

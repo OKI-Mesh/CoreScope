@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
@@ -88,7 +88,7 @@ func BuildPacketData(msg *MQTTPacketMessage, decoded *decoder.DecodedPacket, obs
 }
 
 // InsertDroppedPacket records a rejected packet in the dropped_packets table.
-func (s *Store) InsertDroppedPacket(ctx context.Context, dp *database.DroppedPacket) error {
+func (s *Store) InsertDroppedPacket(ctx context.Context, dp *transmissions.Dropped) error {
 	err := s.db.InsertDroppedPacket(ctx, *dp)
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)

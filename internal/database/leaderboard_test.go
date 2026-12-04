@@ -1,6 +1,7 @@
 package database_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/coverage"
 	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"slices"
 	"testing"
@@ -47,7 +48,7 @@ func seedLeaderboard(tb testing.TB, db *database.DB, base time.Time) {
 	}
 }
 
-func collectLeaderboard(tb testing.TB, db *database.DB, since time.Time, limit int) []database.LeaderboardSample {
+func collectLeaderboard(tb testing.TB, db *database.DB, since time.Time, limit int) []coverage.LeaderboardSample {
 	tb.Helper()
 	samples, err := db.ListLeaderboardSamples(tb.Context(), since, limit)
 	if err != nil {
@@ -56,7 +57,7 @@ func collectLeaderboard(tb testing.TB, db *database.DB, since time.Time, limit i
 	return samples
 }
 
-func leaderboardKeys(samples []database.LeaderboardSample) []string {
+func leaderboardKeys(samples []coverage.LeaderboardSample) []string {
 	keys := make([]string, len(samples))
 	for i, s := range samples {
 		keys[i] = s.RxPubkey + "/" + s.HeardKey
@@ -105,7 +106,7 @@ func TestEachLeaderboardSample_CarriesPositionAndHeardKey_DB(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("want 1 sample, got %+v", got)
 	}
-	want := database.LeaderboardSample{
+	want := coverage.LeaderboardSample{
 		RxPubkey: "rxa", Name: "Alice Phone", Lat: 39.40, Lon: -84.20, HeardKey: "c3d4",
 	}
 	if got[0] != want {

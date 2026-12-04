@@ -11,7 +11,6 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/coverage"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
 
 // heardKeyResolverFor builds a coverage.Resolver for exactly the distinct heard_keys
@@ -106,7 +105,7 @@ func (s *Server) resolveHeardKey(ctx context.Context, heardKey string) (string, 
 // by heard node (prefix/pubkey), contributing client (rx_pubkey), and time window
 // (days; 0 = all time). Powers the global and per-observer coverage maps.
 func (s *Server) queryCoverageFiltered(ctx context.Context, node, rx string, days int, b coverage.BBox) ([]coverage.Reception, error) {
-	q := database.CoverageQuery{MinLat: b.MinLat, MaxLat: b.MaxLat, MinLon: b.MinLon, MaxLon: b.MaxLon}
+	q := coverage.Query{MinLat: b.MinLat, MaxLat: b.MaxLat, MinLon: b.MinLon, MaxLon: b.MaxLon}
 	if node != "" {
 		q.HeardKeys = coverage.HeardKeyCandidates(node)
 	}

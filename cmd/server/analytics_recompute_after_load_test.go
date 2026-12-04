@@ -57,7 +57,7 @@ func seedSpreadOverDays(tb testing.TB, db *database.DB, numTx, days int, anchor 
 	ctx := tb.Context()
 
 	var observerID int64
-	if err := db.SQL().QueryRowContext(ctx, `
+	if err := db.Conn().SQL().QueryRowContext(ctx, `
 		INSERT INTO observers (pubkey, name, first_seen, last_seen)
 		VALUES ('obs1', 'Obs1', $1, $1)
 		ON CONFLICT (pubkey) DO UPDATE SET name = observers.name
@@ -66,7 +66,7 @@ func seedSpreadOverDays(tb testing.TB, db *database.DB, numTx, days int, anchor 
 	}
 
 	span := time.Duration(days) * 24 * time.Hour
-	if _, err := db.SQL().ExecContext(ctx, `
+	if _, err := db.Conn().SQL().ExecContext(ctx, `
 		WITH t AS (
 			INSERT INTO transmissions
 				(raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen)

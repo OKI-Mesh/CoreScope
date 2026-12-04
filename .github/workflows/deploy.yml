@@ -118,6 +118,12 @@ jobs:
           go-version: '${{ env.GO_VERSION }}'
           cache-dependency-path: go.sum
 
+      - name: Check database access boundary
+        # Only internal/dbconn opens connections; cmd/ and the domain packages never
+        # import pgx or pgdb. Rules and the known-violation allowlist are in
+        # scripts/check-db-boundary.sh. Cheap, so it runs before the tests.
+        run: bash scripts/check-db-boundary.sh
+
       - name: Test internal packages
         run: |
           set -e -o pipefail

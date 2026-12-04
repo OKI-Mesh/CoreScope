@@ -382,15 +382,15 @@ func TestGetObserverMetrics_DailyBucketsAreUTCWhateverTheSessionTimezone_DB(t *t
 		observers.MetricsInput{ObserverID: "obs1", Timestamp: day.Add(24*time.Hour + 30*time.Minute), NoiseFloor: ptr(-105.0)},
 	)
 
-	if _, err := db.Pool().Exec(ctx, `DO $$ BEGIN
+	if _, err := db.Conn().Pool().Exec(ctx, `DO $$ BEGIN
 		EXECUTE format('ALTER DATABASE %I SET timezone TO %L', current_database(), 'America/Los_Angeles');
 	END $$`); err != nil {
 		t.Fatal(err)
 	}
-	db.Pool().Reset()
+	db.Conn().Pool().Reset()
 
 	var zone string
-	if err := db.Pool().QueryRow(ctx, `SHOW timezone`).Scan(&zone); err != nil {
+	if err := db.Conn().Pool().QueryRow(ctx, `SHOW timezone`).Scan(&zone); err != nil {
 		t.Fatal(err)
 	}
 	if zone != "America/Los_Angeles" {

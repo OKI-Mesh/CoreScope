@@ -388,38 +388,6 @@ func (q *Queries) ListAllNodes(ctx context.Context) ([]NodesWithTelemetry, error
 	return items, nil
 }
 
-const listLocatedNodes = `-- name: ListLocatedNodes :many
-SELECT public_key, lat::float8 AS lat, lon::float8 AS lon
-FROM nodes
-WHERE lat IS NOT NULL AND lon IS NOT NULL
-`
-
-type ListLocatedNodesRow struct {
-	PublicKey string
-	Lat       float64
-	Lon       float64
-}
-
-func (q *Queries) ListLocatedNodes(ctx context.Context) ([]ListLocatedNodesRow, error) {
-	rows, err := q.db.Query(ctx, listLocatedNodes)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListLocatedNodesRow{}
-	for rows.Next() {
-		var i ListLocatedNodesRow
-		if err := rows.Scan(&i.PublicKey, &i.Lat, &i.Lon); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listMultibyteCapNodes = `-- name: ListMultibyteCapNodes :many
 SELECT public_key,
        COALESCE(name, '')::text               AS name,

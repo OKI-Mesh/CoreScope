@@ -44,7 +44,7 @@ func latsOf(points []coverage.Reception) []float64 {
 	return lats
 }
 
-var coverageBox = database.CoverageQuery{MinLat: 39, MaxLat: 40, MinLon: -85, MaxLon: -84}
+var coverageBox = coverage.Query{MinLat: 39, MaxLat: 40, MinLon: -85, MaxLon: -84}
 
 func TestListCoverageRows_FiltersByHeardKeyAndBox_DB(t *testing.T) {
 	db := newDB(t)

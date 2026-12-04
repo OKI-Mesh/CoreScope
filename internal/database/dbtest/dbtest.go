@@ -10,6 +10,7 @@ package dbtest
 import (
 	"context"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
@@ -31,10 +32,11 @@ func ptr[T any](v T) *T { return &v }
 func New(tb testing.TB) *database.DB {
 	tb.Helper()
 	dsn := pgtest.NewDatabase(tb) // registers its own drop-database cleanup first
-	db, err := database.OpenReadWrite(tb.Context(), dsn)
+	dbConn, err := dbconn.OpenReadWrite(tb.Context(), dsn)
 	if err != nil {
 		tb.Fatalf("open database: %v", err)
 	}
+	db := database.New(dbConn)
 	tb.Cleanup(func() { db.Close() }) // LIFO: pool closes before the database is dropped
 	return db
 }

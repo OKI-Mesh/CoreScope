@@ -6,12 +6,12 @@ CoreScope's Postgres schema is managed by [goose](https://github.com/pressly/goo
 
 - **The ingestor is the only process that migrates.** At startup it calls `database.Migrate`, which applies every pending migration (`provider.Up`), and only then connects to MQTT.
 - **`corescope-migrate` does the same thing by hand.** `cmd/migrate` runs `Migrate` against `-dsn` (or `$DATABASE_URL`), so a deploy step can migrate before any service restarts. `corescope-migrate -status` prints the current and latest version and exits non-zero when they differ, and it changes nothing.
-- **The server never migrates and cannot write.** It opens its pool with `database.OpenReadOnly`, which sets `default_transaction_read_only = on`, so Postgres rejects a write even if application code tries one. At startup the server calls `AssertReady` and refuses to start while any migration is pending.
+- **The server never migrates and cannot write.** It opens its pool with `dbconn.OpenReadOnly`, which sets `default_transaction_read_only = on`, so Postgres rejects a write even if application code tries one. At startup the server calls `AssertReady` and refuses to start while any migration is pending.
 
 ```
 database.Migrate(ctx, dsn)                 // ingestor and cmd/migrate: apply pending migrations
-database.OpenReadWrite(ctx, dsn)           // ingestor: pool, no schema assertions
-database.OpenReadOnly(ctx, dsn)            // server: pool with default_transaction_read_only = on
+dbconn.OpenReadWrite(ctx, dsn)             // ingestor: pool, no schema assertions
+dbconn.OpenReadOnly(ctx, dsn)              // server: pool with default_transaction_read_only = on
 database.AssertReady(ctx, sqlDB)           // server: refuses if any migration is pending
 database.CurrentSchemaVersion / LatestSchemaVersion   // used by corescope-migrate -status
 ```

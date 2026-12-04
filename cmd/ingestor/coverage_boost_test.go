@@ -617,7 +617,7 @@ func TestGooseMigrationsAppliedOnFreshDB(t *testing.T) {
 	store := newTestStore(t)
 	ctx := dbtest.TestCtx(t)
 
-	db, err := sql.Open("pgx", store.db.Pool().Config().ConnString()) // import _ "github.com/jackc/pgx/v5/stdlib"
+	db, err := sql.Open("pgx", store.db.Conn().Pool().Config().ConnString()) // import _ "github.com/jackc/pgx/v5/stdlib"
 	if err != nil {
 		t.Fatal(err)
 	}

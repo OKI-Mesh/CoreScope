@@ -300,10 +300,10 @@ func TestRunOnceEstimatesTheNetworkHistoryOfTheDaysBeforeTheFirstSnapshot(t *tes
 		t.Fatalf("RunOnce: %v", err)
 	}
 	var days int
-	if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM network_nodes_daily WHERE estimated AND day = $1::date`, heardAt).Scan(&days); err != nil || days != 1 {
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT count(*) FROM network_nodes_daily WHERE estimated AND day = $1::date`, heardAt).Scan(&days); err != nil || days != 1 {
 		t.Errorf("estimated rows for the day of the advert = %d (%v), want 1", days, err)
 	}
-	if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM network_nodes_daily WHERE NOT estimated AND day = $1::date`, now).Scan(&days); err != nil || days != 1 {
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT count(*) FROM network_nodes_daily WHERE NOT estimated AND day = $1::date`, now).Scan(&days); err != nil || days != 1 {
 		t.Errorf("real rows for today = %d (%v), want 1", days, err)
 	}
 }

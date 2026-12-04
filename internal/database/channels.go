@@ -3,31 +3,10 @@ package database
 import (
 	"context"
 	"fmt"
-	"time"
+	"github.com/OKI-Mesh/CoreScope/internal/channel"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 )
-
-type ChannelMessage struct {
-	TransmissionID int64
-	Hash           string
-	DecodedJSON    string
-	FirstSeen      time.Time
-	ScopeName      *string
-	LatestSeen     time.Time
-	Repeats        int
-	SNR            *float64
-	ObserverPubkey *string
-	ObserverName   *string
-	HopCount       int
-}
-
-type ChannelSummary struct {
-	ChannelHash  string
-	MessageCount int
-	LastActivity time.Time
-	SampleJSON   *string // decoded_json of the newest message in scope
-}
 
 func (db *DB) CountChannelMessages(ctx context.Context, channelHash string, encrypted bool, regions []string) (int, error) {
 	n, err := db.q.CountChannelMessages(ctx, pgdb.CountChannelMessagesParams{
@@ -42,7 +21,7 @@ func (db *DB) CountChannelMessages(ctx context.Context, channelHash string, encr
 }
 
 // ListChannelMessages returns one page, oldest-first by latest observation.
-func (db *DB) ListChannelMessages(ctx context.Context, channelHash string, encrypted bool, regions []string, limit, offset int) ([]ChannelMessage, error) {
+func (db *DB) ListChannelMessages(ctx context.Context, channelHash string, encrypted bool, regions []string, limit, offset int) ([]channel.Message, error) {
 	rows, err := db.q.ListChannelMessages(ctx, pgdb.ListChannelMessagesParams{
 		ChannelHash: channelHash,
 		Regions:     nonNil(regions),
@@ -53,9 +32,9 @@ func (db *DB) ListChannelMessages(ctx context.Context, channelHash string, encry
 	if err != nil {
 		return nil, fmt.Errorf("list channel messages: %w", err)
 	}
-	out := make([]ChannelMessage, len(rows))
+	out := make([]channel.Message, len(rows))
 	for i, r := range rows {
-		m := ChannelMessage{
+		m := channel.Message{
 			TransmissionID: r.TransmissionID,
 			Hash:           r.Hash,
 			DecodedJSON:    r.DecodedJson,
@@ -88,14 +67,14 @@ func nonNil(s []string) []string {
 	return s
 }
 
-func (db *DB) ListChannelSummaries(ctx context.Context, regions []string) ([]ChannelSummary, error) {
+func (db *DB) ListChannelSummaries(ctx context.Context, regions []string) ([]channel.Summary, error) {
 	rows, err := db.q.ListChannelSummaries(ctx, nonNil(regions))
 	if err != nil {
 		return nil, fmt.Errorf("list channel summaries: %w", err)
 	}
-	out := make([]ChannelSummary, len(rows))
+	out := make([]channel.Summary, len(rows))
 	for i, r := range rows {
-		out[i] = ChannelSummary{
+		out[i] = channel.Summary{
 			ChannelHash:  r.ChannelHash,
 			MessageCount: int(r.MsgCount),
 			LastActivity: r.LastActivity.UTC(),
@@ -105,20 +84,14 @@ func (db *DB) ListChannelSummaries(ctx context.Context, regions []string) ([]Cha
 	return out, nil
 }
 
-type EncryptedChannelSummary struct {
-	ChannelHash  string // e.g. "enc_3A"
-	MessageCount int
-	LastActivity time.Time
-}
-
-func (db *DB) ListEncryptedChannelSummaries(ctx context.Context, regions []string) ([]EncryptedChannelSummary, error) {
+func (db *DB) ListEncryptedChannelSummaries(ctx context.Context, regions []string) ([]channel.EncryptedSummary, error) {
 	rows, err := db.q.ListEncryptedChannelSummaries(ctx, nonNil(regions))
 	if err != nil {
 		return nil, fmt.Errorf("list encrypted channel summaries: %w", err)
 	}
-	out := make([]EncryptedChannelSummary, len(rows))
+	out := make([]channel.EncryptedSummary, len(rows))
 	for i, r := range rows {
-		out[i] = EncryptedChannelSummary{
+		out[i] = channel.EncryptedSummary{
 			ChannelHash:  r.ChannelHash,
 			MessageCount: int(r.MsgCount),
 			LastActivity: r.LastActivity.UTC(),

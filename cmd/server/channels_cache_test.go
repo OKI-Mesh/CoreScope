@@ -84,7 +84,7 @@ func TestChannelsCacheEncryptedSecondCallDoesNotRefill(t *testing.T) {
 	seedEncryptedChannelData(t, srv.db)
 
 	var enc, total int
-	if err := srv.db.SQL().QueryRowContext(t.Context(),
+	if err := srv.db.Conn().SQL().QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FILTER (WHERE channel_encrypted), COUNT(*) FROM transmissions WHERE payload_type = 5`).Scan(&enc, &total); err != nil {
 		t.Fatalf("count: %v", err)
 	}

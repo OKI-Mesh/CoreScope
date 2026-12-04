@@ -62,7 +62,7 @@ func CountWhere(tb testing.TB, db *database.DB, table, where string, args ...any
 // QueryRow runs a query expected to return one row. Pair it with MustScan.
 func QueryRow(tb testing.TB, db *database.DB, query string, args ...any) pgx.Row {
 	tb.Helper()
-	return db.Pool().QueryRow(TestCtx(tb), query, args...)
+	return db.Conn().Pool().QueryRow(TestCtx(tb), query, args...)
 }
 
 // MustScan scans a row and fails the test on any error, including no rows.
@@ -82,7 +82,7 @@ func MustScan(tb testing.TB, row pgx.Row, dest ...any) {
 // Exec runs a statement for seeding or cleanup and returns rows affected.
 func Exec(tb testing.TB, db *database.DB, query string, args ...any) int64 {
 	tb.Helper()
-	tag, err := db.Pool().Exec(TestCtx(tb), query, args...)
+	tag, err := db.Conn().Pool().Exec(TestCtx(tb), query, args...)
 	if err != nil {
 		tb.Fatalf("exec %q: %v", query, err)
 	}
@@ -93,7 +93,7 @@ func Exec(tb testing.TB, db *database.DB, query string, args ...any) int64 {
 // (or the matching type) as fn.
 func Collect[T any](tb testing.TB, db *database.DB, query string, fn pgx.RowToFunc[T], args ...any) []T {
 	tb.Helper()
-	rows, err := db.Pool().Query(TestCtx(tb), query, args...)
+	rows, err := db.Conn().Pool().Query(TestCtx(tb), query, args...)
 	if err != nil {
 		tb.Fatalf("query %q: %v", query, err)
 	}
@@ -110,7 +110,7 @@ func Collect[T any](tb testing.TB, db *database.DB, query string, fn pgx.RowToFu
 func ExplainPlan(tb testing.TB, db *database.DB, stmt string) string {
 	tb.Helper()
 	ctx := TestCtx(tb)
-	tx, err := db.Pool().Begin(ctx)
+	tx, err := db.Conn().Pool().Begin(ctx)
 	if err != nil {
 		tb.Fatal(err)
 	}

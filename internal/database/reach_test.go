@@ -1,6 +1,7 @@
 package database_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ func seedReachPaths(tb testing.TB, db *database.DB) {
 	dbtest.Observation(tb, db, three, obs, reachBase.Add(3*time.Minute), 5.0, -99, "ee")
 }
 
-func joinedPaths(paths []database.ObservedPath) []string {
+func joinedPaths(paths []transmissions.ObservedPath) []string {
 	out := make([]string, len(paths))
 	for i, p := range paths {
 		out[i] = strings.Join(p.Path, ",")

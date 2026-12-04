@@ -44,7 +44,7 @@ func (s *Server) registerNodeRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes", s.handleNodes).Methods("GET")
 }
 
-func packetCore(p database.Packet) api.PacketCore {
+func packetCore(p transmissions.Packet) api.PacketCore {
 
 	firstSeen := types.WireTimeSeconds{Time: p.FirstSeen}
 	timestamp := firstSeen // the representative observation's time wins below
@@ -77,7 +77,7 @@ func packetCore(p database.Packet) api.PacketCore {
 	return r
 }
 
-func nodeAdvertResponse(p database.Packet, observations []transmissions.Observation) api.NodeAdvert {
+func nodeAdvertResponse(p transmissions.Packet, observations []transmissions.Observation) api.NodeAdvert {
 	c := packetCore(p)
 	out := make([]api.NodeAdvertObservation, len(observations))
 	for i, o := range observations {
@@ -107,7 +107,7 @@ func nodeAdvertResponse(p database.Packet, observations []transmissions.Observat
 	}
 }
 
-func roleCountsToResponse(c database.RoleCounts) api.RoleCounts {
+func roleCountsToResponse(c nodes.RoleCounts) api.RoleCounts {
 	return api.RoleCounts{Repeaters: c.Repeaters, Rooms: c.Rooms, Companions: c.Companions, Sensors: c.Sensors}
 }
 
@@ -167,15 +167,15 @@ func parsePacketTimeBound(s string) (time.Time, error) {
 
 // parseNodeListParams turns the /api/nodes query string into typed DB params.
 // now is passed in so tests don't depend on the wall clock.
-func parseNodeListParams(r *http.Request, now time.Time, nodesMax int) (database.NodeListParams, error) {
+func parseNodeListParams(r *http.Request, now time.Time, nodesMax int) (nodes.ListParams, error) {
 	q := r.URL.Query()
-	p := database.NodeListParams{
+	p := nodes.ListParams{
 		Limit:   queryLimit(r, 50, nodesMax),
 		Offset:  queryInt(r, "offset", 0),
 		Role:    q.Get("role"),
 		Search:  q.Get("search"),
 		Regions: observers.RegionCodes(q.Get("region")),
-		Sort:    database.NodeSort(q.Get("sortBy")),
+		Sort:    nodes.Sort(q.Get("sortBy")),
 	}
 	if d, ok := lastHeardWindows[q.Get("lastHeard")]; ok {
 		since := now.Add(-d)
@@ -184,7 +184,7 @@ func parseNodeListParams(r *http.Request, now time.Time, nodesMax int) (database
 	if s := q.Get("before"); s != "" {
 		t, err := parsePacketTimeBound(s) // adjust to its real signature
 		if err != nil {
-			return database.NodeListParams{}, fmt.Errorf("invalid before: %w", err)
+			return nodes.ListParams{}, fmt.Errorf("invalid before: %w", err)
 		}
 		p.Before = &t
 	}
@@ -1073,7 +1073,7 @@ func (s *Server) handleNodeHopAnalytics(w http.ResponseWriter, r *http.Request) 
 
 // pubkeysInArea returns the public keys of positions that pass the area's
 // polygon or bounding box.
-func pubkeysInArea(positions []database.NodePosition, entry AreaEntry) []string {
+func pubkeysInArea(positions []nodes.Location, entry AreaEntry) []string {
 	gf := &geofilter.Config{
 		Polygon: entry.Polygon,
 		LatMin:  entry.LatMin,
@@ -1083,7 +1083,7 @@ func pubkeysInArea(positions []database.NodePosition, entry AreaEntry) []string 
 	}
 	var result []string
 	for _, p := range positions {
-		if geofilter.PassesFilter(p.Lat, p.Lon, gf) {
+		if geofilter.PassesFilter(p.Position.Lat, p.Position.Lon, gf) {
 			result = append(result, p.PublicKey)
 		}
 	}
@@ -1092,7 +1092,7 @@ func pubkeysInArea(positions []database.NodePosition, entry AreaEntry) []string 
 
 // classifyNetworkStatus buckets nodes by how long ago they were last seen, using the
 // per-role degraded and silent thresholds.
-func classifyNetworkStatus(nodes []database.NodeHealth, th HealthThresholds, now time.Time) api.NetworkStatusResponse {
+func classifyNetworkStatus(nodes []nodes.Health, th HealthThresholds, now time.Time) api.NetworkStatusResponse {
 	st := api.NetworkStatusResponse{Total: len(nodes), RoleCounts: map[string]int{}}
 	for _, n := range nodes {
 		st.RoleCounts[string(n.Role)]++

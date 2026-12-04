@@ -2609,7 +2609,7 @@ func TestQueryGroupedPacketsSortedByLatest(t *testing.T) {
 
 	store := loadedStore(t, db)
 
-	result, err := store.QueryGroupedPackets(ctx, database.PacketQuery{Limit: 50})
+	result, err := store.QueryGroupedPackets(ctx, transmissions.PacketQuery{Limit: 50})
 	if err != nil {
 		t.Fatalf("QueryGroupedPackets(): %v", err)
 	}
@@ -2654,7 +2654,7 @@ func TestQueryGroupedPacketsCacheReturnsConsistentResult(t *testing.T) {
 	}
 	store := loadedStore(t, db)
 
-	q := database.PacketQuery{Limit: 50}
+	q := transmissions.PacketQuery{Limit: 50}
 	r1, err := store.QueryGroupedPackets(ctx, q)
 	if err != nil {
 		t.Fatalf("first QueryGroupedPackets(): %v", err)
@@ -3964,26 +3964,6 @@ func TestPruneGeoFilterEndpoint(t *testing.T) {
 			t.Fatalf("expected 401, got %d", w.Code)
 		}
 	})
-}
-
-func TestGetNodesForGeoPrune(t *testing.T) {
-	ctx := t.Context()
-	db := setupTestDB(t)
-	seedTestData(t, db)
-
-	nodes, err := db.ListNodesForGeoPrune(ctx)
-	if err != nil {
-		t.Fatalf("GetNodesForGeoPrune: %v", err)
-	}
-	if len(nodes) == 0 {
-		t.Error("expected nodes to be returned")
-	}
-	// Check that nodes with lat/lon have non-nil fields
-	for _, n := range nodes {
-		if n.Pubkey == "" {
-			t.Error("expected non-empty pubkey")
-		}
-	}
 }
 
 // TestDeleteNodesByPubkeys was removed in PR #738 follow-up: the DELETE has

@@ -82,7 +82,7 @@ func TestRollupTablesRejectBadRows(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := db.Pool().Exec(ctx, c.statement)
+			_, err := db.Conn().Pool().Exec(ctx, c.statement)
 			if err == nil || !strings.Contains(err.Error(), c.constraint) {
 				t.Errorf("err = %v, want a violation of %s", err, c.constraint)
 			}
@@ -98,13 +98,13 @@ func TestPacketStatsDailyKeyTreatsANullScopeAsOneValue(t *testing.T) {
 		VALUES ('2026-03-01 10:00:00+00', 4, 1, $1, 0, 1, 1, 0)`
 	var noScope *string
 	scope := "#oh"
-	if _, err := db.Pool().Exec(ctx, insert, noScope); err != nil {
+	if _, err := db.Conn().Pool().Exec(ctx, insert, noScope); err != nil {
 		t.Fatalf("first unscoped row: %v", err)
 	}
-	if _, err := db.Pool().Exec(ctx, insert, noScope); err == nil || !strings.Contains(err.Error(), "idx_packet_stats_hourly_key") {
+	if _, err := db.Conn().Pool().Exec(ctx, insert, noScope); err == nil || !strings.Contains(err.Error(), "idx_packet_stats_hourly_key") {
 		t.Errorf("second unscoped row: err = %v, want a violation of idx_packet_stats_hourly_key", err)
 	}
-	if _, err := db.Pool().Exec(ctx, insert, &scope); err != nil {
+	if _, err := db.Conn().Pool().Exec(ctx, insert, &scope); err != nil {
 		t.Errorf("the same key with a scope: %v", err)
 	}
 }
@@ -114,32 +114,32 @@ func TestTransmissionNodes(t *testing.T) {
 	ctx := t.Context()
 
 	var id int64
-	if err := db.Pool().QueryRow(ctx,
+	if err := db.Conn().Pool().QueryRow(ctx,
 		`INSERT INTO transmissions (raw_hex, hash, first_seen, last_seen) VALUES ('\x01', 'h1', now(), now()) RETURNING id`).Scan(&id); err != nil {
 		t.Fatalf("insert transmission: %v", err)
 	}
 
 	for _, bad := range []string{"AA01", ""} {
-		_, err := db.Pool().Exec(ctx, `INSERT INTO transmission_nodes (transmission_id, pubkey) VALUES ($1, $2)`, id, bad)
+		_, err := db.Conn().Pool().Exec(ctx, `INSERT INTO transmission_nodes (transmission_id, pubkey) VALUES ($1, $2)`, id, bad)
 		if err == nil || !strings.Contains(err.Error(), "transmission_nodes_pubkey_lowercase") {
 			t.Errorf("pubkey %q: err = %v, want a violation of transmission_nodes_pubkey_lowercase", bad, err)
 		}
 	}
-	if _, err := db.Pool().Exec(ctx, `INSERT INTO transmission_nodes (transmission_id, pubkey) VALUES ($1, 'ffff')`, id); err != nil {
+	if _, err := db.Conn().Pool().Exec(ctx, `INSERT INTO transmission_nodes (transmission_id, pubkey) VALUES ($1, 'ffff')`, id); err != nil {
 		t.Fatalf("a key with no node row must be accepted: %v", err)
 	}
-	if _, err := db.Pool().Exec(ctx, `INSERT INTO transmission_nodes (transmission_id, pubkey) VALUES ($1, 'ffff')`, id); err == nil {
+	if _, err := db.Conn().Pool().Exec(ctx, `INSERT INTO transmission_nodes (transmission_id, pubkey) VALUES ($1, 'ffff')`, id); err == nil {
 		t.Error("the same key twice for one transmission was accepted")
 	}
-	if _, err := db.Pool().Exec(ctx, `INSERT INTO transmission_nodes (transmission_id, pubkey) VALUES ($1, 'ffff')`, id+1); err == nil {
+	if _, err := db.Conn().Pool().Exec(ctx, `INSERT INTO transmission_nodes (transmission_id, pubkey) VALUES ($1, 'ffff')`, id+1); err == nil {
 		t.Error("a key for a transmission that does not exist was accepted")
 	}
 
-	if _, err := db.Pool().Exec(ctx, `DELETE FROM transmissions WHERE id = $1`, id); err != nil {
+	if _, err := db.Conn().Pool().Exec(ctx, `DELETE FROM transmissions WHERE id = $1`, id); err != nil {
 		t.Fatalf("delete transmission: %v", err)
 	}
 	var left int
-	if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM transmission_nodes`).Scan(&left); err != nil {
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT count(*) FROM transmission_nodes`).Scan(&left); err != nil {
 		t.Fatal(err)
 	}
 	if left != 0 {
@@ -179,10 +179,10 @@ func TestRollupDayKeysTreatANullScopeAsOneValue(t *testing.T) {
 		{"idx_neighbor_links_daily_key", `INSERT INTO neighbor_links_daily (day, kind, sender, receiver, transmissions, observations, snr_count, rssi_count, first_seen, last_seen, observers) VALUES ('2026-03-01', 'zero_hop', '` + strings.Repeat("a", 64) + `', '` + strings.Repeat("b", 64) + `', 1, 1, 0, 0, '2026-03-01 10:00:00+00', '2026-03-01 10:00:00+00', ARRAY['` + strings.Repeat("b", 64) + `'])`},
 		{"idx_scope_code_stats_hourly_key", `INSERT INTO scope_code_stats_hourly (hour, route_type, code1, scope_name, transmissions, observations) VALUES ('2026-03-01 10:00:00+00', 0, NULL, NULL, 1, 1)`},
 	} {
-		if _, err := db.Pool().Exec(ctx, c.statement); err != nil {
+		if _, err := db.Conn().Pool().Exec(ctx, c.statement); err != nil {
 			t.Fatalf("%s first row: %v", c.index, err)
 		}
-		if _, err := db.Pool().Exec(ctx, c.statement); err == nil || !strings.Contains(err.Error(), c.index) {
+		if _, err := db.Conn().Pool().Exec(ctx, c.statement); err == nil || !strings.Contains(err.Error(), c.index) {
 			t.Errorf("%s second row: err = %v, want a violation of the key", c.index, err)
 		}
 	}
@@ -206,7 +206,7 @@ func TestTransmissionHashSizeColumnMatchesRawFrameHashSize(t *testing.T) {
 				t.Fatalf("route %d frame %q: %v", route, rawHex, err)
 			}
 			var got *int16
-			if err := db.Pool().QueryRow(ctx, `SELECT hash_size FROM transmissions WHERE id = $1`, id).Scan(&got); err != nil {
+			if err := db.Conn().Pool().QueryRow(ctx, `SELECT hash_size FROM transmissions WHERE id = $1`, id).Scan(&got); err != nil {
 				t.Fatalf("read hash_size: %v", err)
 			}
 			frame, err := types.ParseRawFrame(rawHex)
@@ -283,7 +283,7 @@ func TestNeighborLinksRejectBadRows(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := db.Pool().Exec(ctx, c.statement)
+			_, err := db.Conn().Pool().Exec(ctx, c.statement)
 			if err == nil || !strings.Contains(err.Error(), c.constraint) {
 				t.Errorf("err = %v, want a violation of %s", err, c.constraint)
 			}
@@ -330,10 +330,10 @@ func TestNeighborLinksAcceptEachKindWithItsEnds(t *testing.T) {
 		"trace hop with an open receiver": link("'trace_hop'", a, "NULL", "'aaaa'", "'bbbb'", "'{}', ARRAY["+b+", "+c+"]", snrOnly),
 		"trace hop with both ends open":   link("'trace_hop'", "NULL", "NULL", "'aa'", "'bb'", "ARRAY["+a+", "+c+"], ARRAY["+b+", "+c+"]", snrOnly),
 	} {
-		if _, err := db.Pool().Exec(ctx, statement); err != nil {
+		if _, err := db.Conn().Pool().Exec(ctx, statement); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		if _, err := db.Pool().Exec(ctx, "TRUNCATE neighbor_links_daily"); err != nil {
+		if _, err := db.Conn().Pool().Exec(ctx, "TRUNCATE neighbor_links_daily"); err != nil {
 			t.Fatalf("truncate: %v", err)
 		}
 	}

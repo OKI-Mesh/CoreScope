@@ -6,6 +6,7 @@ package multibyte
 
 import (
 	"context"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"sort"
 	"strings"
 
@@ -42,9 +43,9 @@ type Result struct {
 // FROM, which applies an arbitrary one of several matching rows, so duplicates
 // are resolved here by keeping the highest level (the first one on a tie). Keys
 // are compared lowercased, which is how nodes.public_key is stored.
-func (s Snapshot) Plan() ([]database.NodeMultibyteCap, Result) {
+func (s Snapshot) Plan() ([]nodes.MultibyteCap, Result) {
 	res := Result{Read: len(s)}
-	best := make(map[string]database.NodeMultibyteCap, len(s))
+	best := make(map[string]nodes.MultibyteCap, len(s))
 	for _, e := range s {
 		status, ok := types.ParseMultibyteSupport(e.Status)
 		if !ok {
@@ -56,7 +57,7 @@ func (s Snapshot) Plan() ([]database.NodeMultibyteCap, Result) {
 			continue
 		}
 		key := strings.ToLower(e.PublicKey)
-		c := database.NodeMultibyteCap{PublicKey: key, Sup: int32(status), Evidence: e.Evidence}
+		c := nodes.MultibyteCap{PublicKey: key, Sup: int32(status), Evidence: e.Evidence}
 		if cur, ok := best[key]; ok {
 			res.Duplicates++
 			if c.Sup <= cur.Sup {
@@ -65,7 +66,7 @@ func (s Snapshot) Plan() ([]database.NodeMultibyteCap, Result) {
 		}
 		best[key] = c
 	}
-	caps := make([]database.NodeMultibyteCap, 0, len(best))
+	caps := make([]nodes.MultibyteCap, 0, len(best))
 	for _, c := range best {
 		caps = append(caps, c)
 	}

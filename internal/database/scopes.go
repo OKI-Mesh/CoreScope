@@ -19,38 +19,6 @@ var (
 	floodRoutes        = []int32{int32(types.RouteTransportFlood), int32(types.RouteFlood)}
 )
 
-type ScopeSummary struct {
-	TransportTotal int64
-	Scoped         int64 // transport transmissions with a scope name, including UnknownScope
-	Unscoped       int64 // includes every non-transport transmission (#1838)
-	UnknownScope   int64 // scoped, but the name did not match a known region
-}
-
-type ScopeRegionCount struct {
-	Name  string
-	Count int64
-}
-
-type ScopeTimePoint struct {
-	T        time.Time // bucket start, UTC
-	Scoped   int64
-	Unscoped int64
-}
-
-type ScopeAdvertRoleCount struct {
-	Role         string
-	Unscoped     int64
-	UnknownScope int64
-	Named        int64
-}
-
-type ScopeStats struct {
-	Summary       ScopeSummary
-	ByRegion      []ScopeRegionCount
-	TimeSeries    []ScopeTimePoint
-	AdvertsByRole []ScopeAdvertRoleCount
-}
-
 // UpsertNeighborsReportRegions records the regions an observer's neighbors
 // report says a node forwards. The row is kept up to date in place, one per
 // target and observer, and nothing is stored for a node this instance has not
@@ -94,7 +62,7 @@ func (db *DB) AllCurrentDeclaredRegions(ctx context.Context) ([]scopes.Declarati
 
 // GetScopeStats returns scope statistics for transmissions first seen at or after since.
 // bucket is the time-series bucket width: a whole number of seconds, at least one.
-func (db *DB) GetScopeStats(ctx context.Context, since time.Time, bucket time.Duration) (*ScopeStats, error) {
+func (db *DB) GetScopeStats(ctx context.Context, since time.Time, bucket time.Duration) (*scopes.Stats, error) {
 	if bucket < time.Second || bucket%time.Second != 0 || bucket/time.Second > math.MaxInt32 {
 		return nil, fmt.Errorf("scope stats: bucket %v must be a whole number of seconds, at least one", bucket)
 	}
@@ -107,8 +75,8 @@ func (db *DB) GetScopeStats(ctx context.Context, since time.Time, bucket time.Du
 	if err != nil {
 		return nil, fmt.Errorf("scope summary query: %w", err)
 	}
-	st := &ScopeStats{
-		Summary: ScopeSummary{
+	st := &scopes.Stats{
+		Summary: scopes.Summary{
 			TransportTotal: sum.TransportTotal,
 			Scoped:         sum.Scoped,
 			Unscoped:       sum.Unscoped + sum.NonTransport,
@@ -123,9 +91,9 @@ func (db *DB) GetScopeStats(ctx context.Context, since time.Time, bucket time.Du
 	if err != nil {
 		return nil, fmt.Errorf("scope byRegion query: %w", err)
 	}
-	st.ByRegion = make([]ScopeRegionCount, 0, len(regions))
+	st.ByRegion = make([]scopes.RegionCount, 0, len(regions))
 	for _, r := range regions {
-		st.ByRegion = append(st.ByRegion, ScopeRegionCount{Name: r.Name, Count: r.Cnt})
+		st.ByRegion = append(st.ByRegion, scopes.RegionCount{Name: r.Name, Count: r.Cnt})
 	}
 
 	points, err := db.q.ListScopeTimeSeries(ctx, pgdb.ListScopeTimeSeriesParams{
@@ -136,9 +104,9 @@ func (db *DB) GetScopeStats(ctx context.Context, since time.Time, bucket time.Du
 	if err != nil {
 		return nil, fmt.Errorf("scope timeseries query: %w", err)
 	}
-	st.TimeSeries = make([]ScopeTimePoint, 0, len(points))
+	st.TimeSeries = make([]scopes.TimePoint, 0, len(points))
 	for _, p := range points {
-		st.TimeSeries = append(st.TimeSeries, ScopeTimePoint{T: p.Bucket.UTC(), Scoped: p.Scoped, Unscoped: p.Unscoped})
+		st.TimeSeries = append(st.TimeSeries, scopes.TimePoint{T: p.Bucket.UTC(), Scoped: p.Scoped, Unscoped: p.Unscoped})
 	}
 
 	roles, err := db.q.ListScopeAdvertsByRole(ctx, pgdb.ListScopeAdvertsByRoleParams{
@@ -149,27 +117,19 @@ func (db *DB) GetScopeStats(ctx context.Context, since time.Time, bucket time.Du
 	if err != nil {
 		return nil, fmt.Errorf("scope advertsByRole query: %w", err)
 	}
-	st.AdvertsByRole = make([]ScopeAdvertRoleCount, 0, len(roles))
+	st.AdvertsByRole = make([]scopes.AdvertRoleCount, 0, len(roles))
 	for _, r := range roles {
-		st.AdvertsByRole = append(st.AdvertsByRole, ScopeAdvertRoleCount{
+		st.AdvertsByRole = append(st.AdvertsByRole, scopes.AdvertRoleCount{
 			Role: r.Role, Unscoped: r.Unscoped, UnknownScope: r.UnknownScope, Named: r.Named,
 		})
 	}
 	return st, nil
 }
 
-// ScopeAuditQuery selects the forwarder hops to read.
-type ScopeAuditQuery struct {
-	Since      time.Time
-	Prefixes   []string // hop prefixes to look for, any case; lowercased before matching
-	MinHopLen  int
-	RouteTypes []types.RouteType
-}
-
 // ListScopeAuditHops returns one row per distinct (transmission, hop) where a hop
 // of at least MinHopLen characters equals one of the prefixes, for transmissions
 // first seen at or after Since on the given route types.
-func (db *DB) ListScopeAuditHops(ctx context.Context, q ScopeAuditQuery) ([]scopes.Hop, error) {
+func (db *DB) ListScopeAuditHops(ctx context.Context, q scopes.AuditQuery) ([]scopes.Hop, error) {
 	if q.MinHopLen < 0 || q.MinHopLen > math.MaxInt32 {
 		return nil, fmt.Errorf("scope audit min hop length %d out of range", q.MinHopLen)
 	}

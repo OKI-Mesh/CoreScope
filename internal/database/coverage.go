@@ -2,7 +2,6 @@ package database
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -10,14 +9,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 )
 
-type CoverageQuery struct {
-	HeardKeys                      []string
-	RxPubkey                       string
-	Since                          *time.Time
-	MinLat, MaxLat, MinLon, MaxLon float64
-}
-
-func (db *DB) ListCoverageRows(ctx context.Context, q CoverageQuery) ([]coverage.Reception, error) {
+func (db *DB) ListCoverageRows(ctx context.Context, q coverage.Query) ([]coverage.Reception, error) {
 	rxPubkey := pgtype.Text{String: q.RxPubkey, Valid: q.RxPubkey != ""}
 	since := pgtype.Timestamptz{}
 	if q.Since != nil {

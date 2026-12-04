@@ -11,7 +11,7 @@ import (
 func observerName(t *testing.T, db *database.DB, pubkey string) *string {
 	t.Helper()
 	var name *string
-	if err := db.Pool().QueryRow(t.Context(), `SELECT name FROM observers WHERE pubkey = $1`, pubkey).Scan(&name); err != nil {
+	if err := db.Conn().Pool().QueryRow(t.Context(), `SELECT name FROM observers WHERE pubkey = $1`, pubkey).Scan(&name); err != nil {
 		t.Fatalf("read name for %s: %v", pubkey, err)
 	}
 	return name

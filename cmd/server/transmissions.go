@@ -2,10 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -127,7 +127,7 @@ func packetFromCore(c api.PacketCore, parsedPath []string, observations []api.Pa
 
 // txPacket is the in-memory packet as the API returns it, with the resolved
 // paths the caller fetched with DB.ResolvedPaths. It never queries.
-func txPacket(tx *StoreTx, paths database.ResolvedPaths, includeObservations bool) api.Packet {
+func txPacket(tx *StoreTx, paths transmissions.ResolvedPaths, includeObservations bool) api.Packet {
 	c := txCore(tx)
 	if rp := paths.ByTx[tx.ID]; rp != nil {
 		c.ResolvedPath = &rp
@@ -145,7 +145,7 @@ func txPacket(tx *StoreTx, paths database.ResolvedPaths, includeObservations boo
 
 // dbPacket is a database-served packet as the API returns it. Fields the
 // database path does not carry (observer_iata, _parsedPath) are null.
-func dbPacket(p database.Packet) api.Packet {
+func dbPacket(p transmissions.Packet) api.Packet {
 	return packetFromCore(packetCore(p), nil, nil)
 }
 

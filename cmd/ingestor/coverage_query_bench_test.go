@@ -39,7 +39,7 @@ func BenchmarkCoverageQuery(b *testing.B) {
 	// Everything runs in one transaction that is rolled back at the end.
 	// Postgres DDL is transactional, so the index drops for the table-scan
 	// baseline are undone too, and a b.Fatal can't leave 1M rows behind.
-	tx, err := s.db.Pool().Begin(ctx)
+	tx, err := s.db.Conn().Pool().Begin(ctx)
 	if err != nil {
 		b.Fatal(err)
 	}

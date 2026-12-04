@@ -14,6 +14,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"strings"
 	"testing"
 	"time"
@@ -28,24 +29,25 @@ func createTestDBWithLastSeen(t *testing.T, numTx, obsPerTx int, nowSec int64, f
 	t.Helper()
 	dsn := pgtest.NewDatabase(t)
 	ctx := t.Context()
-	db, err := database.OpenReadWrite(ctx, dsn)
+	dbConn, err := dbconn.OpenReadWrite(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
 	}
+	db := database.New(dbConn)
 	defer db.Close()
 
 	now := time.Unix(nowSec, 0).UTC()
 	firstSeen := now.Add(-firstSeenAgo)
 	lastSeen := now.Add(-lastSeenAgo)
 	observerID := mustCreateTestObserver(t, ctx, db, "obs1", "Obs1", "", now)
-	if _, err := db.SQL().ExecContext(ctx, `
+	if _, err := db.Conn().SQL().ExecContext(ctx, `
 		INSERT INTO transmissions
 			(raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen)
 		SELECT 'aabb', 'cold' || lpad(i::text, 8, '0'), $1, 0, 4, 1, '{}', $2
 		FROM generate_series(1, $3::int) AS i`, firstSeen, lastSeen, numTx); err != nil {
 		t.Fatalf("seed transmissions: %v", err)
 	}
-	if _, err := db.SQL().ExecContext(ctx, `
+	if _, err := db.Conn().SQL().ExecContext(ctx, `
 		INSERT INTO observations
 			(transmission_id, observer_idx, direction, snr, rssi, score, timestamp)
 		SELECT tx.id, $1, 'RX', -10.0, -80.0, 5,

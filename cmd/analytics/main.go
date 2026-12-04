@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"flag"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
 	"log"
 	"os/signal"
@@ -54,10 +55,11 @@ func main() {
 		log.Fatalf("db: %v", err)
 	}
 
-	db, err := database.OpenReadWrite(ctx, dsn)
+	dbConn, err := dbconn.OpenReadWrite(ctx, dsn)
 	if err != nil {
 		log.Fatalf("db: %v", err)
 	}
+	db := database.New(dbConn)
 	defer db.Close()
 	log.Printf("Postgres opened")
 

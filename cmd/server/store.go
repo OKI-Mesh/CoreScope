@@ -877,7 +877,7 @@ func (s *PacketStore) loadChunk(ctx context.Context, from, to time.Time) error {
 
 	cursor := firstChunkCursor
 	for {
-		page, err := s.db.ListTransmissionsChunk(ctx, database.ChunkQuery{
+		page, err := s.db.ListTransmissionsChunk(ctx, transmissions.ChunkQuery{
 			AfterID: cursor, Since: &from, Until: &to, Limit: bgChunkPage,
 		})
 		if err != nil {
@@ -1425,7 +1425,7 @@ func (s *PacketStore) untrackAdvertPubkey(tx *StoreTx) {
 // queryPredates reports whether any time bound in q reaches before oldest,
 // the start of the in-memory window. The old code compared the raw since/until
 // strings with oldestLoaded; the typed bounds replace that.
-func queryPredates(q database.PacketQuery, oldest time.Time) bool {
+func queryPredates(q transmissions.PacketQuery, oldest time.Time) bool {
 	for _, b := range []*time.Time{q.ObsSince, q.FirstSeenAfter, q.ObsUntil, q.FirstSeenBefore} {
 		if b != nil && b.Before(oldest) {
 			return true
@@ -1434,7 +1434,7 @@ func queryPredates(q database.PacketQuery, oldest time.Time) bool {
 	return false
 }
 
-func packetResultFromPackets(packets []database.Packet, total int64) *api.PacketListResponse {
+func packetResultFromPackets(packets []transmissions.Packet, total int64) *api.PacketListResponse {
 	out := make([]api.Packet, len(packets))
 	for i, p := range packets {
 		out[i] = dbPacket(p)
@@ -1444,7 +1444,7 @@ func packetResultFromPackets(packets []database.Packet, total int64) *api.Packet
 
 // QueryPackets returns filtered, paginated packets from memory.
 // QueryPackets returns filtered, paginated packets from memory.
-func (s *PacketStore) QueryPackets(ctx context.Context, q database.PacketQuery) (*api.PacketListResponse, error) {
+func (s *PacketStore) QueryPackets(ctx context.Context, q transmissions.PacketQuery) (*api.PacketListResponse, error) {
 	// SQL fallback: if the query window predates the in-memory window, delegate
 	// to the DB layer which covers the full retention period.
 	s.mu.RLock()
@@ -1517,7 +1517,7 @@ func (s *PacketStore) QueryPackets(ctx context.Context, q database.PacketQuery) 
 }
 
 // QueryGroupedPackets returns transmissions grouped by hash (already 1:1).
-func (s *PacketStore) QueryGroupedPackets(ctx context.Context, q database.PacketQuery) (*api.GroupedPacketListResponse, error) {
+func (s *PacketStore) QueryGroupedPackets(ctx context.Context, q transmissions.PacketQuery) (*api.GroupedPacketListResponse, error) {
 	atomic.AddInt64(&s.queryCount, 1)
 
 	if q.Limit <= 0 {
@@ -2363,7 +2363,7 @@ func (s *PacketStore) IngestNewFromDB(ctx context.Context, sinceID int64, limit 
 	}
 
 	// Database reads, no lock held.
-	txs, err := s.db.ListTransmissionsChunk(ctx, database.ChunkQuery{AfterID: int64(sinceID), Limit: limit})
+	txs, err := s.db.ListTransmissionsChunk(ctx, transmissions.ChunkQuery{AfterID: int64(sinceID), Limit: limit})
 	if err != nil {
 		return nil, sinceID, fmt.Errorf("ingest: list transmissions: %w", err)
 	}
@@ -2773,7 +2773,7 @@ func (s *PacketStore) MaxObservationID() int64 {
 // The caller holds s.mu (read) and has already resolved q.Node to a pubkey.
 // filterPackets applies PacketQuery filters to the in-memory packet list.
 // The caller holds s.mu (read) and has already resolved q.Node to a pubkey.
-func (s *PacketStore) filterPackets(ctx context.Context, q database.PacketQuery) []*StoreTx {
+func (s *PacketStore) filterPackets(ctx context.Context, q transmissions.PacketQuery) []*StoreTx {
 	hasObsRange := q.ObsSince != nil || q.ObsUntil != nil
 	hasFirstSeenRange := q.FirstSeenAfter != nil || q.FirstSeenBefore != nil
 	noTime := !hasObsRange && !hasFirstSeenRange
@@ -2936,7 +2936,7 @@ func txSeenByAny(tx *StoreTx, set map[string]bool) bool {
 // channelFilterValue rebuilds the legacy channel string ("enc_" prefix for
 // encrypted channels) that packetMatchesChannel expects. The handler splits it
 // into Channel and ChannelEncrypted.
-func channelFilterValue(q database.PacketQuery) string {
+func channelFilterValue(q transmissions.PacketQuery) string {
 	if q.ChannelEncrypted {
 		return "enc_" + q.Channel
 	}

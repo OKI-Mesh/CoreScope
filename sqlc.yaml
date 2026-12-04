@@ -2,7 +2,9 @@ version: "2"
 sql:
   - engine: "postgresql"
     queries: "internal/database/postgres/queries"
-    schema: "internal/database/postgres/migrations"
+    schema:
+      - "internal/database/postgres/migrations"
+      - "internal/database/postgres/sqlc/catalog_stubs.sql"
     gen:
       go:
         package: "pgdb"

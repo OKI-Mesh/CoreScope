@@ -58,7 +58,7 @@ func seedDimensions(t *testing.T, db *database.DB) dimensionsFixture {
 		RxTime: at(2, 9, 0, 0), IngestNow: at(2, 9, 0, 0)}); err != nil {
 		t.Fatalf("node R: %v", err)
 	}
-	if _, err := db.Pool().Exec(ctx, `INSERT INTO regions (key, name, kind, boundary, source, loaded_at)
+	if _, err := db.Conn().Pool().Exec(ctx, `INSERT INTO regions (key, name, kind, boundary, source, loaded_at)
 		VALUES ('us-oh-home', 'Ohio box', 'home', ST_GeogFromText('MULTIPOLYGON(((-85.5 38,-83.5 38,-83.5 40,-85.5 40,-85.5 38)))'), 'test', $1)`, at(1, 0, 0, 0)); err != nil {
 		t.Fatalf("region: %v", err)
 	}
@@ -141,7 +141,7 @@ func seedDimensions(t *testing.T, db *database.DB) dimensionsFixture {
 		}
 	}
 
-	if _, err := db.Pool().Exec(ctx, `INSERT INTO foreign_heard_hourly (hour, node_pubkey, observer_idx, source, adverts, snr_count, rssi_count)
+	if _, err := db.Conn().Pool().Exec(ctx, `INSERT INTO foreign_heard_hourly (hour, node_pubkey, observer_idx, source, adverts, snr_count, rssi_count)
 		VALUES ($1, $2, $3, 'dropped', 4, 0, 0)`, at(2, 9, 0, 0), d.f, d.o1); err != nil {
 		t.Fatalf("dropped foreign row: %v", err)
 	}
@@ -366,7 +366,7 @@ func TestRunHourlyRollupTwiceChangesNothingInTheAdditionalTables(t *testing.T) {
 func TestRunHourlyRollupFindsNothingForeignWithoutAHomeRegion(t *testing.T) {
 	db := dbtest.New(t)
 	d := seedDimensions(t, db)
-	if _, err := db.Pool().Exec(t.Context(), `DELETE FROM regions`); err != nil {
+	if _, err := db.Conn().Pool().Exec(t.Context(), `DELETE FROM regions`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.RunHourlyRollup(t.Context(), rollupNow, rollupOptions); err != nil {
@@ -397,7 +397,7 @@ func TestRunHourlyRollupTreatsTheBufferAsInsideTheHomeRegion(t *testing.T) {
 func TestRunHourlyRollupRejectsAWatermarkInsideADay(t *testing.T) {
 	db := dbtest.New(t)
 	seedDimensions(t, db)
-	if _, err := db.Pool().Exec(t.Context(), `INSERT INTO rollup_state (name, rolled_through, updated_at) VALUES ('hourly', $1, $2)`,
+	if _, err := db.Conn().Pool().Exec(t.Context(), `INSERT INTO rollup_state (name, rolled_through, updated_at) VALUES ('hourly', $1, $2)`,
 		time.Date(2026, 3, 2, 5, 0, 0, 0, time.UTC), rollupNow); err != nil {
 		t.Fatal(err)
 	}
@@ -657,11 +657,11 @@ func TestBackfillNetworkHistoryCountsANodeOnlyInsideTheWindowAndWhileItExisted(t
 	}
 	// F is removed on the 5th: it is still in the network, but no longer heard, on
 	// 2 March (inside the window of 7 days), and gone from the 5th on.
-	if _, err := db.Pool().Exec(ctx, `INSERT INTO removed_nodes (public_key, removed_at, name, role, first_seen, last_seen, advert_count)
+	if _, err := db.Conn().Pool().Exec(ctx, `INSERT INTO removed_nodes (public_key, removed_at, name, role, first_seen, last_seen, advert_count)
 		VALUES ($1, '2026-03-05 12:00:00+00', 'far', 'companion', '2026-03-02 09:50:00+00', '2026-03-02 10:10:00+00', 2)`, d.f); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool().Exec(ctx, `DELETE FROM nodes WHERE public_key = $1`, d.f); err != nil {
+	if _, err := db.Conn().Pool().Exec(ctx, `DELETE FROM nodes WHERE public_key = $1`, d.f); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.BackfillNetworkHistory(ctx, rollupNow, rollupOptions); err != nil {
@@ -676,7 +676,7 @@ func TestBackfillNetworkHistoryCountsANodeOnlyInsideTheWindowAndWhileItExisted(t
 	// The window is counted in whole days, so a 12-hour window still includes the
 	// day of the advert itself.
 	short := database.RollupOptions{ActiveWindow: 12 * time.Hour}
-	if _, err := db.Pool().Exec(ctx, `DELETE FROM network_nodes_daily WHERE estimated; DELETE FROM network_region_nodes_daily WHERE estimated`); err != nil {
+	if _, err := db.Conn().Pool().Exec(ctx, `DELETE FROM network_nodes_daily WHERE estimated; DELETE FROM network_region_nodes_daily WHERE estimated`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.BackfillNetworkHistory(ctx, rollupNow, short); err != nil {

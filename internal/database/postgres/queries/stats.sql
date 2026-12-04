@@ -30,3 +30,20 @@ SELECT count(*) FILTER (WHERE timestamp > @hour_ago::timestamptz) AS last_hour,
        count(*)                                                    AS last_day
 FROM observations
 WHERE timestamp > @day_ago::timestamptz;
+
+-- name: GetWALSizeBytes :one
+-- Total size of the WAL directory. Needs EXECUTE on pg_ls_waldir(); a role
+-- without it gets SQLSTATE 42501, which Queries.WALSizeBytes turns into "unknown".
+SELECT COALESCE(SUM(size), 0)::bigint AS wal_size_bytes FROM pg_ls_waldir();
+
+-- name: GetDeadTuples :one
+-- Dead tuples summed over every user table: space waiting for vacuum.
+SELECT COALESCE(SUM(n_dead_tup), 0)::bigint AS dead_tuples FROM pg_stat_user_tables;
+
+-- name: GetCheckpointCounters :one
+-- The checkpointer's cumulative counters. Postgres 17 and later, where they
+-- moved from pg_stat_bgwriter to pg_stat_checkpointer.
+SELECT num_timed::bigint AS timed,
+       num_requested::bigint AS requested,
+       buffers_written::bigint AS buffers_written
+FROM pg_stat_checkpointer;

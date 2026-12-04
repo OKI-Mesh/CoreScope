@@ -176,3 +176,137 @@ WHERE payload_type = sqlc.arg(payload_type)
 ORDER BY id
 LIMIT sqlc.arg(row_limit);
 
+-- name: CountPackets :one
+-- The packet list. Every filter is optional: a NULL (or empty observers) turns it off.
+-- The three list queries and the count share this WHERE clause; keep them in step.
+SELECT COUNT(*)::bigint
+FROM transmissions t
+WHERE (sqlc.narg(payload_type)::int IS NULL OR t.payload_type = sqlc.narg(payload_type)::int)
+  AND (sqlc.narg(route_type)::int IS NULL OR t.route_type = sqlc.narg(route_type)::int)
+  AND (sqlc.narg(hash)::text IS NULL OR t.hash = sqlc.narg(hash)::text)
+  AND (sqlc.narg(obs_since)::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp >= sqlc.narg(obs_since)::timestamptz))
+  AND (sqlc.narg(obs_until)::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp <= sqlc.narg(obs_until)::timestamptz))
+  AND (sqlc.narg(first_seen_after)::timestamptz IS NULL OR t.first_seen > sqlc.narg(first_seen_after)::timestamptz)
+  AND (sqlc.narg(first_seen_before)::timestamptz IS NULL OR t.first_seen < sqlc.narg(first_seen_before)::timestamptz)
+  AND (sqlc.narg(from_pubkey)::text IS NULL OR t.from_pubkey = sqlc.narg(from_pubkey)::text)
+  AND (sqlc.narg(channel_hash)::text IS NULL
+       OR (t.channel_hash = sqlc.narg(channel_hash)::text
+           AND t.channel_encrypted = sqlc.arg(channel_encrypted)::boolean))
+  AND (cardinality(sqlc.arg(observers)::text[]) = 0 OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.pubkey = ANY(sqlc.arg(observers)::text[])))
+  AND (sqlc.narg(region)::text IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.iata = sqlc.narg(region)::text));
+
+
+-- name: ListPacketIDsAsc :many
+SELECT t.id
+FROM transmissions t
+WHERE (sqlc.narg(payload_type)::int IS NULL OR t.payload_type = sqlc.narg(payload_type)::int)
+  AND (sqlc.narg(route_type)::int IS NULL OR t.route_type = sqlc.narg(route_type)::int)
+  AND (sqlc.narg(hash)::text IS NULL OR t.hash = sqlc.narg(hash)::text)
+  AND (sqlc.narg(obs_since)::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp >= sqlc.narg(obs_since)::timestamptz))
+  AND (sqlc.narg(obs_until)::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp <= sqlc.narg(obs_until)::timestamptz))
+  AND (sqlc.narg(first_seen_after)::timestamptz IS NULL OR t.first_seen > sqlc.narg(first_seen_after)::timestamptz)
+  AND (sqlc.narg(first_seen_before)::timestamptz IS NULL OR t.first_seen < sqlc.narg(first_seen_before)::timestamptz)
+  AND (sqlc.narg(from_pubkey)::text IS NULL OR t.from_pubkey = sqlc.narg(from_pubkey)::text)
+  AND (sqlc.narg(channel_hash)::text IS NULL
+       OR (t.channel_hash = sqlc.narg(channel_hash)::text
+           AND t.channel_encrypted = sqlc.arg(channel_encrypted)::boolean))
+  AND (cardinality(sqlc.arg(observers)::text[]) = 0 OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.pubkey = ANY(sqlc.arg(observers)::text[])))
+  AND (sqlc.narg(region)::text IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.iata = sqlc.narg(region)::text))
+ORDER BY t.id ASC
+OFFSET sqlc.arg(row_offset)::bigint
+LIMIT sqlc.arg(row_limit)::bigint;
+
+
+-- name: ListPacketIDsDesc :many
+SELECT t.id
+FROM transmissions t
+WHERE (sqlc.narg(payload_type)::int IS NULL OR t.payload_type = sqlc.narg(payload_type)::int)
+  AND (sqlc.narg(route_type)::int IS NULL OR t.route_type = sqlc.narg(route_type)::int)
+  AND (sqlc.narg(hash)::text IS NULL OR t.hash = sqlc.narg(hash)::text)
+  AND (sqlc.narg(obs_since)::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp >= sqlc.narg(obs_since)::timestamptz))
+  AND (sqlc.narg(obs_until)::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp <= sqlc.narg(obs_until)::timestamptz))
+  AND (sqlc.narg(first_seen_after)::timestamptz IS NULL OR t.first_seen > sqlc.narg(first_seen_after)::timestamptz)
+  AND (sqlc.narg(first_seen_before)::timestamptz IS NULL OR t.first_seen < sqlc.narg(first_seen_before)::timestamptz)
+  AND (sqlc.narg(from_pubkey)::text IS NULL OR t.from_pubkey = sqlc.narg(from_pubkey)::text)
+  AND (sqlc.narg(channel_hash)::text IS NULL
+       OR (t.channel_hash = sqlc.narg(channel_hash)::text
+           AND t.channel_encrypted = sqlc.arg(channel_encrypted)::boolean))
+  AND (cardinality(sqlc.arg(observers)::text[]) = 0 OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.pubkey = ANY(sqlc.arg(observers)::text[])))
+  AND (sqlc.narg(region)::text IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.iata = sqlc.narg(region)::text))
+ORDER BY t.id DESC
+OFFSET sqlc.arg(row_offset)::bigint
+LIMIT sqlc.arg(row_limit)::bigint;
+
+
+-- name: ListGroupedPackets :many
+SELECT t.hash, t.first_seen, upper(encode(t.raw_hex, 'hex'))::text AS raw_hex,
+       COALESCE(t.decoded_json, '')::text AS decoded_json,
+       t.payload_type, t.route_type, t.scope_name,
+       (SELECT COUNT(*) FROM observations oi WHERE oi.transmission_id = t.id)::int AS count,
+       (SELECT COUNT(DISTINCT oi.observer_idx) FROM observations oi WHERE oi.transmission_id = t.id)::int AS observer_count,
+       t.last_seen AS latest,
+       obs.pubkey AS observer_id, obs.name AS observer_name,
+       COALESCE(obs.iata, '')::text AS observer_iata,
+       o.snr, o.rssi,
+       COALESCE(o.hop_prefixes, '{}')::text[] AS hop_prefixes,
+       COALESCE((SELECT array_agg(DISTINCT obi.iata ORDER BY obi.iata)
+               FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+              WHERE oi.transmission_id = t.id
+                AND obi.iata IS NOT NULL), '{}')::text[] AS distinct_iatas
+FROM transmissions t
+LEFT JOIN LATERAL (
+    SELECT oo.id, oo.observer_idx, oo.snr, oo.rssi, oo.hop_prefixes
+    FROM observations oo
+    WHERE oo.transmission_id = t.id
+    ORDER BY cardinality(oo.hop_prefixes) DESC, oo.id ASC
+    LIMIT 1
+) o ON true
+LEFT JOIN observers obs ON obs.id = o.observer_idx
+WHERE (sqlc.narg(payload_type)::int IS NULL OR t.payload_type = sqlc.narg(payload_type)::int)
+  AND (sqlc.narg(route_type)::int IS NULL OR t.route_type = sqlc.narg(route_type)::int)
+  AND (sqlc.narg(hash)::text IS NULL OR t.hash = sqlc.narg(hash)::text)
+  AND (sqlc.narg(obs_since)::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp >= sqlc.narg(obs_since)::timestamptz))
+  AND (sqlc.narg(obs_until)::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp <= sqlc.narg(obs_until)::timestamptz))
+  AND (sqlc.narg(first_seen_after)::timestamptz IS NULL OR t.first_seen > sqlc.narg(first_seen_after)::timestamptz)
+  AND (sqlc.narg(first_seen_before)::timestamptz IS NULL OR t.first_seen < sqlc.narg(first_seen_before)::timestamptz)
+  AND (sqlc.narg(from_pubkey)::text IS NULL OR t.from_pubkey = sqlc.narg(from_pubkey)::text)
+  AND (sqlc.narg(channel_hash)::text IS NULL
+       OR (t.channel_hash = sqlc.narg(channel_hash)::text
+           AND t.channel_encrypted = sqlc.arg(channel_encrypted)::boolean))
+  AND (cardinality(sqlc.arg(observers)::text[]) = 0 OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.pubkey = ANY(sqlc.arg(observers)::text[])))
+  AND (sqlc.narg(region)::text IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.iata = sqlc.narg(region)::text))
+ORDER BY t.last_seen DESC, t.id DESC
+OFFSET sqlc.arg(row_offset)::bigint
+LIMIT sqlc.arg(row_limit)::bigint;

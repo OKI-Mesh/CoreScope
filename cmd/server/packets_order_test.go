@@ -1,10 +1,10 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -42,7 +42,7 @@ func TestQueryPacketsOrdersByIngestID(t *testing.T) {
 		"BB", "hashbuffered00002", "", types.RouteFlood, types.PayloadADVERT, "",
 	), bufferedFirstSeen)
 
-	result, _, err := db.QueryPackets(ctx, database.PacketQuery{Limit: 50, Order: "DESC"})
+	result, _, err := db.QueryPackets(ctx, transmissions.PacketQuery{Limit: 50, Order: "DESC"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestQueryPacketsSinceFilterUsesFirstSeen(t *testing.T) {
 	dbtest.Observation(t, db, recentTx, observerID, recent, 10, -90, nil...)
 	dbtest.Observation(t, db, oldTx, observerID, old, 10, -90, nil...)
 
-	result, _, err := db.QueryPackets(ctx, database.PacketQuery{Limit: 50, Order: "DESC", FirstSeenAfter: &sinceCutoff})
+	result, _, err := db.QueryPackets(ctx, transmissions.PacketQuery{Limit: 50, Order: "DESC", FirstSeenAfter: &sinceCutoff})
 	if err != nil {
 		t.Fatal(err)
 	}

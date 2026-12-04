@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"os"
@@ -84,10 +85,11 @@ func seedTransmission(ctx context.Context, t *testing.T, db *database.DB, hash s
 
 func TestExportChannel(t *testing.T) {
 	ctx := t.Context()
-	db, err := database.OpenReadWrite(ctx, pgtest.NewDatabase(t))
+	dbConn, err := dbconn.OpenReadWrite(ctx, pgtest.NewDatabase(t))
 	if err != nil {
 		t.Fatal(err)
 	}
+	db := database.New(dbConn)
 	t.Cleanup(func() { db.Close() })
 
 	base := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)

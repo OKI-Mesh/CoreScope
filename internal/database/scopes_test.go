@@ -97,7 +97,7 @@ func TestScopeMatchIsStoredWithTheTransmission_DB(t *testing.T) {
 			t.Fatalf("%s: %v", c.hash, err)
 		}
 		var got string
-		if err := db.Pool().QueryRow(ctx, `SELECT COALESCE(scope_name, '') || '|' || COALESCE(scope_match, '') FROM transmissions WHERE hash = $1`, c.hash).Scan(&got); err != nil {
+		if err := db.Conn().Pool().QueryRow(ctx, `SELECT COALESCE(scope_name, '') || '|' || COALESCE(scope_match, '') FROM transmissions WHERE hash = $1`, c.hash).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
 		if got != c.want {
@@ -114,7 +114,7 @@ func TestScopeIsRecordedWhenATransmissionNamesIt_DB(t *testing.T) {
 		scopeTx(t, db, fmt.Sprintf("h%d", i), types.RouteTransportFlood, &oh, at, nil)
 	}
 	var first, last time.Time
-	if err := db.Pool().QueryRow(ctx, `SELECT first_seen, last_seen FROM scopes WHERE scope_name = '#oh'`).Scan(&first, &last); err != nil {
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT first_seen, last_seen FROM scopes WHERE scope_name = '#oh'`).Scan(&first, &last); err != nil {
 		t.Fatal(err)
 	}
 	if !first.Equal(scopeBase) || !last.Equal(scopeBase.Add(2*time.Hour)) {
@@ -156,7 +156,7 @@ func TestUpsertNeighborsReportRegions_KeepsOneRowPerObserverAndIgnoresOlderRepor
 	var n int
 	var regions string
 	var at time.Time
-	if err := db.Pool().QueryRow(ctx, `SELECT count(*), max(array_to_string(regions, ',')), max(observed_at) FROM node_declared_regions WHERE target = 'aaaa'`).Scan(&n, &regions, &at); err != nil {
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT count(*), max(array_to_string(regions, ',')), max(observed_at) FROM node_declared_regions WHERE target = 'aaaa'`).Scan(&n, &regions, &at); err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 || regions != "#cvg,#dayton" || !at.Equal(t2) {
@@ -168,7 +168,7 @@ func TestUpsertNeighborsReportRegions_StoresNothingForAnUnknownNode_DB(t *testin
 	db := newDB(t)
 	report(t, db, "ffff", "#cvg", nodesNow)
 	var n int
-	if err := db.Pool().QueryRow(t.Context(), `SELECT count(*) FROM node_declared_regions`).Scan(&n); err != nil {
+	if err := db.Conn().Pool().QueryRow(t.Context(), `SELECT count(*) FROM node_declared_regions`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
@@ -262,7 +262,7 @@ func TestGetScopeStats_EmptyDatabase_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Summary != (database.ScopeSummary{}) {
+	if got.Summary != (scopes.Summary{}) {
 		t.Errorf("want a zero summary, got %+v", got.Summary)
 	}
 	if got.ByRegion == nil || len(got.ByRegion) != 0 {
@@ -295,11 +295,11 @@ func TestGetScopeStats_CountsRoutesScopesAndBuckets_DB(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := (database.ScopeSummary{TransportTotal: 5, Scoped: 4, Unscoped: 3, UnknownScope: 1}); got.Summary != want {
+	if want := (scopes.Summary{TransportTotal: 5, Scoped: 4, Unscoped: 3, UnknownScope: 1}); got.Summary != want {
 		t.Errorf("summary: want %+v (non-transport routes folded into Unscoped, unknown scope counted in Scoped), got %+v", want, got.Summary)
 	}
 
-	if want := []database.ScopeRegionCount{{Name: "#cvg", Count: 2}, {Name: "#dayton", Count: 1}}; !slices.Equal(got.ByRegion, want) {
+	if want := []scopes.RegionCount{{Name: "#cvg", Count: 2}, {Name: "#dayton", Count: 1}}; !slices.Equal(got.ByRegion, want) {
 		t.Errorf("by region: want %v, got %v", want, got.ByRegion)
 	}
 
@@ -349,7 +349,7 @@ func TestGetScopeStats_AdvertsByRoleSplitByScopeState_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []database.ScopeAdvertRoleCount{
+	want := []scopes.AdvertRoleCount{
 		{Role: "repeater", Unscoped: 1, UnknownScope: 1, Named: 1},
 		{Role: "companion", Unscoped: 1},
 		{Role: "unknown", Unscoped: 1},
@@ -388,7 +388,7 @@ func TestListScopeAuditHops_DistinctForwarderHopsInWindow_DB(t *testing.T) {
 		}
 		return out
 	}
-	query := database.ScopeAuditQuery{
+	query := scopes.AuditQuery{
 		Since: b, Prefixes: []string{"BBBB", "aa"}, MinHopLen: 2,
 		RouteTypes: []types.RouteType{types.RouteTransportFlood, types.RouteFlood},
 	}
@@ -426,7 +426,7 @@ func TestListScopeAuditHops_DistinctForwarderHopsInWindow_DB(t *testing.T) {
 func TestListScopeAuditHops_EmptyPrefixesReturnNothing_DB(t *testing.T) {
 	db := newDB(t)
 	for _, prefixes := range [][]string{nil, {}, {"", "  "}} {
-		got, err := db.ListScopeAuditHops(t.Context(), database.ScopeAuditQuery{
+		got, err := db.ListScopeAuditHops(t.Context(), scopes.AuditQuery{
 			Since: scopeBase, Prefixes: prefixes, MinHopLen: 2, RouteTypes: []types.RouteType{types.RouteFlood},
 		})
 		if err != nil {
@@ -592,7 +592,7 @@ func TestRollupCountsTheMatchOutcomesOfEachDay_DB(t *testing.T) {
 		}
 	}
 	var got string
-	if err := db.Pool().QueryRow(ctx, `SELECT format('%s|%s|%s|%s|%s', day, unique_matches, explicit_over_derived, ambiguous, none_matches) FROM scope_match_daily`).Scan(&got); err != nil {
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT format('%s|%s|%s|%s|%s', day, unique_matches, explicit_over_derived, ambiguous, none_matches) FROM scope_match_daily`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
 	if want := "2026-03-09|2|1|1|3"; got != want {

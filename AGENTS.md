@@ -48,10 +48,9 @@ scripts/           — Tooling (coverage collector, fixture capture, frontend in
 
 ### Read/Write Separation Invariant (#1283)
 - **All DB writes live in `cmd/ingestor/` and `cmd/analytics/`.** INSERT / UPDATE /
-  DELETE / VACUUM / schema migrations run in the ingestor process. The rollup
-  tables and every retention window (observers, packets, metrics, the client
-  tables) are written only by `cmd/analytics/`, which never migrates.
-- **`cmd/server/` is read-only.** Its pool comes from `database.OpenReadOnly`,
+  DELETE / VACUUM / schema migrations / retention run in the ingestor process; the
+  rollup tables are written only by `cmd/analytics/`, which never migrates.
+- **`cmd/server/` is read-only.** Its pool comes from `dbconn.OpenReadOnly`,
   which sets `default_transaction_read_only = on`, and it never calls
   `OpenReadWrite`. Adding a write-side helper to the server regresses this
   invariant.
@@ -59,6 +58,15 @@ scripts/           — Tooling (coverage collector, fixture capture, frontend in
   non-test source for writer call sites (`OpenReadWrite(`, raw DML against the
   node directory, multibyte-persist helpers). If you need a new write, add it to
   `cmd/ingestor/`.
+
+### Database Access Boundary
+- Only `internal/dbconn` opens connections; `internal/database` runs queries and holds
+  business logic; the sqlc-generated `internal/database/pgdb` is the only code that
+  writes SQL or runs transactions. `cmd/` and the domain packages under `internal/`
+  never import pgx or `pgdb`.
+- Enforcement: `scripts/check-db-boundary.sh` (rules R1-R4 in its header). Known
+  violations are listed in `scripts/check-db-boundary.allowlist.txt`; the list may
+  only shrink. `cmd/etl` is exempt.
 
 ### What's Deprecated (DO NOT TOUCH)
 The following were part of the old Node.js backend and have been removed:

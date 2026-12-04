@@ -68,22 +68,16 @@ func (db *DB) ListNodePubkeysByRegion(ctx context.Context, regionParam string) (
 	return keys, nil
 }
 
-// NodeDegree is how many distinct nodes a node has been linked to.
-type NodeDegree struct {
-	Pubkey string
-	Degree int
-}
-
 // ListNodeDegrees returns the degree of every node that appears in a stored link
 // with both ends known, counted over every stored day.
-func (db *DB) ListNodeDegrees(ctx context.Context) ([]NodeDegree, error) {
+func (db *DB) ListNodeDegrees(ctx context.Context) ([]neighbors.Degree, error) {
 	rows, err := db.q.ListNodeDegrees(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]NodeDegree, len(rows))
+	out := make([]neighbors.Degree, len(rows))
 	for i, r := range rows {
-		out[i] = NodeDegree{Pubkey: r.Pubkey, Degree: int(r.Degree)}
+		out[i] = neighbors.Degree{Pubkey: r.Pubkey, Degree: int(r.Degree)}
 	}
 	return out, nil
 }

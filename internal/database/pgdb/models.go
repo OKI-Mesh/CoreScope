@@ -484,6 +484,16 @@ type PacketStatsHourly struct {
 	Bytes          int64
 }
 
+type PgStatCheckpointer struct {
+	NumTimed       int64
+	NumRequested   int64
+	BuffersWritten int64
+}
+
+type PgStatUserTable struct {
+	NDeadTup int64
+}
+
 type Region struct {
 	ID       int64
 	Key      string
