@@ -138,7 +138,7 @@ func loadStoreWithRetention(t *testing.T, db *database.DB, retentionHours float6
 func ensureObserver(tb testing.TB, db *database.DB, pubkey string) int64 {
 	tb.Helper()
 	var id int64
-	err := db.SQL().QueryRowContext(tb.Context(), `
+	err := db.Conn().SQL().QueryRowContext(tb.Context(), `
 		INSERT INTO observers (pubkey, name, first_seen, last_seen)
 		VALUES ($1, $1, now(), now())
 		ON CONFLICT (pubkey) DO UPDATE SET pubkey = EXCLUDED.pubkey

@@ -285,7 +285,7 @@ func TestBroadcastMapsCarryScopeName(t *testing.T) {
 		}
 
 		var txID int64
-		if err := db.SQL().QueryRowContext(ctx,
+		if err := db.Conn().SQL().QueryRowContext(ctx,
 			`SELECT id FROM transmissions WHERE hash = $1`, chScopeHashUnknown).Scan(&txID); err != nil {
 			t.Fatalf("lookup tx: %v", err)
 		}
@@ -305,7 +305,7 @@ func TestBroadcastMapsCarryScopeName(t *testing.T) {
 		}
 
 		var n int
-		if err := db.SQL().QueryRowContext(ctx,
+		if err := db.Conn().SQL().QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM observations WHERE id > $1`, obsMax).Scan(&n); err != nil {
 			t.Fatalf("count new obs: %v", err)
 		}

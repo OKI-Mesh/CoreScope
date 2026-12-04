@@ -29,12 +29,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"slices"
 	"sort"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -182,7 +182,7 @@ func recentPacketObs(filtered []*StoreObs, limit int) []*StoreObs {
 	return slices.Clone(filtered[:min(limit, len(filtered))])
 }
 
-func buildRecentPackets(store *PacketStore, selected []*StoreObs, txByID map[int64]*StoreTx, paths database.ResolvedPaths) []api.ObserverPacket {
+func buildRecentPackets(store *PacketStore, selected []*StoreObs, txByID map[int64]*StoreTx, paths transmissions.ResolvedPaths) []api.ObserverPacket {
 	out := make([]api.ObserverPacket, 0, len(selected))
 	for _, obs := range selected {
 		if obs.Timestamp.IsZero() {

@@ -42,8 +42,7 @@ func (db *DB) InsertObservationWithHops(ctx context.Context, obs transmissions.O
 		resolvedPubkeys = []string{}
 	}
 
-	err = pgx.BeginFunc(ctx, db.pool, func(tx pgx.Tx) error {
-		qtx := db.q.WithTx(tx)
+	err = db.q.InTx(ctx, func(qtx *pgdb.Queries) error {
 
 		row, err := qtx.CreateOrUpdateObservation(ctx, pgdb.CreateOrUpdateObservationParams{
 			TransmissionID:  obs.TransmissionID,
@@ -127,25 +126,17 @@ func (db *DB) ObservationRawHexForHash(ctx context.Context, hash string) (map[in
 	return out, nil
 }
 
-// ObserverReception is one observer's receipt of a transmission.
-type ObserverReception struct {
-	TransmissionID int64
-	ObserverName   *string // nil when the observer is unknown or never sent a name
-	SNR, RSSI      *float64
-	ReceivedAt     time.Time
-}
-
 // ListObserverReceptions groups every observation of txIDs by transmission,
 // oldest first, with the observer's name when it has one.
-func (db *DB) ListObserverReceptions(ctx context.Context, txIDs []int64) (map[int64][]ObserverReception, error) {
+func (db *DB) ListObserverReceptions(ctx context.Context, txIDs []int64) (map[int64][]transmissions.ObserverReception, error) {
 	rows, err := db.q.ListObserverReceptions(ctx, txIDs)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int64][]ObserverReception, len(txIDs))
+	out := make(map[int64][]transmissions.ObserverReception, len(txIDs))
 	for _, r := range rows {
 		txID := int64(r.TransmissionID)
-		out[txID] = append(out[txID], ObserverReception{
+		out[txID] = append(out[txID], transmissions.ObserverReception{
 			TransmissionID: txID,
 			ObserverName:   fromPgText(r.ObserverName),
 			SNR:            fromPgFloat8(r.Snr),
@@ -220,28 +211,21 @@ func (d *DB) BestResolvedPaths(ctx context.Context, txIDs []int64) (map[int64][]
 	return out, nil
 }
 
-// ResolvedPaths holds resolved hop pubkeys fetched ahead of building API
-// responses. A nil element is a hop that was not resolved.
-type ResolvedPaths struct {
-	ByTx  map[int64][]*string // transmission ID → its best observation's path
-	ByObs map[int64][]*string // observation ID → that observation's path
-}
-
 // ResolvedPaths fetches both views in two queries. Either ID list may be empty.
-func (d *DB) ResolvedPaths(ctx context.Context, txIDs, obsIDs []int64) (ResolvedPaths, error) {
-	out := ResolvedPaths{ByTx: map[int64][]*string{}, ByObs: map[int64][]*string{}}
+func (d *DB) ResolvedPaths(ctx context.Context, txIDs, obsIDs []int64) (transmissions.ResolvedPaths, error) {
+	out := transmissions.ResolvedPaths{ByTx: map[int64][]*string{}, ByObs: map[int64][]*string{}}
 
 	if len(txIDs) > 0 {
 		best, err := d.BestResolvedPaths(ctx, txIDs)
 		if err != nil {
-			return ResolvedPaths{}, err
+			return transmissions.ResolvedPaths{}, err
 		}
 		out.ByTx = best
 	}
 	if len(obsIDs) > 0 {
 		rows, err := d.q.ListResolvedPathsForObservations(ctx, obsIDs)
 		if err != nil {
-			return ResolvedPaths{}, fmt.Errorf("resolved paths for observations: %w", err)
+			return transmissions.ResolvedPaths{}, fmt.Errorf("resolved paths for observations: %w", err)
 		}
 		for _, r := range rows {
 			out.ByObs[r.ObservationID] = resolvedFromText(r.Resolved)

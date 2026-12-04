@@ -1,0 +1,12 @@
+# Known violations of scripts/check-db-boundary.sh, one "<rule> <file>" per line.
+# The check fails when a violation is missing from this list and when an entry here
+# no longer violates, so delete a line as soon as its file is fixed.
+
+# Migrate opens its own sql handle; connection creation belongs in internal/dbconn.
+R3 internal/database/migrations.go
+
+# Tests that seed or read tables with raw pgx. They belong in internal/database
+# tests, or should use a database method.
+R1 cmd/ingestor/client_reception_test.go
+R1 cmd/ingestor/coverage_query_bench_test.go
+R1 cmd/server/bounded_load_test.go

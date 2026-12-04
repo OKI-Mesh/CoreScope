@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -147,7 +146,7 @@ func TestBuildRecentPacketsOneEntryPerSelectedObservation(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		selected = append(selected, buildObsForTest(1, base.Add(-time.Duration(i)*time.Minute), nil, "[]"))
 	}
-	got := buildRecentPackets(store, selected, store.byTxID, database.ResolvedPaths{})
+	got := buildRecentPackets(store, selected, store.byTxID, transmissions.ResolvedPaths{})
 	if len(got) != 20 {
 		t.Errorf("recentPackets len = %d, want 20", len(got))
 	}
@@ -174,7 +173,7 @@ func TestBuildRecentPacketsSkipsZeroTimestamp(t *testing.T) {
 		selected = append(selected, buildObsForTest(1, base.Add(-time.Duration(i)*time.Minute), nil, "[]"))
 	}
 
-	got := buildRecentPackets(store, selected, store.byTxID, database.ResolvedPaths{})
+	got := buildRecentPackets(store, selected, store.byTxID, transmissions.ResolvedPaths{})
 
 	if len(got) != 20 {
 		t.Errorf("recentPackets len = %d, want 20 (the 3 zero-time observations must be skipped)", len(got))

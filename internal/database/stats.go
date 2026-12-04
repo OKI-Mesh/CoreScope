@@ -2,17 +2,11 @@ package database
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
-	"github.com/jackc/pgx/v5/pgconn"
 )
-
-// sqlstateInsufficientPrivilege is the code Postgres returns when the role may
-// not call a function such as pg_ls_waldir().
-const sqlstateInsufficientPrivilege = "42501"
 
 // Stats holds system statistics.
 type Stats struct {
@@ -125,30 +119,21 @@ func (db *DB) GetDBSizeStats(ctx context.Context) (DBSizeStats, error) {
 		},
 	}
 
-	var wal int64
-	err = db.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(size), 0)::bigint FROM pg_ls_waldir()`).Scan(&wal)
-	var pgErr *pgconn.PgError
-	switch {
-	case err == nil:
-		out.WALSizeBytes = &wal
-	case errors.As(err, &pgErr) && pgErr.Code == sqlstateInsufficientPrivilege:
-	default:
+	wal, err := db.q.WALSizeBytes(ctx)
+	if err != nil {
 		return DBSizeStats{}, fmt.Errorf("wal size: %w", err)
 	}
+	out.WALSizeBytes = wal
 
-	if err := db.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(n_dead_tup), 0)::bigint FROM pg_stat_user_tables`).Scan(&out.DeadTuples); err != nil {
+	if out.DeadTuples, err = db.q.GetDeadTuples(ctx); err != nil {
 		return DBSizeStats{}, fmt.Errorf("dead tuples: %w", err)
 	}
 
-	var cp CheckpointStats
-	if err := db.pool.QueryRow(ctx,
-		`SELECT num_timed::bigint, num_requested::bigint, buffers_written::bigint
-		   FROM pg_stat_checkpointer`).Scan(&cp.Timed, &cp.Requested, &cp.BuffersWritten); err != nil {
+	cp, err := db.q.GetCheckpointCounters(ctx)
+	if err != nil {
 		return DBSizeStats{}, fmt.Errorf("checkpoint stats: %w", err)
 	}
-	out.Checkpoints = &cp
+	out.Checkpoints = &CheckpointStats{Timed: cp.Timed, Requested: cp.Requested, BuffersWritten: cp.BuffersWritten}
 
 	return out, nil
 }

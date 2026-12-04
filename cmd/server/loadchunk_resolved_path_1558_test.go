@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
@@ -23,10 +24,11 @@ func createTestDBWithResolvedPath(t *testing.T, numTx int, relayPubkeys []string
 	t.Helper()
 	dsn := pgtest.NewDatabase(t)
 	ctx := t.Context()
-	db, err := database.OpenReadWrite(ctx, dsn)
+	dbConn, err := dbconn.OpenReadWrite(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
+	db := database.New(dbConn)
 	defer db.Close()
 	now := time.Now().UTC()
 	observerID := mustCreateTestObserver(t, ctx, db, "obs1", "Obs1", "", now)

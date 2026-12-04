@@ -91,6 +91,69 @@ func (q *Queries) CountFloodAdvertsForNode(ctx context.Context, arg CountFloodAd
 	return column_1, err
 }
 
+const countPackets = `-- name: CountPackets :one
+SELECT COUNT(*)::bigint
+FROM transmissions t
+WHERE ($1::int IS NULL OR t.payload_type = $1::int)
+  AND ($2::int IS NULL OR t.route_type = $2::int)
+  AND ($3::text IS NULL OR t.hash = $3::text)
+  AND ($4::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp >= $4::timestamptz))
+  AND ($5::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp <= $5::timestamptz))
+  AND ($6::timestamptz IS NULL OR t.first_seen > $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR t.first_seen < $7::timestamptz)
+  AND ($8::text IS NULL OR t.from_pubkey = $8::text)
+  AND ($9::text IS NULL
+       OR (t.channel_hash = $9::text
+           AND t.channel_encrypted = $10::boolean))
+  AND (cardinality($11::text[]) = 0 OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.pubkey = ANY($11::text[])))
+  AND ($12::text IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.iata = $12::text))
+`
+
+type CountPacketsParams struct {
+	PayloadType      pgtype.Int4
+	RouteType        pgtype.Int4
+	Hash             pgtype.Text
+	ObsSince         pgtype.Timestamptz
+	ObsUntil         pgtype.Timestamptz
+	FirstSeenAfter   pgtype.Timestamptz
+	FirstSeenBefore  pgtype.Timestamptz
+	FromPubkey       pgtype.Text
+	ChannelHash      pgtype.Text
+	ChannelEncrypted bool
+	Observers        []string
+	Region           pgtype.Text
+}
+
+// The packet list. Every filter is optional: a NULL (or empty observers) turns it off.
+// The three list queries and the count share this WHERE clause; keep them in step.
+func (q *Queries) CountPackets(ctx context.Context, arg CountPacketsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countPackets,
+		arg.PayloadType,
+		arg.RouteType,
+		arg.Hash,
+		arg.ObsSince,
+		arg.ObsUntil,
+		arg.FirstSeenAfter,
+		arg.FirstSeenBefore,
+		arg.FromPubkey,
+		arg.ChannelHash,
+		arg.ChannelEncrypted,
+		arg.Observers,
+		arg.Region,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countTransmissions = `-- name: CountTransmissions :one
 SELECT COUNT(*)::bigint FROM transmissions
 `
@@ -278,6 +341,308 @@ func (q *Queries) ListGroupTextTransmissions(ctx context.Context, arg ListGroupT
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupedPackets = `-- name: ListGroupedPackets :many
+SELECT t.hash, t.first_seen, upper(encode(t.raw_hex, 'hex'))::text AS raw_hex,
+       COALESCE(t.decoded_json, '')::text AS decoded_json,
+       t.payload_type, t.route_type, t.scope_name,
+       (SELECT COUNT(*) FROM observations oi WHERE oi.transmission_id = t.id)::int AS count,
+       (SELECT COUNT(DISTINCT oi.observer_idx) FROM observations oi WHERE oi.transmission_id = t.id)::int AS observer_count,
+       t.last_seen AS latest,
+       obs.pubkey AS observer_id, obs.name AS observer_name,
+       COALESCE(obs.iata, '')::text AS observer_iata,
+       o.snr, o.rssi,
+       COALESCE(o.hop_prefixes, '{}')::text[] AS hop_prefixes,
+       COALESCE((SELECT array_agg(DISTINCT obi.iata ORDER BY obi.iata)
+               FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+              WHERE oi.transmission_id = t.id
+                AND obi.iata IS NOT NULL), '{}')::text[] AS distinct_iatas
+FROM transmissions t
+LEFT JOIN LATERAL (
+    SELECT oo.id, oo.observer_idx, oo.snr, oo.rssi, oo.hop_prefixes
+    FROM observations oo
+    WHERE oo.transmission_id = t.id
+    ORDER BY cardinality(oo.hop_prefixes) DESC, oo.id ASC
+    LIMIT 1
+) o ON true
+LEFT JOIN observers obs ON obs.id = o.observer_idx
+WHERE ($1::int IS NULL OR t.payload_type = $1::int)
+  AND ($2::int IS NULL OR t.route_type = $2::int)
+  AND ($3::text IS NULL OR t.hash = $3::text)
+  AND ($4::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp >= $4::timestamptz))
+  AND ($5::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp <= $5::timestamptz))
+  AND ($6::timestamptz IS NULL OR t.first_seen > $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR t.first_seen < $7::timestamptz)
+  AND ($8::text IS NULL OR t.from_pubkey = $8::text)
+  AND ($9::text IS NULL
+       OR (t.channel_hash = $9::text
+           AND t.channel_encrypted = $10::boolean))
+  AND (cardinality($11::text[]) = 0 OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.pubkey = ANY($11::text[])))
+  AND ($12::text IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.iata = $12::text))
+ORDER BY t.last_seen DESC, t.id DESC
+OFFSET $13::bigint
+LIMIT $14::bigint
+`
+
+type ListGroupedPacketsParams struct {
+	PayloadType      pgtype.Int4
+	RouteType        pgtype.Int4
+	Hash             pgtype.Text
+	ObsSince         pgtype.Timestamptz
+	ObsUntil         pgtype.Timestamptz
+	FirstSeenAfter   pgtype.Timestamptz
+	FirstSeenBefore  pgtype.Timestamptz
+	FromPubkey       pgtype.Text
+	ChannelHash      pgtype.Text
+	ChannelEncrypted bool
+	Observers        []string
+	Region           pgtype.Text
+	RowOffset        int64
+	RowLimit         int64
+}
+
+type ListGroupedPacketsRow struct {
+	Hash          string
+	FirstSeen     time.Time
+	RawHex        string
+	DecodedJson   string
+	PayloadType   types.PayloadType
+	RouteType     types.RouteType
+	ScopeName     pgtype.Text
+	Count         int32
+	ObserverCount int32
+	Latest        time.Time
+	ObserverID    pgtype.Text
+	ObserverName  pgtype.Text
+	ObserverIata  string
+	Snr           pgtype.Float8
+	Rssi          pgtype.Float8
+	HopPrefixes   []string
+	DistinctIatas []string
+}
+
+func (q *Queries) ListGroupedPackets(ctx context.Context, arg ListGroupedPacketsParams) ([]ListGroupedPacketsRow, error) {
+	rows, err := q.db.Query(ctx, listGroupedPackets,
+		arg.PayloadType,
+		arg.RouteType,
+		arg.Hash,
+		arg.ObsSince,
+		arg.ObsUntil,
+		arg.FirstSeenAfter,
+		arg.FirstSeenBefore,
+		arg.FromPubkey,
+		arg.ChannelHash,
+		arg.ChannelEncrypted,
+		arg.Observers,
+		arg.Region,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGroupedPacketsRow{}
+	for rows.Next() {
+		var i ListGroupedPacketsRow
+		if err := rows.Scan(
+			&i.Hash,
+			&i.FirstSeen,
+			&i.RawHex,
+			&i.DecodedJson,
+			&i.PayloadType,
+			&i.RouteType,
+			&i.ScopeName,
+			&i.Count,
+			&i.ObserverCount,
+			&i.Latest,
+			&i.ObserverID,
+			&i.ObserverName,
+			&i.ObserverIata,
+			&i.Snr,
+			&i.Rssi,
+			&i.HopPrefixes,
+			&i.DistinctIatas,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPacketIDsAsc = `-- name: ListPacketIDsAsc :many
+SELECT t.id
+FROM transmissions t
+WHERE ($1::int IS NULL OR t.payload_type = $1::int)
+  AND ($2::int IS NULL OR t.route_type = $2::int)
+  AND ($3::text IS NULL OR t.hash = $3::text)
+  AND ($4::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp >= $4::timestamptz))
+  AND ($5::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp <= $5::timestamptz))
+  AND ($6::timestamptz IS NULL OR t.first_seen > $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR t.first_seen < $7::timestamptz)
+  AND ($8::text IS NULL OR t.from_pubkey = $8::text)
+  AND ($9::text IS NULL
+       OR (t.channel_hash = $9::text
+           AND t.channel_encrypted = $10::boolean))
+  AND (cardinality($11::text[]) = 0 OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.pubkey = ANY($11::text[])))
+  AND ($12::text IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.iata = $12::text))
+ORDER BY t.id ASC
+OFFSET $13::bigint
+LIMIT $14::bigint
+`
+
+type ListPacketIDsAscParams struct {
+	PayloadType      pgtype.Int4
+	RouteType        pgtype.Int4
+	Hash             pgtype.Text
+	ObsSince         pgtype.Timestamptz
+	ObsUntil         pgtype.Timestamptz
+	FirstSeenAfter   pgtype.Timestamptz
+	FirstSeenBefore  pgtype.Timestamptz
+	FromPubkey       pgtype.Text
+	ChannelHash      pgtype.Text
+	ChannelEncrypted bool
+	Observers        []string
+	Region           pgtype.Text
+	RowOffset        int64
+	RowLimit         int64
+}
+
+func (q *Queries) ListPacketIDsAsc(ctx context.Context, arg ListPacketIDsAscParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listPacketIDsAsc,
+		arg.PayloadType,
+		arg.RouteType,
+		arg.Hash,
+		arg.ObsSince,
+		arg.ObsUntil,
+		arg.FirstSeenAfter,
+		arg.FirstSeenBefore,
+		arg.FromPubkey,
+		arg.ChannelHash,
+		arg.ChannelEncrypted,
+		arg.Observers,
+		arg.Region,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPacketIDsDesc = `-- name: ListPacketIDsDesc :many
+SELECT t.id
+FROM transmissions t
+WHERE ($1::int IS NULL OR t.payload_type = $1::int)
+  AND ($2::int IS NULL OR t.route_type = $2::int)
+  AND ($3::text IS NULL OR t.hash = $3::text)
+  AND ($4::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp >= $4::timestamptz))
+  AND ($5::timestamptz IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi
+        WHERE oi.transmission_id = t.id AND oi.timestamp <= $5::timestamptz))
+  AND ($6::timestamptz IS NULL OR t.first_seen > $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR t.first_seen < $7::timestamptz)
+  AND ($8::text IS NULL OR t.from_pubkey = $8::text)
+  AND ($9::text IS NULL
+       OR (t.channel_hash = $9::text
+           AND t.channel_encrypted = $10::boolean))
+  AND (cardinality($11::text[]) = 0 OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.pubkey = ANY($11::text[])))
+  AND ($12::text IS NULL OR EXISTS (
+        SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_idx
+        WHERE oi.transmission_id = t.id AND obi.iata = $12::text))
+ORDER BY t.id DESC
+OFFSET $13::bigint
+LIMIT $14::bigint
+`
+
+type ListPacketIDsDescParams struct {
+	PayloadType      pgtype.Int4
+	RouteType        pgtype.Int4
+	Hash             pgtype.Text
+	ObsSince         pgtype.Timestamptz
+	ObsUntil         pgtype.Timestamptz
+	FirstSeenAfter   pgtype.Timestamptz
+	FirstSeenBefore  pgtype.Timestamptz
+	FromPubkey       pgtype.Text
+	ChannelHash      pgtype.Text
+	ChannelEncrypted bool
+	Observers        []string
+	Region           pgtype.Text
+	RowOffset        int64
+	RowLimit         int64
+}
+
+func (q *Queries) ListPacketIDsDesc(ctx context.Context, arg ListPacketIDsDescParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listPacketIDsDesc,
+		arg.PayloadType,
+		arg.RouteType,
+		arg.Hash,
+		arg.ObsSince,
+		arg.ObsUntil,
+		arg.FirstSeenAfter,
+		arg.FirstSeenBefore,
+		arg.FromPubkey,
+		arg.ChannelHash,
+		arg.ChannelEncrypted,
+		arg.Observers,
+		arg.Region,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

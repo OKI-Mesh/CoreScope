@@ -22,6 +22,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
@@ -111,10 +112,11 @@ func createTestDBSpreadOverDays(t *testing.T, numTx, spanDays int, nowSec int64)
 	t.Helper()
 	dsn := pgtest.NewDatabase(t)
 	ctx := t.Context()
-	db, err := database.OpenReadWrite(ctx, dsn)
+	dbConn, err := dbconn.OpenReadWrite(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
 	}
+	db := database.New(dbConn)
 	defer db.Close()
 
 	now := time.Unix(nowSec, 0).UTC()

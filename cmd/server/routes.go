@@ -1311,8 +1311,10 @@ func (s *Server) buildObserversDefaultResponse(ctx context.Context) (api.Observe
 		}
 		resp := newObserver(o, pktCounts[o.Pubkey], now)
 		if nodeLoc, ok := nodeLocations[strings.ToLower(o.Pubkey)]; ok {
-			resp.Lat = nodeLoc.Lat
-			resp.Lon = nodeLoc.Lon
+			if p := nodeLoc.Position; p != nil {
+				lat, lon := p.Lat, p.Lon
+				resp.Lat, resp.Lon = &lat, &lon
+			}
 			resp.NodeRole = nodeLoc.Role
 		}
 		result = append(result, resp)
@@ -1991,11 +1993,11 @@ func (s *Server) handlePruneGeoFilter(w http.ResponseWriter, r *http.Request) {
 
 	outside := []api.PruneGeoFilterNode{}
 	for _, n := range nodes {
-		if n.Lat == nil || n.Lon == nil {
+		if n.Position == nil {
 			continue // no GPS — always keep
 		}
-		if !NodePassesGeoFilter(n.Lat, n.Lon, gf) {
-			outside = append(outside, api.PruneGeoFilterNode{Pubkey: n.Pubkey, Name: n.Name, Lat: *n.Lat, Lon: *n.Lon})
+		if !NodePassesGeoFilter(&n.Position.Lat, &n.Position.Lon, gf) {
+			outside = append(outside, api.PruneGeoFilterNode{Pubkey: n.PublicKey, Name: n.Name, Lat: n.Position.Lat, Lon: n.Position.Lon})
 		}
 	}
 

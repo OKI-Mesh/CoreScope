@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"log"
 	"strings"
 	"sync"
@@ -12,7 +13,6 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
-	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 // Store wraps the database for packet ingestion.
@@ -60,10 +60,11 @@ func OpenStore(ctx context.Context, connStr string) (*Store, error) {
 // OpenStoreWithInterval connects to Postgres with a configurable sample
 // interval.
 func OpenStoreWithInterval(ctx context.Context, connStr string, sampleIntervalSec int) (*Store, error) {
-	db, err := database.OpenReadWrite(ctx, connStr)
+	dbConn, err := dbconn.OpenReadWrite(ctx, connStr)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
+	db := database.New(dbConn)
 
 	s := &Store{
 		db:                db,

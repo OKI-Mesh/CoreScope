@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
@@ -12,22 +13,7 @@ const (
 	maxDroppedPacketLimit     = 500
 )
 
-// DroppedPacket is a packet rejected during ingest. On insert, empty strings are
-// stored as NULL and ID and DroppedAt are ignored (the database assigns them).
-// On read, NULL comes back as "".
-type DroppedPacket struct {
-	ID           int64
-	Hash         string
-	RawHex       string
-	Reason       string
-	ObserverID   string
-	ObserverName string
-	NodePubkey   string
-	NodeName     string
-	DroppedAt    time.Time // UTC
-}
-
-func (db *DB) InsertDroppedPacket(ctx context.Context, dp DroppedPacket) error {
+func (db *DB) InsertDroppedPacket(ctx context.Context, dp transmissions.Dropped) error {
 	return db.q.InsertDroppedPacket(ctx, pgdb.InsertDroppedPacketParams{
 		Hash:         toPgTextIfNotEmpty(dp.Hash),
 		RawHex:       toPgTextIfNotEmpty(dp.RawHex),
@@ -48,7 +34,7 @@ func (db *DB) PruneDroppedPackets(ctx context.Context, cutoff time.Time) (int64,
 // ListDroppedPackets returns dropped packets, newest first (ties broken by
 // newest id). An empty observerID or nodePubkey means no filter. A limit of
 // zero or less becomes 100; a limit above 500 becomes 500.
-func (db *DB) ListDroppedPackets(ctx context.Context, limit int, observerID, nodePubkey string) ([]DroppedPacket, error) {
+func (db *DB) ListDroppedPackets(ctx context.Context, limit int, observerID, nodePubkey string) ([]transmissions.Dropped, error) {
 	switch {
 	case limit <= 0:
 		limit = defaultDroppedPacketLimit
@@ -63,9 +49,9 @@ func (db *DB) ListDroppedPackets(ctx context.Context, limit int, observerID, nod
 	if err != nil {
 		return nil, err
 	}
-	out := make([]DroppedPacket, 0, len(rows))
+	out := make([]transmissions.Dropped, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, DroppedPacket{
+		out = append(out, transmissions.Dropped{
 			ID:           r.ID,
 			Hash:         r.Hash.String,
 			RawHex:       r.RawHex.String,

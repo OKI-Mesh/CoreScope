@@ -35,7 +35,7 @@ func TestHandleNodes_ExposesForeignAdvertField(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := srv.db.SQL().ExecContext(ctx, `UPDATE nodes SET foreign_advert = $1 WHERE public_key = $2`, node.foreign, node.pubkey); err != nil {
+		if _, err := srv.db.Conn().SQL().ExecContext(ctx, `UPDATE nodes SET foreign_advert = $1 WHERE public_key = $2`, node.foreign, node.pubkey); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -2,11 +2,11 @@ package database_test
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/channel"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 )
 
@@ -72,7 +72,7 @@ func TestChannelMessages_OrderedByLatestSeen_DB(t *testing.T) {
 		t.Errorf("DB: want order [order_db_hash_c, order_db_hash_a] (page selected by LatestSeen DESC, returned ASC, fix #2+#3), got [%q, %q]",
 			hash0, hash1)
 	}
-	if !slices.ContainsFunc(msgs, func(m database.ChannelMessage) bool { return m.Hash == "order_db_hash_a" }) {
+	if !slices.ContainsFunc(msgs, func(m channel.Message) bool { return m.Hash == "order_db_hash_a" }) {
 		t.Errorf("DB: tx-A (Alpha) excluded from page — FirstSeen-based selection bug (fix #2 reverted?)")
 	}
 
@@ -138,7 +138,7 @@ func sqlHashFor(i int) string {
 	return fmt.Sprintf("%016x", uint64(0x1373_0000_0000_0000)+uint64(i))
 }
 
-func hashesOf(msgs []database.ChannelMessage) []string {
+func hashesOf(msgs []channel.Message) []string {
 	out := make([]string, len(msgs))
 	for i, m := range msgs {
 		out[i] = m.Hash

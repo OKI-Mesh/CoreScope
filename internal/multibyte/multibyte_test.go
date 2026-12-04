@@ -1,6 +1,7 @@
 package multibyte_test
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"slices"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func TestPlan_DropsUnknownAndInvalidAndKeepsTheHighestDuplicate(t *testing.T) {
 	}
 	caps, res := snap.Plan()
 
-	want := []database.NodeMultibyteCap{
+	want := []nodes.MultibyteCap{
 		{PublicKey: "aa11", Sup: int32(types.MultibyteConfirmed), Evidence: "advert"},
 		{PublicKey: "bb22", Sup: int32(types.MultibyteConfirmed), Evidence: "advert"},
 	}
@@ -116,13 +117,13 @@ func TestPersist_ANodeTheDatabaseDoesNotHaveIsSkipped(t *testing.T) {
 	}
 }
 
-func stored(t *testing.T, db *database.DB) []database.MultibyteCapNode {
+func stored(t *testing.T, db *database.DB) []nodes.MultibyteNode {
 	t.Helper()
 	got, err := db.ListMultibyteCapNodes(t.Context())
 	if err != nil {
 		t.Fatalf("ListMultibyteCapNodes(): %v", err)
 	}
-	slices.SortFunc(got, func(a, b database.MultibyteCapNode) int {
+	slices.SortFunc(got, func(a, b nodes.MultibyteNode) int {
 		switch {
 		case a.Pubkey < b.Pubkey:
 			return -1

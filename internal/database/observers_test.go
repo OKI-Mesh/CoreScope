@@ -26,7 +26,7 @@ func TestSoftDeleteBlacklistedObservers(t *testing.T) {
 
 	for _, pubkey := range []string{"bad-observer-1", "bad-observer-2"} {
 		var inactive bool
-		if err := db.Pool().QueryRow(ctx, `SELECT inactive FROM observers WHERE pubkey = $1`, pubkey).Scan(&inactive); err != nil {
+		if err := db.Conn().Pool().QueryRow(ctx, `SELECT inactive FROM observers WHERE pubkey = $1`, pubkey).Scan(&inactive); err != nil {
 			t.Fatalf("read inactive for %s: %v", pubkey, err)
 		}
 		if !inactive {
@@ -34,7 +34,7 @@ func TestSoftDeleteBlacklistedObservers(t *testing.T) {
 		}
 	}
 	var inactive bool
-	if err := db.Pool().QueryRow(ctx, `SELECT inactive FROM observers WHERE pubkey = 'good-observer'`).Scan(&inactive); err != nil {
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT inactive FROM observers WHERE pubkey = 'good-observer'`).Scan(&inactive); err != nil {
 		t.Fatalf("read inactive for good-observer: %v", err)
 	}
 	if inactive {
@@ -104,7 +104,7 @@ func TestCreateOrUpdateObserver_RejectsBatteryThatDoesNotFitInt4_DB(t *testing.T
 	}
 
 	var stored int
-	if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM observers WHERE pubkey = 'obsbat'`).Scan(&stored); err != nil {
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT count(*) FROM observers WHERE pubkey = 'obsbat'`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != 0 {

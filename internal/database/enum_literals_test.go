@@ -67,7 +67,7 @@ func TestEnumConstantsMatchSQLLiterals_DB(t *testing.T) {
 
 	t.Run("idx_tx_channel predicate uses the GRP_TXT value", func(t *testing.T) {
 		var def string
-		if err := db.Pool().QueryRow(ctx, `SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_tx_channel'`).Scan(&def); err != nil {
+		if err := db.Conn().Pool().QueryRow(ctx, `SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_tx_channel'`).Scan(&def); err != nil {
 			t.Fatal(err)
 		}
 		want := fmt.Sprintf("payload_type = %d", int(types.PayloadGRP_TXT))

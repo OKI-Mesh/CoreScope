@@ -159,7 +159,7 @@ func TestFilterPacketsByArea(t *testing.T) {
 	ingestAdvert(t, s, "hash-in", `{"public_key":"inside-node","name":"Inside"}`)
 	ingestAdvert(t, s, "hash-out", `{"public_key":"outside-node","name":"Outside"}`)
 
-	result, err := s.QueryPackets(ctx, database.PacketQuery{Limit: 50, Area: "BEL"})
+	result, err := s.QueryPackets(ctx, transmissions.PacketQuery{Limit: 50, Area: "BEL"})
 	if err != nil {
 		t.Fatalf("QueryPackets(): %v", err)
 	}

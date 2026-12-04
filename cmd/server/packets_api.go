@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"log"
 	"net/http"
 	"regexp"
@@ -63,7 +64,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := database.PacketQuery{
+	q := transmissions.PacketQuery{
 		Limit:              lim,
 		Offset:             offset,
 		Hash:               qs.Get("hash"),
@@ -194,7 +195,7 @@ func (s *Server) handlePacketDetail(w http.ResponseWriter, r *http.Request) {
 	// DB fallback: the in-memory store prunes old entries, the database keeps
 	// them. Without this, links from node-detail pages 404 once the packet ages out.
 	if packet == nil && obsPacket == nil {
-		var row *database.Packet
+		var row *transmissions.Packet
 		if isHash {
 			row, err = s.db.GetPacketByHash(ctx, param)
 			if errors.Is(err, database.ErrNotFound) {

@@ -71,11 +71,6 @@ WITH links AS (
 INSERT INTO removed_nodes (public_key, removed_at, name, role, lat, lon, first_seen, last_seen, advert_count)
 SELECT public_key, now(), name, role, lat, lon, first_seen, last_seen, advert_count FROM gone;
 
--- name: ListLocatedNodes :many
-SELECT public_key, lat::float8 AS lat, lon::float8 AS lon
-FROM nodes
-WHERE lat IS NOT NULL AND lon IS NOT NULL;
-
 -- name: ListMultibyteCapNodes :many
 SELECT public_key,
        COALESCE(name, '')::text               AS name,

@@ -38,7 +38,7 @@ func TestSchemaColumnTypes(t *testing.T) {
 		"observations.path_hash":          "text NULL",
 	}
 
-	rows, err := db.Pool().Query(ctx, `
+	rows, err := db.Conn().Pool().Query(ctx, `
 		SELECT table_name || '.' || column_name,
 		       data_type || CASE is_nullable WHEN 'NO' THEN ' NOT NULL' ELSE ' NULL' END
 		FROM information_schema.columns
@@ -74,14 +74,14 @@ func TestObserversIATACheck_DatabaseRejectsUnnormalizedCodes(t *testing.T) {
 	ctx := t.Context()
 
 	for _, bad := range []string{"cvg", " CVG", "CVG ", ""} {
-		_, err := db.Pool().Exec(ctx,
+		_, err := db.Conn().Pool().Exec(ctx,
 			`INSERT INTO observers (pubkey, last_seen, first_seen, iata) VALUES ('aa01', now(), now(), $1)`, bad)
 		if err == nil || !strings.Contains(err.Error(), "observers_iata_normalized") {
 			t.Errorf("iata %q: err = %v, want a violation of observers_iata_normalized", bad, err)
 		}
 	}
 	for i, good := range []*string{nil, ptrTo("CVG")} {
-		_, err := db.Pool().Exec(ctx,
+		_, err := db.Conn().Pool().Exec(ctx,
 			`INSERT INTO observers (pubkey, last_seen, first_seen, iata) VALUES ($1, now(), now(), $2)`,
 			[]string{"bb01", "bb02"}[i], good)
 		if err != nil {
@@ -102,7 +102,7 @@ func TestCreateOrUpdateObserver_NormalizesIATA_DB(t *testing.T) {
 	want := map[string]*string{"aa01": ptrTo("CVG"), "aa02": ptrTo("DAY"), "aa03": nil}
 	for pubkey, wantIATA := range want {
 		var got *string
-		if err := db.Pool().QueryRow(ctx, `SELECT iata FROM observers WHERE pubkey = $1`, pubkey).Scan(&got); err != nil {
+		if err := db.Conn().Pool().QueryRow(ctx, `SELECT iata FROM observers WHERE pubkey = $1`, pubkey).Scan(&got); err != nil {
 			t.Fatalf("read %s: %v", pubkey, err)
 		}
 		switch {
@@ -124,7 +124,7 @@ func TestUpdateObserverMetadataIfRetained_NormalizesIATA_DB(t *testing.T) {
 		t.Fatalf("UpdateObserverMetadataIfRetained: %v", err)
 	}
 	var got *string
-	if err := db.Pool().QueryRow(ctx, `SELECT iata FROM observers WHERE pubkey = 'aa01'`).Scan(&got); err != nil {
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT iata FROM observers WHERE pubkey = 'aa01'`).Scan(&got); err != nil {
 		t.Fatalf("read: %v", err)
 	}
 	if got == nil || *got != "LUK" {
@@ -141,7 +141,7 @@ func TestCreateOrUpdateObserver_ZeroLastSeenUsesIngestNow_DB(t *testing.T) {
 		t.Fatalf("CreateOrUpdateObserver: %v", err)
 	}
 	var first, last time.Time
-	if err := db.Pool().QueryRow(ctx, `SELECT first_seen, last_seen FROM observers WHERE pubkey = 'aa01'`).Scan(&first, &last); err != nil {
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT first_seen, last_seen FROM observers WHERE pubkey = 'aa01'`).Scan(&first, &last); err != nil {
 		t.Fatalf("read: %v", err)
 	}
 	if !first.Equal(ingest) || !last.Equal(ingest) {
@@ -157,7 +157,7 @@ func TestCreateOrUpdateObserver_NoTimeAtAllIsAnError_DB(t *testing.T) {
 		t.Fatalf("err = %v, want one saying the observer has neither LastSeen nor IngestNow", err)
 	}
 	var n int
-	if err := db.Pool().QueryRow(t.Context(), `SELECT count(*) FROM observers`).Scan(&n); err != nil || n != 0 {
+	if err := db.Conn().Pool().QueryRow(t.Context(), `SELECT count(*) FROM observers`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("observers stored = %d (%v), want 0", n, err)
 	}
 }
@@ -173,7 +173,7 @@ type storedTransmission struct {
 func readStoredTransmission(t *testing.T, db *database.DB, hash string) storedTransmission {
 	t.Helper()
 	var s storedTransmission
-	err := db.Pool().QueryRow(t.Context(),
+	err := db.Conn().Pool().QueryRow(t.Context(),
 		`SELECT channel_hash, channel_encrypted, decoded_json, first_seen, last_seen FROM transmissions WHERE hash = $1`, hash).
 		Scan(&s.ChannelHash, &s.ChannelEncrypted, &s.DecodedJSON, &s.FirstSeen, &s.LastSeen)
 	if err != nil {

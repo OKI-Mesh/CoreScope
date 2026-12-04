@@ -133,8 +133,7 @@ func (db *DB) GetCurrentDeclaredRegions(ctx context.Context, target string) (*ty
 // Returns the number of client_receptions rows deleted.
 func (db *DB) PruneClientReceptions(ctx context.Context, cutoff time.Time) (int64, error) {
 	var n int64
-	err := pgx.BeginFunc(ctx, db.pool, func(tx pgx.Tx) error {
-		qtx := db.q.WithTx(tx)
+	err := db.q.InTx(ctx, func(qtx *pgdb.Queries) error {
 		var err error
 		if n, err = qtx.PruneClientReceptions(ctx, cutoff); err != nil {
 			return fmt.Errorf("prune client_receptions: %w", err)

@@ -38,7 +38,7 @@ func (db *DB) RefreshScopeAudit(ctx context.Context, window scopes.Window, now t
 	for _, d := range declared {
 		targets = append(targets, strings.ToLower(d.Target))
 	}
-	hops, err := db.ListScopeAuditHops(ctx, ScopeAuditQuery{
+	hops, err := db.ListScopeAuditHops(ctx, scopes.AuditQuery{
 		Since:      since,
 		Prefixes:   scopes.Prefixes(targets),
 		MinHopLen:  scopes.MinForwarderHopHexLen,

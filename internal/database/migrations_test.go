@@ -7,6 +7,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgtest"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 )
 
 func openSQL(t *testing.T, dsn string) *sql.DB {
@@ -84,7 +85,7 @@ func TestAssertReadyPassesOverReadOnlyConnection(t *testing.T) {
 	ctx := t.Context()
 	dsn := pgtest.NewDatabase(t)
 
-	ro, err := database.OpenReadOnly(ctx, dsn)
+	ro, err := dbconn.OpenReadOnly(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

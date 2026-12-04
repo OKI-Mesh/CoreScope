@@ -577,7 +577,7 @@ func TestBuildNodeInfoMap_FirstSeenIsCached(t *testing.T) {
 	}
 
 	mutated := time.Date(2099, 12, 31, 23, 59, 59, 0, time.UTC)
-	if _, err := db.SQL().ExecContext(ctx, "UPDATE nodes SET first_seen=$1 WHERE public_key='aaaa1111'", mutated); err != nil {
+	if _, err := db.Conn().SQL().ExecContext(ctx, "UPDATE nodes SET first_seen=$1 WHERE public_key='aaaa1111'", mutated); err != nil {
 		t.Fatalf("mutate: %v", err)
 	}
 

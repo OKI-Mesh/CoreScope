@@ -112,7 +112,7 @@ func TestQueryMultiNodePackets(t *testing.T) {
 	b2 := seed("b2", nodeB, base.Add(4*time.Hour))
 	seed("c1", nodeC, base.Add(5*time.Hour))
 
-	ids := func(rows []database.Packet) []int64 {
+	ids := func(rows []transmissions.Packet) []int64 {
 		out := make([]int64, len(rows))
 		for i, r := range rows {
 			out[i] = r.ID
@@ -121,7 +121,7 @@ func TestQueryMultiNodePackets(t *testing.T) {
 	}
 
 	t.Run("empty pubkeys", func(t *testing.T) {
-		rows, total, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{})
+		rows, total, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,7 +131,7 @@ func TestQueryMultiNodePackets(t *testing.T) {
 	})
 
 	t.Run("single pubkey, newest first by default", func(t *testing.T) {
-		rows, total, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{
+		rows, total, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{
 			Pubkeys: []string{nodeA},
 		})
 		if err != nil {
@@ -146,7 +146,7 @@ func TestQueryMultiNodePackets(t *testing.T) {
 	})
 
 	t.Run("ascending order", func(t *testing.T) {
-		rows, _, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{
+		rows, _, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{
 			Pubkeys: []string{nodeA}, Asc: true,
 		})
 		if err != nil {
@@ -158,7 +158,7 @@ func TestQueryMultiNodePackets(t *testing.T) {
 	})
 
 	t.Run("multiple pubkeys", func(t *testing.T) {
-		rows, total, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{
+		rows, total, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{
 			Pubkeys: []string{nodeA, nodeB},
 		})
 		if err != nil {
@@ -175,7 +175,7 @@ func TestQueryMultiNodePackets(t *testing.T) {
 	t.Run("time filters are inclusive", func(t *testing.T) {
 		since := base.Add(1 * time.Hour) // a2's first_seen exactly
 		until := base.Add(2 * time.Hour) // a3's first_seen exactly
-		rows, total, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{
+		rows, total, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{
 			Pubkeys: []string{nodeA}, Asc: true, Since: &since, Until: &until,
 		})
 		if err != nil {
@@ -190,7 +190,7 @@ func TestQueryMultiNodePackets(t *testing.T) {
 	})
 
 	t.Run("paging keeps the full total", func(t *testing.T) {
-		rows, total, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{
+		rows, total, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{
 			Pubkeys: []string{nodeA}, Limit: 2, Offset: 2,
 		})
 		if err != nil {
@@ -205,7 +205,7 @@ func TestQueryMultiNodePackets(t *testing.T) {
 	})
 
 	t.Run("no match", func(t *testing.T) {
-		rows, total, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{
+		rows, total, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{
 			Pubkeys: []string{"ffffffffffffffff"},
 		})
 		if err != nil {
@@ -440,7 +440,7 @@ func seedQueryPackets(t *testing.T, db *database.DB) queryPackets {
 	return p
 }
 
-func packetIDs(rows []database.Packet) []int64 {
+func packetIDs(rows []transmissions.Packet) []int64 {
 	out := make([]int64, len(rows))
 	for i, r := range rows {
 		out[i] = r.ID
@@ -460,29 +460,29 @@ func TestQueryPackets_Filters_DB(t *testing.T) {
 
 	cases := []struct {
 		name  string
-		query database.PacketQuery
+		query transmissions.PacketQuery
 		want  []int64
 	}{
-		{"no filter, newest first", database.PacketQuery{}, []int64{p.t4, p.t3, p.t2, p.t1}},
-		{"ascending", database.PacketQuery{Order: "asc"}, []int64{p.t1, p.t2, p.t3, p.t4}},
-		{"payload type", database.PacketQuery{Type: payload(types.PayloadADVERT)}, []int64{p.t3, p.t1}},
-		{"route type", database.PacketQuery{Route: route(types.RouteFlood)}, []int64{p.t4, p.t2, p.t1}},
-		{"payload and route are ANDed", database.PacketQuery{Type: payload(types.PayloadADVERT), Route: route(types.RouteFlood)}, []int64{p.t1}},
-		{"hash, any case", database.PacketQuery{Hash: " E2 "}, []int64{p.t2}},
-		{"node by pubkey", database.PacketQuery{Node: queryNodeA}, []int64{p.t1}},
-		{"observer", database.PacketQuery{Observers: []string{"obsb"}}, []int64{p.t4, p.t3}},
-		{"observer, any case", database.PacketQuery{Observers: []string{" OBSB "}}, []int64{p.t4, p.t3}},
-		{"region", database.PacketQuery{Region: "PDX"}, []int64{p.t4, p.t3}},
-		{"region heard in two places", database.PacketQuery{Region: "SEA"}, []int64{p.t4, p.t2, p.t1}},
-		{"channel", database.PacketQuery{Channel: "3A"}, []int64{p.t2}},
-		{"encrypted channel", database.PacketQuery{Channel: "3A", ChannelEncrypted: true}, []int64{p.t4}},
-		{"observation since is inclusive", database.PacketQuery{ObsSince: at(time.Hour)}, []int64{p.t4, p.t3, p.t2}},
-		{"observation until is inclusive", database.PacketQuery{ObsUntil: at(time.Hour)}, []int64{p.t2, p.t1}},
-		{"observation since matches a later re-observation", database.PacketQuery{ObsSince: at(9 * time.Hour)}, []int64{p.t4}},
-		{"first seen after is strict", database.PacketQuery{FirstSeenAfter: at(time.Hour)}, []int64{p.t4, p.t3}},
-		{"first seen before is strict", database.PacketQuery{FirstSeenBefore: at(2 * time.Hour)}, []int64{p.t2, p.t1}},
-		{"first seen ignores a later re-observation", database.PacketQuery{FirstSeenAfter: at(9 * time.Hour)}, []int64{}},
-		{"observer and channel are ANDed", database.PacketQuery{Observers: []string{"obsb"}, Channel: "3A", ChannelEncrypted: true}, []int64{p.t4}},
+		{"no filter, newest first", transmissions.PacketQuery{}, []int64{p.t4, p.t3, p.t2, p.t1}},
+		{"ascending", transmissions.PacketQuery{Order: "asc"}, []int64{p.t1, p.t2, p.t3, p.t4}},
+		{"payload type", transmissions.PacketQuery{Type: payload(types.PayloadADVERT)}, []int64{p.t3, p.t1}},
+		{"route type", transmissions.PacketQuery{Route: route(types.RouteFlood)}, []int64{p.t4, p.t2, p.t1}},
+		{"payload and route are ANDed", transmissions.PacketQuery{Type: payload(types.PayloadADVERT), Route: route(types.RouteFlood)}, []int64{p.t1}},
+		{"hash, any case", transmissions.PacketQuery{Hash: " E2 "}, []int64{p.t2}},
+		{"node by pubkey", transmissions.PacketQuery{Node: queryNodeA}, []int64{p.t1}},
+		{"observer", transmissions.PacketQuery{Observers: []string{"obsb"}}, []int64{p.t4, p.t3}},
+		{"observer, any case", transmissions.PacketQuery{Observers: []string{" OBSB "}}, []int64{p.t4, p.t3}},
+		{"region", transmissions.PacketQuery{Region: "PDX"}, []int64{p.t4, p.t3}},
+		{"region heard in two places", transmissions.PacketQuery{Region: "SEA"}, []int64{p.t4, p.t2, p.t1}},
+		{"channel", transmissions.PacketQuery{Channel: "3A"}, []int64{p.t2}},
+		{"encrypted channel", transmissions.PacketQuery{Channel: "3A", ChannelEncrypted: true}, []int64{p.t4}},
+		{"observation since is inclusive", transmissions.PacketQuery{ObsSince: at(time.Hour)}, []int64{p.t4, p.t3, p.t2}},
+		{"observation until is inclusive", transmissions.PacketQuery{ObsUntil: at(time.Hour)}, []int64{p.t2, p.t1}},
+		{"observation since matches a later re-observation", transmissions.PacketQuery{ObsSince: at(9 * time.Hour)}, []int64{p.t4}},
+		{"first seen after is strict", transmissions.PacketQuery{FirstSeenAfter: at(time.Hour)}, []int64{p.t4, p.t3}},
+		{"first seen before is strict", transmissions.PacketQuery{FirstSeenBefore: at(2 * time.Hour)}, []int64{p.t2, p.t1}},
+		{"first seen ignores a later re-observation", transmissions.PacketQuery{FirstSeenAfter: at(9 * time.Hour)}, []int64{}},
+		{"observer and channel are ANDed", transmissions.PacketQuery{Observers: []string{"obsb"}, Channel: "3A", ChannelEncrypted: true}, []int64{p.t4}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -504,7 +504,7 @@ func TestQueryPackets_PagesAndKeepsTheFullTotal_DB(t *testing.T) {
 	db := newDB(t)
 	p := seedQueryPackets(t, db)
 
-	rows, total, err := db.QueryPackets(t.Context(), database.PacketQuery{Limit: 2, Offset: 1})
+	rows, total, err := db.QueryPackets(t.Context(), transmissions.PacketQuery{Limit: 2, Offset: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +515,7 @@ func TestQueryPackets_PagesAndKeepsTheFullTotal_DB(t *testing.T) {
 		t.Errorf("total = %d, want 4 (the count ignores limit and offset)", total)
 	}
 
-	empty, total, err := db.QueryPackets(t.Context(), database.PacketQuery{Limit: 2, Offset: 10})
+	empty, total, err := db.QueryPackets(t.Context(), transmissions.PacketQuery{Limit: 2, Offset: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +526,7 @@ func TestQueryPackets_PagesAndKeepsTheFullTotal_DB(t *testing.T) {
 
 func TestQueryPackets_RejectsOutOfRangePaging_DB(t *testing.T) {
 	db := newDB(t)
-	for _, q := range []database.PacketQuery{{Offset: -1}, {Limit: math.MaxInt32 + 1}, {Offset: math.MaxInt32 + 1}} {
+	for _, q := range []transmissions.PacketQuery{{Offset: -1}, {Limit: math.MaxInt32 + 1}, {Offset: math.MaxInt32 + 1}} {
 		if _, _, err := db.QueryPackets(t.Context(), q); err == nil {
 			t.Errorf("limit %d offset %d: want an error", q.Limit, q.Offset)
 		}
@@ -551,7 +551,7 @@ func TestQueryGroupedPackets_RepresentativeCountsAndOrder_DB(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rows, total, err := db.QueryGroupedPackets(ctx, database.PacketQuery{})
+	rows, total, err := db.QueryGroupedPackets(ctx, transmissions.PacketQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +609,7 @@ func TestQueryGroupedPackets_FiltersAndPages_DB(t *testing.T) {
 	dbtest.Observation(t, db, g1, obsA, b, 7.5, -90)
 	dbtest.Observation(t, db, g2, obsB, b.Add(time.Hour), 6.0, -95)
 
-	rows, total, err := db.QueryGroupedPackets(ctx, database.PacketQuery{Observers: []string{"obsb"}})
+	rows, total, err := db.QueryGroupedPackets(ctx, transmissions.PacketQuery{Observers: []string{"obsb"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -617,7 +617,7 @@ func TestQueryGroupedPackets_FiltersAndPages_DB(t *testing.T) {
 		t.Errorf("observer filter: want only g2 with total 1, got %+v and %d", rows, total)
 	}
 
-	rows, total, err = db.QueryGroupedPackets(ctx, database.PacketQuery{Limit: 1, Offset: 1})
+	rows, total, err = db.QueryGroupedPackets(ctx, transmissions.PacketQuery{Limit: 1, Offset: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +631,7 @@ func TestQueryMultiNodePackets_NormalizesKeysAndChecksPaging_DB(t *testing.T) {
 	ctx := t.Context()
 	p := seedQueryPackets(t, db)
 
-	rows, total, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{Pubkeys: []string{"  AABBCCDD11223344 ", ""}})
+	rows, total, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{Pubkeys: []string{"  AABBCCDD11223344 ", ""}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -639,7 +639,7 @@ func TestQueryMultiNodePackets_NormalizesKeysAndChecksPaging_DB(t *testing.T) {
 		t.Errorf("want an upper-case, padded pubkey to find %d, got %v and %d", p.t1, got, total)
 	}
 
-	none, total, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{Pubkeys: []string{"ffffffffffffffff"}})
+	none, total, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{Pubkeys: []string{"ffffffffffffffff"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +647,7 @@ func TestQueryMultiNodePackets_NormalizesKeysAndChecksPaging_DB(t *testing.T) {
 		t.Errorf("no match: want an empty non-nil slice and 0, got %#v and %d", none, total)
 	}
 
-	blank, total, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{Pubkeys: []string{" "}})
+	blank, total, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{Pubkeys: []string{" "}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +655,7 @@ func TestQueryMultiNodePackets_NormalizesKeysAndChecksPaging_DB(t *testing.T) {
 		t.Errorf("blank pubkey: want an empty non-nil slice and 0, got %#v and %d", blank, total)
 	}
 
-	if _, _, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{Pubkeys: []string{queryNodeA}, Offset: -1}); err == nil {
+	if _, _, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{Pubkeys: []string{queryNodeA}, Offset: -1}); err == nil {
 		t.Error("a negative offset must be an error")
 	}
 }
@@ -669,7 +669,7 @@ func TestGetPacketByHash_MatchesTheListingRow_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed, _, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{Pubkeys: []string{queryNodeA}})
+	listed, _, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{Pubkeys: []string{queryNodeA}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +684,7 @@ func TestGetPacketByHash_MatchesTheListingRow_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, _, err := db.QueryPackets(ctx, database.PacketQuery{Hash: "e4"})
+	rows, _, err := db.QueryPackets(ctx, transmissions.PacketQuery{Hash: "e4"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,7 +748,7 @@ func TestCreateOrUpdateTransmission_NormalizesHashAndAdvertKey_DB(t *testing.T) 
 	if got.FromPubkey == nil || *got.FromPubkey != "aabbccdd11223344" {
 		t.Errorf("want FromPubkey aabbccdd11223344, got %v", got.FromPubkey)
 	}
-	rows, _, err := db.QueryMultiNodePackets(ctx, database.MultiNodePacketParams{Pubkeys: []string{queryNodeA}})
+	rows, _, err := db.QueryMultiNodePackets(ctx, transmissions.MultiNodePacketParams{Pubkeys: []string{queryNodeA}})
 	if err != nil || len(rows) != 1 || rows[0].ID != id {
 		t.Errorf("want the advert node's packets to include %d, got %+v (%v)", id, rows, err)
 	}

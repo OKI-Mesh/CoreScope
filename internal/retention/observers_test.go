@@ -180,7 +180,7 @@ func TestPurgeKeepsAnObserverThatDroppedPacketsStillReference(t *testing.T) {
 	now := time.Now().UTC()
 	inactiveObserver(t, db, "obs-dropped", now, 90)
 	inactiveObserver(t, db, "obs-unreferenced", now, 90) // purged: proves the referenced one did not block it
-	if err := db.InsertDroppedPacket(ctx, database.DroppedPacket{Reason: "bad-sig", ObserverID: "obs-dropped"}); err != nil {
+	if err := db.InsertDroppedPacket(ctx, transmissions.Dropped{Reason: "bad-sig", ObserverID: "obs-dropped"}); err != nil {
 		t.Fatal(err)
 	}
 

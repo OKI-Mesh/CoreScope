@@ -14,69 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-type NodeSort string
-
-const (
-	NodeSortLastSeen    NodeSort = "lastSeen" // default
-	NodeSortName        NodeSort = "name"
-	NodeSortPacketCount NodeSort = "packetCount"
-)
-
-type NodeListParams struct {
-	Limit               int // <= 0 means 50
-	Offset              int
-	Role                string     // "" = any
-	Search              string     // "" = none; case-insensitive substring of name
-	Before              *time.Time // first_seen <= Before
-	HeardSince          *time.Time // last_seen > HeardSince
-	Regions             []string   // normalized upper-case IATA codes; empty = any region
-	Sort                NodeSort   // unknown values fall back to last_seen
-	ExcludeKeys         []string   // lowercase public keys to hide (blacklist)
-	ExcludeNamePrefixes []string   // hide nodes whose name starts with any of these (#1181)
-}
-
-type NodeLocation struct {
-	PublicKey string
-	Lat, Lon  float64
-}
-
-type RoleCounts struct {
-	Repeaters  int
-	Rooms      int
-	Companions int
-	Sensors    int
-}
-
-type MultibyteCapNode struct {
-	Pubkey   string
-	Name     string
-	Role     types.NodeRole
-	LastSeen time.Time
-	Sup      int
-	Evidence string
-}
-
-// GeoPruneNode holds the minimal fields needed for geo-filter pruning.
-type GeoPruneNode struct {
-	Pubkey string
-	Name   string // "" when the node has no name
-	Lat    *float64
-	Lon    *float64
-}
-
-type MultiByteCap struct {
-	Status      types.MultibyteSupport
-	Evidence    *types.MultibyteEvidence // nil = no evidence
-	MaxHashSize int
-}
-
-// NodeIdentity is the display identity of a node. Name and Role are nil when
-// the column is NULL.
-type NodeIdentity struct {
-	Name *string
-	Role *types.NodeRole
-}
-
 // normalizeKey is the stored form of a public key.
 func normalizeKey(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
@@ -148,18 +85,10 @@ func (db *DB) UpdateNodeDefaultScope(ctx context.Context, pubkey, scope string) 
 	})
 }
 
-// NodeMultibyteCap is one node's multibyte-capability result, as computed by
-// the analytics cycle. Used only by UpdateNodeMultibyteCaps.
-type NodeMultibyteCap struct {
-	PublicKey string
-	Sup       int32 // 1 = suspected, 2 = confirmed; 0 (unknown) is never persisted
-	Evidence  string
-}
-
 // UpdateNodeMultibyteCaps applies the capabilities in one statement and returns
 // how many rows actually changed. A node that doesn't exist is skipped, and a
 // node whose stored value already matches is left untouched.
-func (db *DB) UpdateNodeMultibyteCaps(ctx context.Context, caps []NodeMultibyteCap) (int64, error) {
+func (db *DB) UpdateNodeMultibyteCaps(ctx context.Context, caps []nodes.MultibyteCap) (int64, error) {
 	if len(caps) == 0 {
 		return 0, nil
 	}
@@ -183,27 +112,14 @@ func (db *DB) DeleteNodesByPubkeys(ctx context.Context, pubkeys []string) (int64
 	return db.q.DeleteNodesByPubkeys(ctx, normalizeKeys(pubkeys))
 }
 
-// ListLocatedNodes returns every node that has GPS coordinates.
-func (db *DB) ListLocatedNodes(ctx context.Context) ([]NodeLocation, error) {
-	rows, err := db.q.ListLocatedNodes(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list located nodes: %w", err)
-	}
-	out := make([]NodeLocation, len(rows))
-	for i, r := range rows {
-		out[i] = NodeLocation{PublicKey: r.PublicKey, Lat: r.Lat, Lon: r.Lon}
-	}
-	return out, nil
-}
-
-func (db *DB) ListMultibyteCapNodes(ctx context.Context) ([]MultibyteCapNode, error) {
+func (db *DB) ListMultibyteCapNodes(ctx context.Context) ([]nodes.MultibyteNode, error) {
 	rows, err := db.q.ListMultibyteCapNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]MultibyteCapNode, 0, len(rows))
+	out := make([]nodes.MultibyteNode, 0, len(rows))
 	for _, r := range rows {
-		n := MultibyteCapNode{
+		n := nodes.MultibyteNode{
 			Pubkey:   r.PublicKey,
 			Name:     r.Name,
 			Sup:      int(r.MultibyteSup),
@@ -218,18 +134,11 @@ func (db *DB) ListMultibyteCapNodes(ctx context.Context) ([]MultibyteCapNode, er
 	return out, nil
 }
 
-type NodeLocationWithRole struct {
-	Pubkey string
-	Lat    *float64 // nil when the node has no coordinates
-	Lon    *float64
-	Role   *types.NodeRole // nil when the role is unset
-}
-
-// GetNodeLocationsByKeys returns location data only for the given public keys.
+// GetNodeLocationsByKeys returns the role and position of only the given public keys.
 // This avoids fetching ALL nodes when only a few keys need to be matched.
-// Nodes without coordinates are included (with nil Lat/Lon); unknown keys are absent.
-func (db *DB) GetNodeLocationsByKeys(ctx context.Context, keys []string) (map[string]NodeLocationWithRole, error) {
-	result := make(map[string]NodeLocationWithRole)
+// Nodes without coordinates are included (with a nil Position); unknown keys are absent.
+func (db *DB) GetNodeLocationsByKeys(ctx context.Context, keys []string) (map[string]nodes.Location, error) {
+	result := make(map[string]nodes.Location)
 	if len(keys) == 0 {
 		return result, nil
 	}
@@ -239,11 +148,10 @@ func (db *DB) GetNodeLocationsByKeys(ctx context.Context, keys []string) (map[st
 		return nil, fmt.Errorf("node locations by keys: %w", err)
 	}
 	for _, r := range rows {
-		result[r.PublicKey] = NodeLocationWithRole{
-			Pubkey: r.PublicKey,
-			Lat:    fromPgFloat8(r.Lat),
-			Lon:    fromPgFloat8(r.Lon),
-			Role:   r.Role,
+		result[r.PublicKey] = nodes.Location{
+			PublicKey: r.PublicKey,
+			Role:      r.Role,
+			Position:  positionOrNil(fromPgFloat8(r.Lat), fromPgFloat8(r.Lon)),
 		}
 	}
 	return result, nil
@@ -251,26 +159,26 @@ func (db *DB) GetNodeLocationsByKeys(ctx context.Context, keys []string) (map[st
 
 // GetRoleCounts counts the nodes heard within activeWindow before now, by role
 // (matches /api/stats).
-func (d *DB) GetRoleCounts(ctx context.Context, now time.Time, activeWindow time.Duration) (RoleCounts, error) {
+func (d *DB) GetRoleCounts(ctx context.Context, now time.Time, activeWindow time.Duration) (nodes.RoleCounts, error) {
 	since := now.Add(-activeWindow)
 	return d.roleCounts(ctx, &since)
 }
 
 // GetAllRoleCounts counts every node, no time filter (matches /api/nodes).
-func (d *DB) GetAllRoleCounts(ctx context.Context) (RoleCounts, error) {
+func (d *DB) GetAllRoleCounts(ctx context.Context) (nodes.RoleCounts, error) {
 	return d.roleCounts(ctx, nil)
 }
 
-func (d *DB) roleCounts(ctx context.Context, activeSince *time.Time) (RoleCounts, error) {
+func (d *DB) roleCounts(ctx context.Context, activeSince *time.Time) (nodes.RoleCounts, error) {
 	var since pgtype.Timestamptz // zero value is Valid=false, sent as SQL NULL
 	if activeSince != nil {
 		since = pgtype.Timestamptz{Time: *activeSince, Valid: true}
 	}
 	rows, err := d.q.CountNodesByRole(ctx, since)
 	if err != nil {
-		return RoleCounts{}, fmt.Errorf("count nodes by role: %w", err)
+		return nodes.RoleCounts{}, fmt.Errorf("count nodes by role: %w", err)
 	}
-	var rc RoleCounts
+	var rc nodes.RoleCounts
 	for _, r := range rows {
 		switch r.Role {
 		case "repeater":
@@ -288,7 +196,7 @@ func (d *DB) roleCounts(ctx context.Context, activeSince *time.Time) (RoleCounts
 
 // ListNodes returns a filtered, sorted page of nodes and the total number of
 // nodes matching the filters (ignoring Limit and Offset).
-func (db *DB) ListNodes(ctx context.Context, p NodeListParams) ([]nodes.Node, int64, error) {
+func (db *DB) ListNodes(ctx context.Context, p nodes.ListParams) ([]nodes.Node, int64, error) {
 	if p.Limit <= 0 {
 		p.Limit = 50
 	}
@@ -296,9 +204,9 @@ func (db *DB) ListNodes(ctx context.Context, p NodeListParams) ([]nodes.Node, in
 		p.Offset = 0
 	}
 	excludeKeys := normalizeKeys(p.ExcludeKeys)
-	sort := string(NodeSortLastSeen)
+	sort := string(nodes.SortLastSeen)
 	switch p.Sort {
-	case NodeSortName, NodeSortPacketCount:
+	case nodes.SortName, nodes.SortPacketCount:
 		sort = string(p.Sort)
 	}
 
@@ -372,23 +280,18 @@ func nodeFromRow(r pgdb.NodesWithTelemetry) nodes.Node {
 	}
 }
 
-type NodePosition struct {
-	PublicKey string
-	Lat, Lon  float64
-}
-
-// ListNodePositions returns every node that has a real GPS position.
-func (db *DB) ListNodePositions(ctx context.Context) ([]NodePosition, error) {
+// ListNodePositions returns every node that has a real GPS position: the public
+// key and the position.
+func (db *DB) ListNodePositions(ctx context.Context) ([]nodes.Location, error) {
 	rows, err := db.q.ListNodeCoordinates(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list node positions: %w", err)
 	}
-	out := make([]NodePosition, 0, len(rows))
+	out := make([]nodes.Location, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, NodePosition{
+		out = append(out, nodes.Location{
 			PublicKey: r.PublicKey,
-			Lat:       r.Lat,
-			Lon:       r.Lon,
+			Position:  &nodes.Position{Lat: r.Lat, Lon: r.Lon},
 		})
 	}
 	return out, nil
@@ -478,74 +381,60 @@ func (db *DB) GetNodeByPubkey(ctx context.Context, pubkey string) (*nodes.Node, 
 	return &n, nil
 }
 
-// NodeHealth is the minimum a node contributes to the network-health summary.
-type NodeHealth struct {
-	Role     types.NodeRole // "unknown" when the node has no role
-	LastSeen time.Time
-}
-
-func (db *DB) ListNodeHealth(ctx context.Context) ([]NodeHealth, error) {
+func (db *DB) ListNodeHealth(ctx context.Context) ([]nodes.Health, error) {
 	rows, err := db.q.ListNodeHealth(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list node health: %w", err)
 	}
-	out := make([]NodeHealth, len(rows))
+	out := make([]nodes.Health, len(rows))
 	for i, r := range rows {
 		role := types.RoleUnknown
 		if r.Role != nil {
 			role = *r.Role
 		}
-		out[i] = NodeHealth{Role: role, LastSeen: r.LastSeen.UTC()}
+		out[i] = nodes.Health{Role: role, LastSeen: r.LastSeen.UTC()}
 	}
 	return out, nil
 }
 
-// ListNodesForGeoPrune returns every node with its coordinates for geo-filter evaluation.
-func (db *DB) ListNodesForGeoPrune(ctx context.Context) ([]GeoPruneNode, error) {
+// ListNodesForGeoPrune returns every node with its name and position (nil when it has
+// no coordinates) for geo-filter evaluation.
+func (db *DB) ListNodesForGeoPrune(ctx context.Context) ([]nodes.Location, error) {
 	rows, err := db.q.ListNodesForGeoPrune(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]GeoPruneNode, 0, len(rows))
+	out := make([]nodes.Location, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, GeoPruneNode{
-			Pubkey: r.PublicKey,
-			Name:   r.Name,
-			Lat:    fromPgFloat8(r.Lat),
-			Lon:    fromPgFloat8(r.Lon),
+		out = append(out, nodes.Location{
+			PublicKey: r.PublicKey,
+			Name:      r.Name,
+			Position:  positionOrNil(fromPgFloat8(r.Lat), fromPgFloat8(r.Lon)),
 		})
 	}
 	return out, nil
 }
 
-// NodeMatch summarizes the nodes whose public key starts with a prefix.
-// Pubkey and Name are only meaningful when Matches == 1.
-type NodeMatch struct {
-	Pubkey  string
-	Name    string
-	Matches int
-}
-
 // MatchNodesByPrefix maps each lowercase hex prefix to its matches. Prefixes
 // with no node are absent from the map.
-func (db *DB) MatchNodesByPrefix(ctx context.Context, prefixes []string) (map[string]NodeMatch, error) {
+func (db *DB) MatchNodesByPrefix(ctx context.Context, prefixes []string) (map[string]nodes.PrefixMatch, error) {
 	prefixes = normalizeKeys(prefixes)
 	rows, err := db.q.MatchNodesByPrefix(ctx, prefixes)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]NodeMatch, len(rows))
+	out := make(map[string]nodes.PrefixMatch, len(rows))
 	for _, r := range rows {
-		out[r.Prefix] = NodeMatch{Pubkey: r.PublicKey, Name: r.Name, Matches: int(r.Matches)}
+		out[r.Prefix] = nodes.PrefixMatch{Pubkey: r.PublicKey, Name: r.Name, Matches: int(r.Matches)}
 	}
 	return out, nil
 }
 
 // ListNodeIdentities resolves name and role for pubkeys in one query, keyed by
 // lowercase pubkey. A pubkey with no nodes row (deleted, pruned) is absent from
-// the map; callers treat a missing entry as the zero NodeIdentity.
-func (db *DB) ListNodeIdentities(ctx context.Context, pubkeys []string) (map[string]NodeIdentity, error) {
-	out := make(map[string]NodeIdentity, len(pubkeys))
+// the map; callers treat a missing entry as the zero nodes.Identity.
+func (db *DB) ListNodeIdentities(ctx context.Context, pubkeys []string) (map[string]nodes.Identity, error) {
+	out := make(map[string]nodes.Identity, len(pubkeys))
 	if len(pubkeys) == 0 {
 		return out, nil
 	}
@@ -554,7 +443,7 @@ func (db *DB) ListNodeIdentities(ctx context.Context, pubkeys []string) (map[str
 		return nil, err
 	}
 	for _, r := range rows {
-		out[normalizeKey(r.PublicKey)] = NodeIdentity{
+		out[normalizeKey(r.PublicKey)] = nodes.Identity{
 			Name: fromPgText(r.Name),
 			Role: r.Role,
 		}
@@ -603,4 +492,14 @@ func (db *DB) ListAllNodes(ctx context.Context) ([]nodes.Node, error) {
 		list = append(list, nodeFromRow(r))
 	}
 	return list, nil
+}
+
+// positionOrNil is the position of a node whose stored latitude and longitude are
+// both set, exactly as stored: unlike nodes.PositionOf it does not reject out-of-range
+// values or (0, 0), because the geo-filter prune must see every coordinate.
+func positionOrNil(lat, lon *float64) *nodes.Position {
+	if lat == nil || lon == nil {
+		return nil
+	}
+	return &nodes.Position{Lat: *lat, Lon: *lon}
 }

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"os"
 	"reflect"
@@ -21,10 +23,11 @@ func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
 // setupTestDB returns a read-write pool on a fresh, fully migrated clone.
 func setupTestDB(tb testing.TB) *database.DB {
 	tb.Helper()
-	db, err := database.OpenReadWrite(tb.Context(), pgtest.NewDatabase(tb))
+	dbConn, err := dbconn.OpenReadWrite(tb.Context(), pgtest.NewDatabase(tb))
 	if err != nil {
 		tb.Fatalf("open test db: %v", err)
 	}
+	db := database.New(dbConn)
 	tb.Cleanup(func() { db.Close() }) // runs before the clone is dropped
 	return db
 }
@@ -34,7 +37,7 @@ func seedTestData(t *testing.T, db *database.DB) {
 	ctx := t.Context()
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := db.SQL().ExecContext(ctx, query, args...); err != nil {
+		if _, err := db.Conn().SQL().ExecContext(ctx, query, args...); err != nil {
 			t.Fatalf("seed: %v\nSQL: %s", err, query)
 		}
 	}
@@ -156,7 +159,7 @@ func TestQueryPackets(t *testing.T) {
 	db := setupTestDB(t)
 	seedTestData(t, db)
 
-	packets, count, err := db.QueryPackets(ctx, database.PacketQuery{Limit: 50, Order: "DESC"})
+	packets, count, err := db.QueryPackets(ctx, transmissions.PacketQuery{Limit: 50, Order: "DESC"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +191,7 @@ func TestQueryPacketsWithTypeFilter(t *testing.T) {
 	seedTestData(t, db)
 
 	pt := 4
-	_, count, err := db.QueryPackets(ctx, database.PacketQuery{Limit: 50, Type: &pt, Order: "DESC"})
+	_, count, err := db.QueryPackets(ctx, transmissions.PacketQuery{Limit: 50, Type: &pt, Order: "DESC"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +206,7 @@ func TestQueryGroupedPackets(t *testing.T) {
 	db := setupTestDB(t)
 	seedTestData(t, db)
 
-	_, count, err := db.QueryGroupedPackets(ctx, database.PacketQuery{Limit: 50})
+	_, count, err := db.QueryGroupedPackets(ctx, transmissions.PacketQuery{Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +244,7 @@ func TestGetObservers_ExcludesInactive(t *testing.T) {
 	db := setupTestDB(t)
 	seedTestData(t, db)
 	// Mark obs2 inactive — soft delete simulating a stale-observer prune.
-	if _, err := db.SQL().ExecContext(ctx, `UPDATE observers SET inactive = TRUE WHERE pubkey = $1`, "obs2"); err != nil {
+	if _, err := db.Conn().SQL().ExecContext(ctx, `UPDATE observers SET inactive = TRUE WHERE pubkey = $1`, "obs2"); err != nil {
 		t.Fatalf("update inactive: %v", err)
 	}
 	observers, err := db.GetObservers(ctx)
@@ -283,7 +286,7 @@ func TestGetObserverLastPacketAt(t *testing.T) {
 
 	// Set last_packet_at for obs1
 	ts := time.Date(2026, 4, 24, 12, 0, 0, 0, time.UTC)
-	if _, err := db.SQL().ExecContext(ctx, `UPDATE observers SET last_packet_at = $1 WHERE pubkey = $2`, ts, "obs1"); err != nil {
+	if _, err := db.Conn().SQL().ExecContext(ctx, `UPDATE observers SET last_packet_at = $1 WHERE pubkey = $2`, ts, "obs1"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -332,7 +335,7 @@ func TestObserverTypeConsistency(t *testing.T) {
 	db := setupTestDB(t)
 
 	// Insert observer with typed metadata matching ingestor writes
-	_, err := db.SQL().ExecContext(ctx, `INSERT INTO observers (pubkey, name, iata, last_seen, first_seen, packet_count, battery_mv, uptime_secs, noise_floor)
+	_, err := db.Conn().SQL().ExecContext(ctx, `INSERT INTO observers (pubkey, name, iata, last_seen, first_seen, packet_count, battery_mv, uptime_secs, noise_floor)
 		VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8)`,
 		"obs_typed", "TypedObs", "SJC", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 10, 3500, 86400, -115.5)
 	if err != nil {
@@ -369,7 +372,7 @@ func TestObserverTypeConsistency(t *testing.T) {
 	}
 
 	// Verify NULL handling: observer without metadata
-	_, err = db.SQL().ExecContext(ctx, `INSERT INTO observers (pubkey, name, iata, last_seen, first_seen, packet_count)
+	_, err = db.Conn().SQL().ExecContext(ctx, `INSERT INTO observers (pubkey, name, iata, last_seen, first_seen, packet_count)
 		VALUES ($1, $2, $3, $4, $4, $5)`,
 		"obs_null", "NullObs", "SFO", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 5)
 	if err != nil {
@@ -395,7 +398,7 @@ func TestObserverTypesInGetObservers(t *testing.T) {
 	ctx := t.Context()
 	db := setupTestDB(t)
 
-	_, err := db.SQL().ExecContext(ctx, `INSERT INTO observers (pubkey, name, iata, last_seen, first_seen, packet_count, battery_mv, uptime_secs, noise_floor)
+	_, err := db.Conn().SQL().ExecContext(ctx, `INSERT INTO observers (pubkey, name, iata, last_seen, first_seen, packet_count, battery_mv, uptime_secs, noise_floor)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		"obs1", "Obs1", "SJC", time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 		time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 10, 4200, 172800, -110.3)
@@ -650,7 +653,7 @@ func TestQueryGroupedPacketsWithFilters(t *testing.T) {
 	seedTestData(t, db)
 
 	rt := 1
-	_, total, err := db.QueryGroupedPackets(ctx, database.PacketQuery{Limit: 50, Route: &rt})
+	_, total, err := db.QueryGroupedPackets(ctx, transmissions.PacketQuery{Limit: 50, Route: &rt})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1056,7 +1059,7 @@ func TestGetScopeStatsAdvertsByRole(t *testing.T) {
 		t.Fatalf("GetScopeStats: %v", err)
 	}
 	// Ordered by total adverts descending, then role name.
-	want := []database.ScopeAdvertRoleCount{
+	want := []scopes.AdvertRoleCount{
 		{Role: "repeater", Unscoped: 1, UnknownScope: 1, Named: 2},
 		{Role: "unknown", Unscoped: 1, UnknownScope: 1, Named: 1},
 		{Role: "companion", Unscoped: 1, UnknownScope: 0, Named: 1},

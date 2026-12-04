@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -22,7 +21,7 @@ func scopeStatsWindow(window scopes.Window, now time.Time) (scopes.Window, time.
 	}
 }
 
-func scopeStatsToResponse(window scopes.Window, st *database.ScopeStats) *api.ScopeStatsResponse {
+func scopeStatsToResponse(window scopes.Window, st *scopes.Stats) *api.ScopeStatsResponse {
 	resp := &api.ScopeStatsResponse{Window: string(window)}
 	resp.Summary.TransportTotal = int(st.Summary.TransportTotal)
 	resp.Summary.Scoped = int(st.Summary.Scoped)

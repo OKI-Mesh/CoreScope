@@ -12,6 +12,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/ingestorapi"
 	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"log"
 	"math"
 	"net/http"
@@ -764,7 +765,7 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 				}
 				log.Printf("MQTT [%s] DROPPED invalid signature: hash=%s name=%s observer=%s pubkey=%s",
 					tag, hash, sanitizeLogString(decoded.Payload.Name), sanitizeLogString(firstNonEmpty(mqttMsg.Origin, observerID)), truncPK)
-				store.InsertDroppedPacket(ctx, &database.DroppedPacket{
+				store.InsertDroppedPacket(ctx, &transmissions.Dropped{
 					Hash:         hash,
 					RawHex:       rawHex,
 					Reason:       "invalid signature",

@@ -391,7 +391,7 @@ func (s *PacketStore) LoadChunked(ctx context.Context, chunkSize int) error {
 
 	for {
 		// Phase 1, no lock: read the chunk.
-		txs, err := s.db.ListTransmissionsChunk(ctx, database.ChunkQuery{
+		txs, err := s.db.ListTransmissionsChunk(ctx, transmissions.ChunkQuery{
 			AfterID: cursorID,
 			Since:   since,
 			Limit:   chunkSize,

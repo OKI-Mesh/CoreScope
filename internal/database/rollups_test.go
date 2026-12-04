@@ -48,7 +48,7 @@ func readRollupTables(t *testing.T, db *database.DB) rollupTables {
 
 func rollupQueryStrings(t *testing.T, db *database.DB, query string) []string {
 	t.Helper()
-	rows, err := db.Pool().Query(t.Context(), query)
+	rows, err := db.Conn().Pool().Query(t.Context(), query)
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
@@ -330,7 +330,7 @@ func TestRunHourlyRollupSkipsWhileAnotherRunnerHoldsTheLock(t *testing.T) {
 	seedRollupFixture(t, db)
 
 	var run database.RollupRun
-	err := pgdb.New(db.Pool()).InTx(t.Context(), func(q *pgdb.Queries) error {
+	err := pgdb.New(db.Conn().Pool()).InTx(t.Context(), func(q *pgdb.Queries) error {
 		held, err := q.TryRollupXactLock(t.Context(), database.RollupLockKey)
 		if err != nil || !held {
 			return fmt.Errorf("taking the lock: held=%v err=%v", held, err)

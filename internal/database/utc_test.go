@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"errors"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"testing"
 	"time"
 
@@ -93,7 +94,7 @@ func TestListScopeAuditHops_FiltersAndReturnsUTC_DB(t *testing.T) {
 		`{"type":"CHAN","channel":"#audit","text":"Bob: hi","sender":"Bob"}`, seen.Add(-2*time.Hour))
 	dbtest.Observation(t, db, old, obsD, seen.Add(-2*time.Hour), 10.0, -90, "aa")
 
-	query := database.ScopeAuditQuery{
+	query := scopes.AuditQuery{
 		Since:      seen.Add(-time.Hour),
 		Prefixes:   []string{"aa", "aabb"},
 		MinHopLen:  1,

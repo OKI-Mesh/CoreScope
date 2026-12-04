@@ -164,7 +164,7 @@ func TestLoadChunked_LoadsRowsAtOrBelowZero(t *testing.T) {
 	firstSeen := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ids := []int64{-1000000, 0, 1}
 	for i, id := range ids {
-		if _, err := db.Pool().Exec(ctx, `
+		if _, err := db.Conn().Pool().Exec(ctx, `
 			INSERT INTO transmissions (id, raw_hex, hash, first_seen, last_seen, route_type, payload_type, payload_version)
 OVERRIDING SYSTEM VALUE
 VALUES ($1, $2, $3, $4, $4, 1, 6, 0)`,
@@ -172,7 +172,7 @@ VALUES ($1, $2, $3, $4, $4, 1, 6, 0)`,
 		); err != nil {
 			t.Fatalf("insert transmission %d: %v", id, err)
 		}
-		if _, err := db.Pool().Exec(ctx, `
+		if _, err := db.Conn().Pool().Exec(ctx, `
 			INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_hash, timestamp, hop_prefixes, hop_nodes)
 			VALUES ($1, NULL, 'rx', 7.0, -88, 0, NULL, $2, '{}', '{}')`,
 			id, firstSeen.Add(time.Duration(i)*time.Minute),

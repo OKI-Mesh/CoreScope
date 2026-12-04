@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
 	"log"
 	"net/http"
@@ -17,7 +18,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/gorilla/mux"
 )
 
@@ -166,7 +166,7 @@ func main() {
 	if dsn == "" {
 		log.Fatalf("[config] no database DSN: set -dsn, db.connectionString in config.json, or DATABASE_URL")
 	}
-	target, err := database.ParseConnectionTarget(dsn)
+	target, err := dbconn.ParseTarget(dsn)
 	if err != nil {
 		log.Fatalf("[config] invalid database DSN: %v", err)
 	}

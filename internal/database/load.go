@@ -10,17 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// ChunkQuery pages through transmissions in id order. AfterID is exclusive.
-// Since is inclusive and Until is exclusive, both compared against a
-// transmission's last activity (last_seen, else first_seen); a nil bound is
-// open. Limit must not be negative; zero returns nothing.
-type ChunkQuery struct {
-	AfterID int64
-	Since   *time.Time
-	Until   *time.Time
-	Limit   int
-}
-
 func sinceParam(t *time.Time) pgtype.Timestamptz {
 	if t == nil {
 		return pgtype.Timestamptz{}
@@ -28,7 +17,7 @@ func sinceParam(t *time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: *t, Valid: true}
 }
 
-func (db *DB) ListTransmissionsChunk(ctx context.Context, q ChunkQuery) ([]transmissions.Transmission, error) {
+func (db *DB) ListTransmissionsChunk(ctx context.Context, q transmissions.ChunkQuery) ([]transmissions.Transmission, error) {
 	rows, err := db.q.ListTransmissionsChunk(ctx, pgdb.ListTransmissionsChunkParams{
 		AfterID:  q.AfterID,
 		Since:    sinceParam(q.Since),

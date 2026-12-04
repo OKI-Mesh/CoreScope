@@ -36,6 +36,28 @@ func (q *Queries) CountRecentObservations(ctx context.Context, arg CountRecentOb
 	return i, err
 }
 
+const getCheckpointCounters = `-- name: GetCheckpointCounters :one
+SELECT num_timed::bigint AS timed,
+       num_requested::bigint AS requested,
+       buffers_written::bigint AS buffers_written
+FROM pg_stat_checkpointer
+`
+
+type GetCheckpointCountersRow struct {
+	Timed          int64
+	Requested      int64
+	BuffersWritten int64
+}
+
+// The checkpointer's cumulative counters. Postgres 17 and later, where they
+// moved from pg_stat_bgwriter to pg_stat_checkpointer.
+func (q *Queries) GetCheckpointCounters(ctx context.Context) (GetCheckpointCountersRow, error) {
+	row := q.db.QueryRow(ctx, getCheckpointCounters)
+	var i GetCheckpointCountersRow
+	err := row.Scan(&i.Timed, &i.Requested, &i.BuffersWritten)
+	return i, err
+}
+
 const getDBSizeStats = `-- name: GetDBSizeStats :one
 SELECT
     pg_database_size(current_database())::bigint AS db_size_bytes,
@@ -64,6 +86,18 @@ func (q *Queries) GetDBSizeStats(ctx context.Context) (GetDBSizeStatsRow, error)
 		&i.Observers,
 	)
 	return i, err
+}
+
+const getDeadTuples = `-- name: GetDeadTuples :one
+SELECT COALESCE(SUM(n_dead_tup), 0)::bigint AS dead_tuples FROM pg_stat_user_tables
+`
+
+// Dead tuples summed over every user table: space waiting for vacuum.
+func (q *Queries) GetDeadTuples(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, getDeadTuples)
+	var dead_tuples int64
+	err := row.Scan(&dead_tuples)
+	return dead_tuples, err
 }
 
 const getEntityCounts = `-- name: GetEntityCounts :one
@@ -127,4 +161,17 @@ func (q *Queries) GetStats(ctx context.Context, arg GetStatsParams) (GetStatsRow
 		&i.PacketsLast24h,
 	)
 	return i, err
+}
+
+const getWALSizeBytes = `-- name: GetWALSizeBytes :one
+SELECT COALESCE(SUM(size), 0)::bigint AS wal_size_bytes FROM pg_ls_waldir()
+`
+
+// Total size of the WAL directory. Needs EXECUTE on pg_ls_waldir(); a role
+// without it gets SQLSTATE 42501, which Queries.WALSizeBytes turns into "unknown".
+func (q *Queries) GetWALSizeBytes(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, getWALSizeBytes)
+	var wal_size_bytes int64
+	err := row.Scan(&wal_size_bytes)
+	return wal_size_bytes, err
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,7 +38,7 @@ func (c *Config) CriticalBatteryMv() int {
 	return 3000
 }
 
-func nodeBatteryToResponse(rows []database.NodeBatterySample) []api.BatterySample {
+func nodeBatteryToResponse(rows []nodes.BatterySample) []api.BatterySample {
 	out := make([]api.BatterySample, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, api.BatterySample{Timestamp: types.WireTimeMillis{Time: r.Timestamp}, BatteryMv: r.BatteryMv})

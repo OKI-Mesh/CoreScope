@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +11,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/gorilla/mux"
 )
 
@@ -52,7 +52,7 @@ func TestDroppedPacketsMatchSpec(t *testing.T) {
 	srv, router := setupTestServerWithAPIKey(t, adminTestKey)
 
 	// The database stamps dropped_at itself when it inserts a row.
-	for _, d := range []database.DroppedPacket{
+	for _, d := range []transmissions.Dropped{
 		{Hash: "f8efa237271c1d25", RawHex: "11403f35", Reason: "invalid signature", ObserverID: "AABB", ObserverName: "Observer", NodePubkey: padKey("3f35"), NodeName: "Node"},
 		{Hash: "", RawHex: "", Reason: "malformed", ObserverID: "", ObserverName: "", NodePubkey: "", NodeName: ""},
 	} {

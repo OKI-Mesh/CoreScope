@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"time"
@@ -268,35 +269,23 @@ func (d *DB) GetDistinctIATAs(ctx context.Context) ([]string, error) {
 	return codes, nil
 }
 
-// ObserverName is an observer's pubkey and display name ("" when unnamed).
-type ObserverName struct {
-	Pubkey string
-	Name   string
-}
-
 // ListObserverNames returns every observer, including inactive ones.
-func (db *DB) ListObserverNames(ctx context.Context) ([]ObserverName, error) {
+func (db *DB) ListObserverNames(ctx context.Context) ([]observers.Identity, error) {
 	rows, err := db.q.ListObserverNames(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ObserverName, 0, len(rows))
+	out := make([]observers.Identity, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, ObserverName{Pubkey: r.Pubkey, Name: r.Name})
+		out = append(out, observers.Identity{Pubkey: r.Pubkey, Name: r.Name})
 	}
 	return out, nil
-}
-
-// NodeBatterySample is a single (timestamp, battery_mv) point.
-type NodeBatterySample struct {
-	Timestamp time.Time // UTC
-	BatteryMv int
 }
 
 // GetNodeBatteryHistory returns time-ordered battery_mv samples for a node whose
 // key is also an observer, from observer_metrics at or after since. Rows with a
 // NULL battery are skipped. Public keys are stored lowercase, so the match is exact.
-func (db *DB) GetNodeBatteryHistory(ctx context.Context, pubkey string, since time.Time) ([]NodeBatterySample, error) {
+func (db *DB) GetNodeBatteryHistory(ctx context.Context, pubkey string, since time.Time) ([]nodes.BatterySample, error) {
 	if pubkey == "" {
 		return nil, nil
 	}
@@ -307,9 +296,9 @@ func (db *DB) GetNodeBatteryHistory(ctx context.Context, pubkey string, since ti
 	if err != nil {
 		return nil, err
 	}
-	out := make([]NodeBatterySample, 0, len(rows))
+	out := make([]nodes.BatterySample, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, NodeBatterySample{Timestamp: r.Timestamp.UTC(), BatteryMv: int(r.BatteryMv)})
+		out = append(out, nodes.BatterySample{Timestamp: r.Timestamp.UTC(), BatteryMv: int(r.BatteryMv)})
 	}
 	return out, nil
 }

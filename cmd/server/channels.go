@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/channel"
 	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"strings"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/api"
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"golang.org/x/sync/singleflight"
 )
@@ -329,7 +329,7 @@ func (s *Server) fetchChannelsList(ctx context.Context, region string, includeEn
 	return api.ChannelListResponse{Channels: channels}, nil
 }
 
-func channelToResponse(c database.ChannelSummary) api.Channel {
+func channelToResponse(c channel.Summary) api.Channel {
 	msg, sender := channelLastMessage(deref(c.SampleJSON))
 	return api.Channel{
 		Hash: c.ChannelHash, Name: c.ChannelHash,
@@ -338,7 +338,7 @@ func channelToResponse(c database.ChannelSummary) api.Channel {
 	}
 }
 
-func encryptedChannelToResponse(c database.EncryptedChannelSummary) api.Channel {
+func encryptedChannelToResponse(c channel.EncryptedSummary) api.Channel {
 	encrypted := true
 	return api.Channel{
 		Hash: c.ChannelHash, Name: "Encrypted (0x" + strings.TrimPrefix(c.ChannelHash, "enc_") + ")",

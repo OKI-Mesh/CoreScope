@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -492,7 +491,7 @@ func TestMultibyteCapLoadFromDB(t *testing.T) {
 		}
 	}
 	// C is left at the column default (0 = unknown).
-	caps := []database.NodeMultibyteCap{
+	caps := []nodes.MultibyteCap{
 		{PublicKey: "aa11000000000001", Sup: 2, Evidence: "advert"},
 		{PublicKey: "bb22000000000002", Sup: 1, Evidence: "path"},
 	}
