@@ -1,0 +1,100 @@
+// Package dbconn opens and closes Postgres connections. It is the only package
+// that creates a pool; internal/database runs queries on whatever *Conn it is
+// given and never opens, sizes or closes a pool itself.
+package dbconn
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+)
+
+// Pool sizes. Each process opens one pool. The ingestor runs one ingest worker
+// plus prune, neighbor-builder, metrics and stats writers; the server fans out
+// about five requests per page. Both stay well under Postgres max_connections
+// (default 100). Revisit after the cutover rehearsal.
+const (
+	maxConnsReadWrite = 10
+	maxConnsReadOnly  = 10
+)
+
+// Conn is a pool of connections to one Postgres database.
+type Conn struct {
+	pool *pgxpool.Pool
+}
+
+// OpenReadWrite opens a connection pool to the Postgres database at connStr
+// with CoreScope's standard read-write configuration. Does not touch schema
+// state in any way: callers that need the database migrated or asserted-ready
+// compose this with database.Migrate or database.AssertReady.
+func OpenReadWrite(ctx context.Context, connStr string) (*Conn, error) {
+	cfg, err := pgxpool.ParseConfig(connStr)
+	if err != nil {
+		return nil, fmt.Errorf("parsing connection string: %w", err)
+	}
+	cfg.MaxConns = maxConnsReadWrite
+	return open(ctx, cfg)
+}
+
+// OpenReadOnly opens connStr as a read-only Postgres connection pool: Postgres
+// rejects any write on it (default_transaction_read_only = on). Does not assert
+// readiness: callers needing that guarantee compose this with
+// database.AssertReady.
+func OpenReadOnly(ctx context.Context, connStr string) (*Conn, error) {
+	cfg, err := pgxpool.ParseConfig(connStr)
+	if err != nil {
+		return nil, fmt.Errorf("parsing connection string: %w", err)
+	}
+	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	cfg.MaxConns = maxConnsReadOnly
+	return open(ctx, cfg)
+}
+
+func open(ctx context.Context, cfg *pgxpool.Config) (*Conn, error) {
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("opening db: %w", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("pinging db: %w", err)
+	}
+	return &Conn{pool: pool}, nil
+}
+
+// Queries returns the generated queries bound to the pool.
+func (c *Conn) Queries() *pgdb.Queries { return pgdb.New(c.pool) }
+
+// Close closes the pool.
+func (c *Conn) Close() { c.pool.Close() }
+
+// Pool returns the pgx pool. It is for tests and the ETL, which need raw SQL;
+// application code goes through database.DB.
+func (c *Conn) Pool() *pgxpool.Pool { return c.pool }
+
+// SQL returns a database/sql handle backed by the same pool. It exists for
+// goose and other database/sql-only code. Closing it does not close the pool.
+func (c *Conn) SQL() *sql.DB { return stdlib.OpenDBFromPool(c.pool) }
+
+// Target is where a DSN points, without the password.
+type Target struct {
+	User     string
+	Host     string
+	Port     uint16
+	Database string
+}
+
+// ParseTarget reads the user, host, port and database name from a DSN so they
+// can be logged without the password.
+func ParseTarget(dsn string) (Target, error) {
+	cfg, err := pgconn.ParseConfig(dsn)
+	if err != nil {
+		return Target{}, err
+	}
+	return Target{User: cfg.User, Host: cfg.Host, Port: cfg.Port, Database: cfg.Database}, nil
+}

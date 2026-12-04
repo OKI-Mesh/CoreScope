@@ -6,6 +6,10 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 // End-to-end guard for the reported bug: a 433 MHz repeater listed 13
@@ -19,20 +23,17 @@ import (
 func TestNodeHealth_RelayedObserverIsNotHeardBy(t *testing.T) {
 	srv, router := setupTestServer(t)
 	const nodePubkey = "aabbccdd11223344" // seeded by seedTestData
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC()
 
-	routeFlood := RouteFlood
-	payload := PayloadTXT_MSG
+	routeFlood := types.RouteFlood
+	payload := types.PayloadTXT_MSG
 	snr := 3.0
 	rssi := -110.0
 
 	// A long flood path that merely passes through the node. The observer
 	// at the far end saw the packet; it never heard this node.
 	relayed := &StoreTx{
-		Hash:             "directrf-relayed",
-		FirstSeen:        now,
-		RouteType:        &routeFlood,
-		PayloadType:      &payload,
+		Transmission:     transmissions.Transmission{Hash: "directrf-relayed", FirstSeen: now, RouteType: routeFlood, PayloadType: payload},
 		SNR:              &snr,
 		RSSI:             &rssi,
 		ObservationCount: 1,
@@ -104,8 +105,8 @@ func BenchmarkBuildDirectHeardIndex(b *testing.B) {
 	}
 	pm := buildPrefixMap(nodes)
 
-	routeFlood := RouteFlood
-	payload := PayloadTXT_MSG
+	routeFlood := types.RouteFlood
+	payload := types.PayloadTXT_MSG
 	path := `["AABB","1234","5678","9ABC","DEF0","0011","2233","4455"]`
 	packets := make([]*StoreTx, 0, txCount)
 	for i := 0; i < txCount; i++ {
@@ -114,14 +115,13 @@ func BenchmarkBuildDirectHeardIndex(b *testing.B) {
 			obsList = append(obsList, &StoreObs{ObserverID: "obs", PathJSON: path})
 		}
 		packets = append(packets, &StoreTx{
-			RouteType:    &routeFlood,
-			PayloadType:  &payload,
+			Transmission: transmissions.Transmission{RouteType: routeFlood, PayloadType: payload},
 			Observations: obsList,
 		})
 	}
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = buildDirectHeardIndex(packets, pm)
+
+	for b.Loop() {
+		_ = buildDirectHeardIndex(packets, transmissions.NewHeard(neighbors.NewResolver(pm.directory, nil), time.Now()))
 	}
 	_ = hopCount
 }

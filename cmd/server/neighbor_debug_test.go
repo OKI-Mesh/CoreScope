@@ -4,18 +4,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 func TestDebugAffinityEndpoint(t *testing.T) {
 	now := time.Now()
 
 	edge1 := newEdge("aaaa1111", "bbbb2222", "bb", 50, now)
-	edge2 := newEdge("aaaa1111", "", "cc", 10, now)
-	edge2.Ambiguous = true
-	edge2.Candidates = []string{"cccc3333", "cccc4444"}
+	edge2 := newAmbiguousEdge("aaaa1111", "cc", []string{"cccc3333", "cccc4444"}, 10, now)
 
 	graph := makeTestGraph(edge1, edge2)
 	srv := makeTestServer(graph)
@@ -30,7 +30,7 @@ func TestDebugAffinityEndpoint(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 
-	var resp DebugAffinityResponse
+	var resp api.DebugAffinityResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode error: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestDebugAffinityEndpoint(t *testing.T) {
 	if resp.Stats.TotalEdges != 2 {
 		t.Errorf("expected 2 total edges in stats, got %d", resp.Stats.TotalEdges)
 	}
-	if resp.Stats.LastRebuild == "" {
+	if resp.Stats.LastRebuild == nil {
 		t.Error("expected lastRebuild to be set")
 	}
 	if resp.Stats.CacheAge == "" {
@@ -65,7 +65,7 @@ func TestDebugAffinityPrefixFilter(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.handleDebugAffinity(w, r)
 
-	var resp DebugAffinityResponse
+	var resp api.DebugAffinityResponse
 	json.NewDecoder(w.Body).Decode(&resp)
 
 	if len(resp.Edges) != 1 {
@@ -87,7 +87,7 @@ func TestDebugAffinityNodeFilter(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.handleDebugAffinity(w, r)
 
-	var resp DebugAffinityResponse
+	var resp api.DebugAffinityResponse
 	json.NewDecoder(w.Body).Decode(&resp)
 
 	if len(resp.Edges) != 1 {
@@ -113,73 +113,62 @@ func TestDebugAffinityRequiresAuth(t *testing.T) {
 	}
 }
 
-func TestStructuredLogging(t *testing.T) {
-	// Test that the logging function in the graph actually works
-	var logMessages []string
-	g := NewNeighborGraph()
-	g.logFn = func(prefix, msg string) {
-		logMessages = append(logMessages, "[affinity] resolve "+prefix+": "+msg)
+// With debugAffinity on, the graph reports its disambiguation decisions to the log;
+// with it off it stays quiet.
+func TestNeighborGraphOptionsLogOnlyWhenDebugAffinityIsOn(t *testing.T) {
+	quiet := (&PacketStore{config: &Config{}}).neighborGraphOptions()
+	if quiet.Log != nil {
+		t.Error("the graph logs without debugAffinity")
 	}
+	if quiet.MaxEdgeKm != neighbors.DefaultMaxEdgeKm {
+		t.Errorf("MaxEdgeKm = %v, want the default", quiet.MaxEdgeKm)
+	}
+	loud := (&PacketStore{config: &Config{DebugAffinity: true, NeighborGraph: &neighbors.Settings{MaxEdgeKm: 40}}}).neighborGraphOptions()
+	if loud.Log == nil {
+		t.Error("the graph does not log with debugAffinity")
+	}
+	if loud.MaxEdgeKm != 40 {
+		t.Errorf("MaxEdgeKm = %v, want 40", loud.MaxEdgeKm)
+	}
+}
 
-	// Add some edges that would trigger disambiguation
+// An edge the graph could not settle is reported with its candidates, and one it
+// settled with the node it chose.
+func TestDebugAffinityReportsResolutions(t *testing.T) {
 	now := time.Now()
-	// Add resolved edges for neighbor sets
-	g.mu.Lock()
-	// Node aaaa has neighbors: xxxx, yyyy
-	e1 := &NeighborEdge{NodeA: "aaaa", NodeB: "xxxx", Prefix: "xx", Count: 10, Observers: map[string]bool{}, FirstSeen: now, LastSeen: now}
-	g.edges[makeEdgeKey("aaaa", "xxxx")] = e1
-	g.byNode["aaaa"] = append(g.byNode["aaaa"], e1)
-	g.byNode["xxxx"] = append(g.byNode["xxxx"], e1)
-
-	e2 := &NeighborEdge{NodeA: "aaaa", NodeB: "yyyy", Prefix: "yy", Count: 10, Observers: map[string]bool{}, FirstSeen: now, LastSeen: now}
-	g.edges[makeEdgeKey("aaaa", "yyyy")] = e2
-	g.byNode["aaaa"] = append(g.byNode["aaaa"], e2)
-	g.byNode["yyyy"] = append(g.byNode["yyyy"], e2)
-
-	// Candidate cccc1 also has neighbor xxxx, yyyy (high Jaccard with aaaa)
-	e3 := &NeighborEdge{NodeA: "cccc1", NodeB: "xxxx", Prefix: "xx", Count: 10, Observers: map[string]bool{}, FirstSeen: now, LastSeen: now}
-	g.edges[makeEdgeKey("cccc1", "xxxx")] = e3
-	g.byNode["cccc1"] = append(g.byNode["cccc1"], e3)
-
-	e4 := &NeighborEdge{NodeA: "cccc1", NodeB: "yyyy", Prefix: "yy", Count: 10, Observers: map[string]bool{}, FirstSeen: now, LastSeen: now}
-	g.edges[makeEdgeKey("cccc1", "yyyy")] = e4
-	g.byNode["cccc1"] = append(g.byNode["cccc1"], e4)
-
-	// Candidate cccc2 has no neighbors (low Jaccard)
-	// Add ambiguous edge: aaaa ↔ prefix:cc with candidates [cccc1, cccc2]
-	ambigEdge := &NeighborEdge{
-		NodeA: "aaaa", NodeB: "", Prefix: "cc", Count: 5,
-		Ambiguous: true, Candidates: []string{"cccc1", "cccc2"},
-		Observers: map[string]bool{}, FirstSeen: now, LastSeen: now,
+	nodes := []nodeInfo{
+		{PublicKey: "aaaa1111", Role: "repeater", Name: "A"},
+		{PublicKey: "cccc3333", Role: "repeater", Name: "C1"},
+		{PublicKey: "cccc4444", Role: "repeater", Name: "C2"},
 	}
-	ambigKey := makeEdgeKey("aaaa", "prefix:cc")
-	g.edges[ambigKey] = ambigEdge
-	g.byNode["aaaa"] = append(g.byNode["aaaa"], ambigEdge)
-	g.mu.Unlock()
+	graph := graphFrom(nodes, newAmbiguousEdge("aaaa1111", "cc", []string{"cccc3333", "cccc4444"}, 2, now))
+	store := &PacketStore{}
+	store.graph.Store(graph)
+	srv := &Server{perfStats: NewPerfStats(), store: store, cfg: &Config{APIKey: "test-key"}}
 
-	// Now run disambiguate — this should trigger logging
-	g.disambiguate()
+	r, _ := http.NewRequest("GET", "/api/debug/affinity?prefix=cc", nil)
+	r.Header.Set("X-API-Key", "test-key")
+	w := httptest.NewRecorder()
+	srv.handleDebugAffinity(w, r)
 
-	if len(logMessages) == 0 {
-		t.Error("expected at least one log message from disambiguation")
+	var resp api.DebugAffinityResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
 	}
-
-	found := false
-	for _, msg := range logMessages {
-		if strings.Contains(msg, "[affinity] resolve cc:") {
-			found = true
-		}
+	if len(resp.Resolutions) != 1 {
+		t.Fatalf("resolutions = %+v", resp.Resolutions)
 	}
-	if !found {
-		t.Errorf("expected log message about prefix 'cc', got: %v", logMessages)
+	got := resp.Resolutions[0]
+	if got.Prefix != "cc" || got.KnownNode != "aaaa1111" || got.Method != "ambiguous" || len(got.Candidates) != 2 {
+		t.Errorf("resolution = %+v", got)
 	}
 }
 
 func TestColdStartCoverage(t *testing.T) {
-	edges := []*NeighborEdge{
-		{Prefix: "aa", Count: 5},
-		{Prefix: "bb", Count: 3},
-		{Prefix: "cc", Count: 1}, // below threshold
+	edges := []*neighbors.Edge{
+		{Prefix: "aa", Transmissions: 5},
+		{Prefix: "bb", Transmissions: 3},
+		{Prefix: "cc", Transmissions: 1}, // below threshold
 	}
 
 	srv := &Server{cfg: &Config{}}
@@ -193,7 +182,6 @@ func TestColdStartCoverage(t *testing.T) {
 
 func TestDebugResponseShape(t *testing.T) {
 	edge := newEdge("aaaa1111", "bbbb2222", "bb", 50, time.Now())
-	edge.Resolved = true
 
 	graph := makeTestGraph(edge)
 	srv := makeTestServer(graph)

@@ -1,17 +1,20 @@
 package main
 
 import (
-	"context"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/gorilla/mux"
 )
 
@@ -23,52 +26,6 @@ var (
 	testFullPubkeyA = "1a2b" + strings.Repeat("11", 30) // 64 hex chars
 	testFullPubkeyB = "bbbb" + strings.Repeat("22", 30) // 64 hex chars
 )
-
-// setupScopeConformanceDB builds an in-memory transmissions/observations pair
-// carrying exactly the columns ScopeConformance reads: code1/scope_name/
-// first_seen/route_type on transmissions, path_json on observations. Mirrors
-// the live ingestor schema (cmd/ingestor/db.go) rather than a convenient
-// fiction, so the join behaves the way it does against a real database.
-func setupScopeConformanceDB(t *testing.T) *DB {
-	t.Helper()
-	conn, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.SetMaxOpenConns(1)
-	schema := `
-		CREATE TABLE transmissions (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			raw_hex TEXT NOT NULL,
-			hash TEXT NOT NULL UNIQUE,
-			first_seen TEXT NOT NULL,
-			route_type INTEGER,
-			payload_type INTEGER,
-			code1 TEXT,
-			code2 TEXT,
-			scope_name TEXT
-		);
-		CREATE TABLE observations (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			transmission_id INTEGER NOT NULL REFERENCES transmissions(id),
-			path_json TEXT,
-			timestamp INTEGER NOT NULL
-		);
-	`
-	if _, err := conn.Exec(schema); err != nil {
-		t.Fatal(err)
-	}
-	return &DB{conn: conn}
-}
-
-// newScopeTestStore wires a *PacketStore to a freshly seeded scope-conformance
-// schema. ScopeConformance is a pure SQL read against s.db, so no other
-// PacketStore field needs to be populated.
-func newScopeTestStore(t *testing.T) *PacketStore {
-	t.Helper()
-	db := setupScopeConformanceDB(t)
-	return newTestStoreWithDB(t, db, &Config{})
-}
 
 // scopeSeed carries the code1/scope_name pair for one of the three states a
 // seeded transmission can be in. scopeName mirrors scopeNameForDB's own
@@ -96,115 +53,39 @@ func scopeUnscoped() scopeSeed {
 
 var scopeSeedCounter int
 
-// seedTransmissionRoute inserts one transmission plus a single observation
-// attributing it to forwarder, built the way the ingestor would build it: the
-// path_json hop is uppercase (packetpath.DecodePathFromRawHex does
-// strings.ToUpper on every hop), so the seed exercises the same case the
-// live join has to cope with rather than a lowercase convenience fiction.
-func seedTransmissionRoute(t *testing.T, s *PacketStore, forwarder string, seed scopeSeed, routeType int) {
-	t.Helper()
-	seedTransmissionRouteAt(t, s, forwarder, seed, routeType, "2026-01-15T12:00:00Z")
-}
-
 // seedTransmissionRouteAt is seedTransmissionRoute with an explicit
 // first_seen, for tests (e.g. the handler tests below) that need a
 // transmission to fall inside a real-wall-clock ?window= lookback rather
 // than the fixed date the ScopeConformance unit tests above use.
-func seedTransmissionRouteAt(t *testing.T, s *PacketStore, forwarder string, seed scopeSeed, routeType int, firstSeen string) {
+func seedTransmissionRouteAt(t *testing.T, s *PacketStore, forwarder string, seed scopeSeed, routeType types.RouteType, firstSeen time.Time) {
 	t.Helper()
+	ctx := t.Context()
 	scopeSeedCounter++
-	hash := fmt.Sprintf("scopehash%d", scopeSeedCounter)
 
-	res, err := s.db.conn.Exec(
-		`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, code1, code2, scope_name)
-		 VALUES ('AA', ?, ?, ?, 1, ?, '00', ?)`,
-		hash, firstSeen, routeType, seed.code1, seed.scopeName,
-	)
+	txID, _, err := s.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
+		Hash:        fmt.Sprintf("%016x", scopeSeedCounter),
+		RawHex:      "AA",
+		RouteType:   routeType,
+		PayloadType: types.PayloadType(1),
+		DecodedJSON: "{}",
+		ScopeName:   seed.scopeName,
+	}, firstSeen)
 	if err != nil {
 		t.Fatalf("seed transmission: %v", err)
 	}
-	txID, err := res.LastInsertId()
-	if err != nil {
-		t.Fatalf("seed transmission id: %v", err)
-	}
 
-	pathJSON := fmt.Sprintf(`["%s"]`, strings.ToUpper(forwarder))
-	if _, err := s.db.conn.Exec(
-		`INSERT INTO observations (transmission_id, path_json, timestamp) VALUES (?, ?, ?)`,
-		txID, pathJSON, time.Now().Unix(),
-	); err != nil {
+	_, inserted, err := s.db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
+		TransmissionID: txID,
+		ObserverIdx:    nil,
+		SNR:            nil,
+		RSSI:           nil,
+		Timestamp:      firstSeen,
+	}, []string{strings.ToLower(forwarder)}, []*string{nil})
+	if err != nil {
 		t.Fatalf("seed observation: %v", err)
 	}
-}
-
-// seedTransmission seeds a FLOOD packet (route_type=1) — path[last] is the
-// actual transmitter, so forwarder is attributable.
-func seedTransmission(t *testing.T, s *PacketStore, forwarder string, seed scopeSeed) {
-	t.Helper()
-	seedTransmissionRoute(t, s, forwarder, seed, RouteFlood)
-}
-
-// seedDirectTransmission seeds a DIRECT packet (route_type=2) — path[last] is
-// the route's far end, never the transmitter, so forwarder must NOT be
-// attributed even though it appears in path_json.
-func seedDirectTransmission(t *testing.T, s *PacketStore, forwarder string, seed scopeSeed) {
-	t.Helper()
-	seedTransmissionRoute(t, s, forwarder, seed, RouteDirect)
-}
-
-func TestScopeAuditForwardingAttributesUnambiguousHop(t *testing.T) {
-	s := newScopeTestStore(t)
-	hop := testFullPubkeyA[:4]
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionRouteAt(t, s, hop, scopeMatched("#be"), RouteFlood, recent)
-
-	got, err := s.ScopeAuditForwarding("2026-01-01T00:00:00Z", []string{testFullPubkeyA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agg := got[testFullPubkeyA]
-	if agg == nil || agg.scopes["be"] == nil || agg.scopes["be"].Packets != 1 {
-		t.Fatalf("want the hop attributed to the sole matching target, got %+v", got)
-	}
-	if agg.ambiguousHops != 0 {
-		t.Errorf("ambiguousHops = %d, want 0 — nothing here is ambiguous", agg.ambiguousHops)
-	}
-}
-
-// TestScopeAuditForwardingAmbiguousHopCreditsNeitherTarget is FIX 1's core
-// case: two declared targets share a 2-byte prefix. A hop at that prefix
-// must be attributed to NEITHER of them (crediting both would let a
-// colliding neighbour's traffic silently paper over a real notObserved
-// finding), and BOTH candidates' ambiguousHops counters must increment (so
-// the row can surface the caveat regardless of which candidate is being
-// looked at).
-func TestScopeAuditForwardingAmbiguousHopCreditsNeitherTarget(t *testing.T) {
-	s := newScopeTestStore(t)
-	pkA := "1a2b" + strings.Repeat("11", 30)
-	pkB := "1a2b" + strings.Repeat("22", 30) // shares pkA's first 4 hex chars
-	hop := pkA[:4]
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionRouteAt(t, s, hop, scopeMatched("#be"), RouteFlood, recent)
-
-	targets := []string{pkA, pkB}
-	got, err := s.ScopeAuditForwarding("2026-01-01T00:00:00Z", targets)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, pk := range targets {
-		agg := got[pk]
-		if agg == nil {
-			t.Fatalf("%s: want an agg present to carry the ambiguity counter, got none (result = %+v)", pk, got)
-		}
-		if len(agg.scopes) != 0 {
-			t.Errorf("%s: scopes = %+v, want empty — an ambiguous hop must not be attributed to either candidate", pk, agg.scopes)
-		}
-		if agg.unscopedPackets != 0 {
-			t.Errorf("%s: unscopedPackets = %d, want 0", pk, agg.unscopedPackets)
-		}
-		if agg.ambiguousHops != 1 {
-			t.Errorf("%s: ambiguousHops = %d, want 1", pk, agg.ambiguousHops)
-		}
+	if !inserted {
+		t.Fatalf("expected observation to be inserted for tx %d", txID)
 	}
 }
 
@@ -218,22 +99,12 @@ func TestScopeAuditForwardingAmbiguousHopCreditsNeitherTarget(t *testing.T) {
 // vacuously.
 func setupScopeAuditServer(t *testing.T) (*Server, *mux.Router) {
 	t.Helper()
-	db := setupTestDB(t) // real migration path: OpenReadWrite → AssertBaselined → goose Up → ... → AssertReady
-
-	if err := db.detectSchema(context.Background(), db.conn); err != nil {
-		t.Fatal(err)
-	}
-	if !db.hasConfiguredScope {
-		t.Fatal("hasConfiguredScope is false on a migrated schema: fixture assumption broke")
-	}
-	if !db.hasDeclaredRegionsTable {
-		t.Fatal("hasDeclaredRegionsTable is false on a migrated schema: fixture assumption broke")
-	}
+	db := setupTestDB(t)
 
 	cfg := &Config{Port: 3000}
 	hub := NewHub()
 	srv := NewServer(db, cfg, hub)
-	srv.store = newTestStoreWithDB(t, db, cfg)
+	srv.store = newBareStore(db)
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
 	return srv, router
@@ -249,27 +120,44 @@ func setupScopeAuditServer(t *testing.T) (*Server, *mux.Router) {
 // fired, so the audit cannot claim either way and the page omits the caveat
 // rather than showing a wrong one. Kept in the signature so the ported tests
 // still document which fixtures meant "this answer was incomplete".
-func insertDeclared(t *testing.T, srv *Server, target, observedAt, regionsCSV string, truncated int) {
+func insertDeclared(t *testing.T, srv *Server, target string, observedAt time.Time, regionsCSV string, truncated int) {
 	t.Helper()
 	_ = truncated
-	if _, err := srv.db.conn.Exec(
-		`INSERT INTO nodes (public_key, configured_scope, configured_scope_at) VALUES (?, ?, ?)
-		 ON CONFLICT(public_key) DO UPDATE SET configured_scope = excluded.configured_scope,
-		                                       configured_scope_at = excluded.configured_scope_at`,
-		target, regionsCSV, observedAt); err != nil {
+	ctx := t.Context()
+	if err := srv.db.CreateOrUpdateNode(ctx, nodes.Input{
+		PublicKey: target,
+		Name:      "",
+		Role:      "repeater",
+		Lat:       nil,
+		Lon:       nil,
+		RxTime:    observedAt,
+		IngestNow: observedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.db.UpsertNeighborsReportRegions(ctx, target, "test-observer", splitScopeCSV(regionsCSV), observedAt, observedAt); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func getScopeAudit(t *testing.T, router *mux.Router, query string) ScopeAuditResponse {
+// getScopeAudit stores the audit the analytics service would have stored for the
+// requested window, then reads it through the handler.
+func getScopeAudit(t *testing.T, srv *Server, router *mux.Router, query string) api.ScopeAuditResponse {
 	t.Helper()
+	window := scopes.Window24h
+	if strings.HasPrefix(query, "?window=") {
+		window = scopes.Window(strings.TrimPrefix(query, "?window="))
+	}
+	if _, err := srv.db.RefreshScopeAudit(t.Context(), window, time.Now().UTC()); err != nil {
+		t.Fatalf("refresh scope audit: %v", err)
+	}
 	req := httptest.NewRequest("GET", "/api/scope-audit"+query, nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
 	}
-	var got ScopeAuditResponse
+	var got api.ScopeAuditResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -284,9 +172,9 @@ func TestHandleScopeAuditNormalisesHashPrefix(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
 	hop := pk[:4]
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "be-van", 0)
-	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#be-van"), RouteFlood, recent)
+	recent := time.Now().UTC().Add(-time.Minute)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "be-van", 0)
+	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#be-van"), types.RouteTransportFlood, recent)
 
 	// FIX 2: the DECLARED side must be normalised too, not just observed.
 	// regions_csv is not guaranteed to arrive with '#' already stripped (a
@@ -303,10 +191,10 @@ func TestHandleScopeAuditNormalisesHashPrefix(t *testing.T) {
 	// is masked by the 30s response cache.
 	pk2 := testFullPubkeyB
 	hop2 := pk2[:4]
-	insertDeclared(t, srv, pk2, time.Now().UTC().Format(time.RFC3339), "#be-van", 0)
-	seedTransmissionRouteAt(t, srv.store, hop2, scopeMatched("#be-van"), RouteFlood, recent)
+	insertDeclared(t, srv, pk2, time.Now().UTC(), "#be-van", 0)
+	seedTransmissionRouteAt(t, srv.store, hop2, scopeMatched("#be-van"), types.RouteTransportFlood, recent)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 2 {
 		t.Fatalf("repeaters = %+v, want exactly 2", got.Repeaters)
 	}
@@ -334,7 +222,7 @@ func TestHandleScopeAuditNormalisesHashPrefix(t *testing.T) {
 // findScopeAuditRow locates the row for pk, failing the test if absent —
 // used wherever more than one repeater is seeded in the same response, since
 // sort order is not by pubkey and cannot be relied on to pick the right row.
-func findScopeAuditRow(t *testing.T, rows []ScopeAuditRow, pk string) ScopeAuditRow {
+func findScopeAuditRow(t *testing.T, rows []api.ScopeAuditRow, pk string) api.ScopeAuditRow {
 	t.Helper()
 	for _, r := range rows {
 		if r.PublicKey == pk {
@@ -342,7 +230,7 @@ func findScopeAuditRow(t *testing.T, rows []ScopeAuditRow, pk string) ScopeAudit
 		}
 	}
 	t.Fatalf("no row for pubkey %s in %+v", pk, rows)
-	return ScopeAuditRow{}
+	return api.ScopeAuditRow{}
 }
 
 // TestHandleScopeAuditExcludesWildcardFromComparison pins trap 2: '*' is the
@@ -351,9 +239,9 @@ func findScopeAuditRow(t *testing.T, rows []ScopeAuditRow, pk string) ScopeAudit
 func TestHandleScopeAuditExcludesWildcardFromComparison(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "*,be", 0)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "*,be", 0)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 1 {
 		t.Fatalf("repeaters = %+v, want 1", got.Repeaters)
 	}
@@ -376,14 +264,13 @@ func TestHandleScopeAuditExcludesWildcardFromComparison(t *testing.T) {
 // not shown as a row declaring nothing, which is a distinct, meaningful fact.
 func TestHandleScopeAuditOmitsRepeaterWithNoDeclaredRow(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
+	now := time.Now().UTC()
 	declaredPk := testFullPubkeyA
 	neverAskedPk := testFullPubkeyB
-	insertDeclared(t, srv, declaredPk, time.Now().UTC().Format(time.RFC3339), "be", 0)
-	if _, err := srv.db.conn.Exec(`INSERT INTO nodes (public_key, name, role) VALUES (?, 'never-asked', 'repeater')`, neverAskedPk); err != nil {
-		t.Fatal(err)
-	}
+	insertDeclared(t, srv, declaredPk, now, "be", 0)
+	seedNode(t, srv.db, neverAskedPk, "never-asked", "repeater", nil, nil, now)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 1 || got.Repeaters[0].PublicKey != declaredPk {
 		t.Fatalf("repeaters = %+v, want exactly the one repeater that has declared", got.Repeaters)
 	}
@@ -397,8 +284,11 @@ func TestHandleScopeAuditOmitsRepeaterWithNoDeclaredRow(t *testing.T) {
 func TestHandleScopeAuditUnknownNodeNameIsNullNotEmpty(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "be", 0)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "be", 0)
 	// deliberately NO nodes row for pk
+	if _, err := srv.db.RefreshScopeAudit(t.Context(), scopes.Window24h, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
 
 	req := httptest.NewRequest("GET", "/api/scope-audit", nil)
 	w := httptest.NewRecorder()
@@ -414,7 +304,7 @@ func TestHandleScopeAuditUnknownNodeNameIsNullNotEmpty(t *testing.T) {
 		t.Error(`"name":"" collapses "unknown node" into "node with no name"`)
 	}
 
-	var got ScopeAuditResponse
+	var got api.ScopeAuditResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -434,11 +324,11 @@ func TestHandleScopeAuditWildcardContradiction(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
 	hop := pk[:4]
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "be", 0) // no '*'
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionRouteAt(t, srv.store, hop, scopeUnscoped(), RouteFlood, recent)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "be", 0) // no '*'
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedTransmissionRouteAt(t, srv.store, hop, scopeUnscoped(), types.RouteFlood, recent)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 1 {
 		t.Fatalf("repeaters = %+v, want 1", got.Repeaters)
 	}
@@ -458,11 +348,11 @@ func TestHandleScopeAuditWildcardDeclaredIsNotAContradiction(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
 	hop := pk[:4]
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "*,be", 0)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionRouteAt(t, srv.store, hop, scopeUnscoped(), RouteFlood, recent)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "*,be", 0)
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedTransmissionRouteAt(t, srv.store, hop, scopeUnscoped(), types.RouteFlood, recent)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if got.Repeaters[0].WildcardContradiction {
 		t.Error("wildcardContradiction = true, want false — '*' IS declared, so unscoped forwarding is expected")
 	}
@@ -475,12 +365,12 @@ func TestHandleScopeAuditNotObservedAndUndeclaredObserved(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
 	hop := pk[:4]
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "be,be-vlg", 0)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#be"), RouteFlood, recent)
-	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#de-nw"), RouteFlood, recent)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "be,be-vlg", 0)
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#be"), types.RouteTransportFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#de-nw"), types.RouteTransportFlood, recent)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	row := got.Repeaters[0]
 	if len(row.NotObserved) != 1 || row.NotObserved[0] != "be-vlg" {
 		t.Errorf("notObserved = %v, want [\"be-vlg\"]", row.NotObserved)
@@ -502,12 +392,12 @@ func TestHandleScopeAuditSurfacesAmbiguousHops(t *testing.T) {
 	pkA := "1a2b" + strings.Repeat("11", 30)
 	pkB := "1a2b" + strings.Repeat("22", 30)
 	hop := pkA[:4]
-	insertDeclared(t, srv, pkA, time.Now().UTC().Format(time.RFC3339), "be", 0)
-	insertDeclared(t, srv, pkB, time.Now().UTC().Format(time.RFC3339), "be", 0)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#be"), RouteFlood, recent)
+	insertDeclared(t, srv, pkA, time.Now().UTC(), "be", 0)
+	insertDeclared(t, srv, pkB, time.Now().UTC(), "be", 0)
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedTransmissionRouteAt(t, srv.store, hop, scopeMatched("#be"), types.RouteTransportFlood, recent)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 2 {
 		t.Fatalf("repeaters = %+v, want 2", got.Repeaters)
 	}
@@ -530,14 +420,14 @@ func TestHandleScopeAuditSortsMissingRegionsFirst(t *testing.T) {
 	missingPk := testFullPubkeyB
 	agreeHop := agreePk[:4]
 	missingHop := missingPk[:4]
-	insertDeclared(t, srv, agreePk, time.Now().UTC().Format(time.RFC3339), "be", 0)
-	insertDeclared(t, srv, missingPk, time.Now().UTC().Format(time.RFC3339), "be,be-vlg", 0)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionRouteAt(t, srv.store, agreeHop, scopeMatched("#be"), RouteFlood, recent)
-	seedTransmissionRouteAt(t, srv.store, missingHop, scopeMatched("#be"), RouteFlood, recent)
+	insertDeclared(t, srv, agreePk, time.Now().UTC(), "be", 0)
+	insertDeclared(t, srv, missingPk, time.Now().UTC(), "be,be-vlg", 0)
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedTransmissionRouteAt(t, srv.store, agreeHop, scopeMatched("#be"), types.RouteTransportFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, missingHop, scopeMatched("#be"), types.RouteTransportFlood, recent)
 	// missingPk never forwards be-vlg -> 1 missing declared region; agreePk has 0.
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 2 {
 		t.Fatalf("repeaters = %+v, want 2", got.Repeaters)
 	}
@@ -565,10 +455,10 @@ func TestHandleScopeAuditWindowVocabulary(t *testing.T) {
 func TestHandleScopeAuditFiltersBlacklistedNode(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "be", 0)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "be", 0)
 	srv.cfg.NodeBlacklist = []string{pk}
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 0 {
 		t.Errorf("repeaters = %+v, want empty — blacklisted node must be excluded", got.Repeaters)
 	}
@@ -584,80 +474,27 @@ func TestHandleScopeAuditFiltersBlacklistedNode(t *testing.T) {
 // grounds for hiding.
 func TestHandleScopeAuditFiltersHiddenNamePrefix(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
+	now := time.Now().UTC()
 	hiddenPk := testFullPubkeyA
 	unknownPk := testFullPubkeyB
-	insertDeclared(t, srv, hiddenPk, time.Now().UTC().Format(time.RFC3339), "be", 0)
-	insertDeclared(t, srv, unknownPk, time.Now().UTC().Format(time.RFC3339), "be", 0)
-	// Upsert, not insert: upstream the declared list lives ON the nodes row
-	// (configured_scope), so insertDeclared has already created it. The fork
-	// kept them in separate tables and a plain INSERT was safe there.
-	if _, err := srv.db.conn.Exec(
-		`INSERT INTO nodes (public_key, name, role) VALUES (?, ?, 'repeater')
-		 ON CONFLICT(public_key) DO UPDATE SET name = excluded.name, role = excluded.role`,
-		hiddenPk, "🚫 ban me"); err != nil {
-		t.Fatal(err)
-	}
-	// unknownPk deliberately gets NO name. On the fork that meant no nodes row
-	// at all; here the row exists (configured_scope lives on it) but name stays
-	// NULL. The property under test is unchanged: a node whose name we do not
-	// know must never be hidden by a name-prefix rule.
+	insertDeclared(t, srv, hiddenPk, now, "be", 0)
+	insertDeclared(t, srv, unknownPk, now, "be", 0)
+	// The declared list lives ON the nodes row (configured_scope), so
+	// insertDeclared has already created it. The name is set afterwards so
+	// insertDeclared's empty name cannot overwrite it.
+	seedNode(t, srv.db, hiddenPk, "🚫 ban me", "repeater", nil, nil, now)
+	// unknownPk deliberately gets NO name: the row exists but its name stays
+	// empty. A node whose name we do not know must never be hidden by a
+	// name-prefix rule.
 	srv.cfg.SetHiddenNamePrefixes([]string{"🚫"})
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 1 || got.Repeaters[0].PublicKey != unknownPk {
 		t.Fatalf("repeaters = %+v, want exactly the unknown-name target — the hidden-name-prefixed repeater must be excluded, and the nameless one must NOT be excluded merely for having no name", got.Repeaters)
 	}
 }
 
-// TestHandleScopeAuditNoDeclaredRegionsTable covers the missing-table
-// degrade path (mirrors TestHandleNodeScopesNoDeclaredRegionsTable): an
-// older database predating the configured_scope column must not fail the
-// request: the audit simply has no declared side to report.
-func TestHandleScopeAuditWithoutConfiguredScopeColumn(t *testing.T) {
-	// setupScopeConformanceDB creates no nodes table, so detectSchema leaves
-	// hasConfiguredScope false: exactly an instance that has not yet ingested a
-	// /neighbors report or is on a schema predating #1971.
-	db := setupScopeConformanceDB(t)
-	cfg := &Config{Port: 3000}
-	hub := NewHub()
-	srv := NewServer(db, cfg, hub)
-	srv.store = newTestStoreWithDB(t, db, cfg)
-	router := mux.NewRouter()
-	srv.RegisterRoutes(router)
-
-	got := getScopeAudit(t, router, "")
-	if len(got.Repeaters) != 0 {
-		t.Errorf("repeaters = %+v, want empty when configured_scope does not exist", got.Repeaters)
-	}
-}
-
 // --- Scope audit config-state classification ---
-
-// TestScopeAuditConfigStateClassification is a table-driven test of the pure
-// classification function scopeAuditConfigState — the derivation is a plain
-// switch over (namedRegions, wildcard), so each of the four cells is worth
-// pinning directly rather than only indirectly via the handler.
-func TestScopeAuditConfigStateClassification(t *testing.T) {
-	tests := []struct {
-		name         string
-		namedRegions []string
-		wildcard     bool
-		want         string
-	}{
-		{"named and wildcard", []string{"be"}, true, ScopeConfigFull},
-		{"wildcard only", nil, true, ScopeConfigNoScopes},
-		{"named only", []string{"be"}, false, ScopeConfigNoUnscoped},
-		{"neither", nil, false, ScopeConfigNoFlood},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := scopeAuditConfigState(tt.namedRegions, tt.wildcard)
-			if got != tt.want {
-				t.Errorf("scopeAuditConfigState(%v, %v) = %q, want %q", tt.namedRegions, tt.wildcard, got, tt.want)
-			}
-		})
-	}
-}
 
 // TestHandleScopeAuditConfigStateAllFourShapes seeds one repeater per shape
 // of the (declaredRegions, declaredWildcard) pair — including the fourth,
@@ -667,11 +504,11 @@ func TestScopeAuditConfigStateClassification(t *testing.T) {
 // same arithmetic the frontend summary line performs over d.repeaters)
 // reproduces the exact per-state counts seeded here. That second check is
 // what pins "the counts in the summary match the rows": if
-// scopeAuditConfigState mis-tags even one row, the tally computed from the
+// Declaration.State mis-tags even one row, the tally computed from the
 // response no longer matches what was seeded here, and the test fails.
 func TestHandleScopeAuditConfigStateAllFourShapes(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC()
 
 	fullPk := strings.Repeat("11", 32)
 	noScopesPk := strings.Repeat("22", 32)
@@ -683,16 +520,16 @@ func TestHandleScopeAuditConfigStateAllFourShapes(t *testing.T) {
 	insertDeclared(t, srv, noUnscopedPk, now, "be", 0)
 	insertDeclared(t, srv, noFloodPk, now, "", 0)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 4 {
 		t.Fatalf("repeaters = %+v, want exactly 4", got.Repeaters)
 	}
 
-	want := map[string]string{
-		fullPk:       ScopeConfigFull,
-		noScopesPk:   ScopeConfigNoScopes,
-		noUnscopedPk: ScopeConfigNoUnscoped,
-		noFloodPk:    ScopeConfigNoFlood,
+	want := map[string]api.ScopeConfigState{
+		fullPk:       api.Full,
+		noScopesPk:   api.NoScopes,
+		noUnscopedPk: api.NoUnscoped,
+		noFloodPk:    api.NoFlood,
 	}
 	for pk, wantState := range want {
 		row := findScopeAuditRow(t, got.Repeaters, pk)
@@ -701,11 +538,11 @@ func TestHandleScopeAuditConfigStateAllFourShapes(t *testing.T) {
 		}
 	}
 
-	counts := map[string]int{}
+	counts := map[api.ScopeConfigState]int{}
 	for _, row := range got.Repeaters {
 		counts[row.ConfigState]++
 	}
-	for _, state := range []string{ScopeConfigFull, ScopeConfigNoScopes, ScopeConfigNoUnscoped, ScopeConfigNoFlood} {
+	for _, state := range []api.ScopeConfigState{api.Full, api.NoScopes, api.NoUnscoped, api.NoFlood} {
 		if counts[state] != 1 {
 			t.Errorf("count of state %q across repeaters = %d, want 1 (summary tally must match the seeded rows)", state, counts[state])
 		}
@@ -716,334 +553,60 @@ func TestHandleScopeAuditConfigStateAllFourShapes(t *testing.T) {
 // key includes window: a request for a different window must recompute
 // rather than reuse another window's cached entry.
 
-// --- Merging confirmed-scope sources (#1975) ---
-
-func seedSecondSource(t *testing.T, srv *Server, target, observedAt, regionsCSV string, truncated int) {
-	t.Helper()
-	if _, err := srv.db.conn.Exec(
-		`INSERT INTO node_declared_regions (target, rx_pubkey, observed_at, ingested_at, regions_csv, truncated)
-		 VALUES (?, 'rxpubkeyhex', ?, ?, ?, ?)`,
-		target, observedAt, observedAt, regionsCSV, truncated); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func declaredFor(t *testing.T, srv *Server, target string) (DeclaredRegionsRow, bool) {
-	t.Helper()
-	rows, err := srv.db.AllCurrentDeclaredRegions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range rows {
-		if r.Target == target {
-			return r, true
-		}
-	}
-	return DeclaredRegionsRow{}, false
-}
-
-func TestDeclaredRegionsMergeUsesConfiguredScopeAlone(t *testing.T) {
-	srv, _ := setupScopeAuditServer(t)
-	insertDeclared(t, srv, testFullPubkeyA, "2026-09-01T00:00:00Z", "#be,#eu", 0)
-	got, ok := declaredFor(t, srv, testFullPubkeyA)
-	if !ok || got.RegionsCSV != "#be,#eu" {
-		t.Fatalf("got %+v (found=%v), want the configured_scope answer", got, ok)
-	}
-}
-
-func TestDeclaredRegionsMergeUsesSecondSourceAlone(t *testing.T) {
-	// The case that made this merge necessary: an instance collecting confirmed
-	// scopes by another route, with no configured_scope written yet. Reading
-	// only configured_scope would render an empty page on real data.
-	srv, _ := setupScopeAuditServer(t)
-	seedSecondSource(t, srv, testFullPubkeyA, "2026-09-01T00:00:00Z", "be,eu", 0)
-	got, ok := declaredFor(t, srv, testFullPubkeyA)
-	if !ok || got.RegionsCSV != "be,eu" {
-		t.Fatalf("got %+v (found=%v), want the second source's answer", got, ok)
-	}
-}
-
-func TestDeclaredRegionsMergeNewestAnswerWins(t *testing.T) {
-	srv, _ := setupScopeAuditServer(t)
-	insertDeclared(t, srv, testFullPubkeyA, "2026-09-01T00:00:00Z", "#old", 0)
-	seedSecondSource(t, srv, testFullPubkeyA, "2026-09-02T00:00:00Z", "newer", 0)
-	got, _ := declaredFor(t, srv, testFullPubkeyA)
-	if got.RegionsCSV != "newer" {
-		t.Errorf("regions = %q, want the later answer regardless of which source it came from", got.RegionsCSV)
-	}
-
-	// And the other way round, so the rule is "newest wins" and not "one source
-	// always beats the other".
-	insertDeclared(t, srv, testFullPubkeyB, "2026-09-03T00:00:00Z", "#newer", 0)
-	seedSecondSource(t, srv, testFullPubkeyB, "2026-09-02T00:00:00Z", "old", 0)
-	gotB, _ := declaredFor(t, srv, testFullPubkeyB)
-	if gotB.RegionsCSV != "#newer" {
-		t.Errorf("regions = %q, want the later answer from the other source", gotB.RegionsCSV)
-	}
-}
-
-func TestDeclaredRegionsMergeAnswerWithAnInstantBeatsOneWithout(t *testing.T) {
-	// An empty instant means "we do not know when this was answered". It must
-	// not outrank a dated answer, but it must still be used when it is all we
-	// have.
-	srv, _ := setupScopeAuditServer(t)
-	insertDeclared(t, srv, testFullPubkeyA, "", "#undated", 0)
-	seedSecondSource(t, srv, testFullPubkeyA, "2026-09-01T00:00:00Z", "dated", 0)
-	got, _ := declaredFor(t, srv, testFullPubkeyA)
-	if got.RegionsCSV != "dated" {
-		t.Errorf("regions = %q, want the dated answer to win", got.RegionsCSV)
-	}
-
-	insertDeclared(t, srv, testFullPubkeyB, "", "#undated", 0)
-	gotB, ok := declaredFor(t, srv, testFullPubkeyB)
-	if !ok || gotB.RegionsCSV != "#undated" {
-		t.Errorf("got %+v (found=%v), want an undated answer to be used when it is the only one", gotB, ok)
-	}
-}
-
-func TestDeclaredRegionsMergeCarriesTruncatedFromTheSourceThatHasIt(t *testing.T) {
-	srv, _ := setupScopeAuditServer(t)
-	seedSecondSource(t, srv, testFullPubkeyA, "2026-09-01T00:00:00Z", "be", 1)
-	got, _ := declaredFor(t, srv, testFullPubkeyA)
-	if !got.Truncated {
-		t.Error("truncated must survive the merge from a source that records it")
-	}
-}
-
-func TestDeclaredRegionsMergeWithNoSourcesIsEmptyNotAnError(t *testing.T) {
-	db := setupScopeConformanceDB(t)
-	rows, err := db.AllCurrentDeclaredRegions()
-	if err != nil {
-		t.Fatalf("no sources must not be an error: %v", err)
-	}
-	if len(rows) != 0 {
-		t.Errorf("rows = %+v, want empty", rows)
-	}
-}
-
-// --- Every-hop forwarder attribution and the scan that pays for it ---
-//
-// These cover the change from crediting path[last] to crediting every hop of a
-// flood-family route, and the two-column scan plus per-window TTL that keeps
-// the wider scan affordable.
-
-// seedTransmissionPathAt seeds one transmission whose single observation
-// carries a MULTI-hop path. A one-hop seed cannot tell the two reasons a node
-// gets attributed apart — it is simultaneously path[0] and path[last] — so the
-// mid-path cases below need a path with something after the target on it.
-//
-// Hops are upper-cased for the same reason seedTransmissionRoute does it: the
-// decoder writes them that way (packetpath.DecodePathFromRawHex), and the join
-// has to cope with that rather than with a lowercase convenience fiction.
-func seedTransmissionPathAt(t *testing.T, s *PacketStore, hops []string, seed scopeSeed, routeType int, firstSeen string) {
-	t.Helper()
-	scopeSeedCounter++
-	hash := fmt.Sprintf("scopehash%d", scopeSeedCounter)
-
-	res, err := s.db.conn.Exec(
-		`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, code1, code2, scope_name)
-		 VALUES ('AA', ?, ?, ?, 1, ?, '00', ?)`,
-		hash, firstSeen, routeType, seed.code1, seed.scopeName,
-	)
-	if err != nil {
-		t.Fatalf("seed transmission: %v", err)
-	}
-	txID, err := res.LastInsertId()
-	if err != nil {
-		t.Fatalf("seed transmission id: %v", err)
-	}
-
-	quoted := make([]string, len(hops))
-	for i, h := range hops {
-		quoted[i] = `"` + strings.ToUpper(h) + `"`
-	}
-	pathJSON := "[" + strings.Join(quoted, ",") + "]"
-	if _, err := s.db.conn.Exec(
-		`INSERT INTO observations (transmission_id, path_json, timestamp) VALUES (?, ?, ?)`,
-		txID, pathJSON, time.Now().Unix(),
-	); err != nil {
-		t.Fatalf("seed observation: %v", err)
-	}
-}
-
-// seedTransmission seeds a FLOOD packet (route_type=1) — path[last] is the
-// actual transmitter, so forwarder is attributable.
-
-// TestScopeAuditForwardingAttributesMidPathHop is the fleet-wide half of the
-// mid-path attribution fix. The audit runs a different query from
-// ScopeConformance — one full-window scan instead of one EXISTS per pubkey — so
-// the two share the rule but not the code, and both need pinning.
-//
-// This is the case behind the audit's 65% blind spot: a declared target that
-// forwards steadily but is never the hop an observer hears directly had every
-// region it declares reported as notObserved.
-func TestScopeAuditForwardingAttributesMidPathHop(t *testing.T) {
-	s := newScopeTestStore(t)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionPathAt(t, s, []string{testFullPubkeyA[:4], "AAAA", "BBBB"}, scopeMatched("#be"), RouteFlood, recent)
-
-	got, err := s.ScopeAuditForwarding("2026-01-01T00:00:00Z", []string{testFullPubkeyA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agg := got[testFullPubkeyA]
-	if agg == nil || agg.scopes["be"] == nil || agg.scopes["be"].Packets != 1 {
-		t.Fatalf("want the mid-path hop attributed to its sole matching target, got %+v", got)
-	}
-	if agg.ambiguousHops != 0 {
-		t.Errorf("ambiguousHops = %d, want 0 — one target matches this hop", agg.ambiguousHops)
-	}
-}
-
-// TestScopeAuditForwardingIgnoresDirectRoutes pins the route-type filter on the
-// audit's own query. With the last-hop restriction gone it is the only guard
-// against crediting a DIRECT route's remaining path plan as forwarding — and a
-// DIRECT packet's hops are frequently the declared targets this audit judges.
-
-// TestScopeAuditForwardingIgnoresDirectRoutes pins the route-type filter on the
-// audit's own query. With the last-hop restriction gone it is the only guard
-// against crediting a DIRECT route's remaining path plan as forwarding — and a
-// DIRECT packet's hops are frequently the declared targets this audit judges.
-func TestScopeAuditForwardingIgnoresDirectRoutes(t *testing.T) {
-	s := newScopeTestStore(t)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionPathAt(t, s, []string{"AAAA", testFullPubkeyA[:4], "BBBB"}, scopeMatched("#be"), RouteDirect, recent)
-	seedTransmissionPathAt(t, s, []string{"AAAA", "BBBB", testFullPubkeyA[:4]}, scopeMatched("#be"), RouteTransportDirect, recent)
-
-	got, err := s.ScopeAuditForwarding("2026-01-01T00:00:00Z", []string{testFullPubkeyA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if agg := got[testFullPubkeyA]; agg != nil && (len(agg.scopes) != 0 || agg.unscopedPackets != 0 || agg.ambiguousHops != 0) {
-		t.Errorf("agg = %+v, want no attribution from DIRECT routes", agg)
-	}
-}
-
-// TestScopeAuditForwardingCountsOneTransmissionOncePerTarget pins that the
-// existing "<target>|<txID>" de-duplication also absorbs the same target
-// matching several hops of ONE path — which could not happen while only
-// path[last] was read, and now can (a routing loop, or two hops colliding on the
-// same truncated prefix). Without it a looping packet would inflate a target's
-// packet count and quietly make a quiet region look busy.
-
-// TestScopeAuditForwardingCountsOneTransmissionOncePerTarget pins that the
-// existing "<target>|<txID>" de-duplication also absorbs the same target
-// matching several hops of ONE path — which could not happen while only
-// path[last] was read, and now can (a routing loop, or two hops colliding on the
-// same truncated prefix). Without it a looping packet would inflate a target's
-// packet count and quietly make a quiet region look busy.
-func TestScopeAuditForwardingCountsOneTransmissionOncePerTarget(t *testing.T) {
-	s := newScopeTestStore(t)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionPathAt(t, s, []string{testFullPubkeyA[:4], "AAAA", testFullPubkeyA[:4]}, scopeMatched("#be"), RouteFlood, recent)
-
-	got, err := s.ScopeAuditForwarding("2026-01-01T00:00:00Z", []string{testFullPubkeyA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agg := got[testFullPubkeyA]
-	if agg == nil || agg.scopes["be"] == nil {
-		t.Fatalf("want #be attributed, got %+v", got)
-	}
-	if agg.scopes["be"].Packets != 1 {
-		t.Errorf("Packets = %d, want 1 — one transmission, matched on two of its hops", agg.scopes["be"].Packets)
-	}
-}
-
-// TestScopeAuditForwardingAttributesLongerHopByItsOwnLength pins the
-// length-indexed half of scopeAuditPrefixIndex, which every other test in this
-// file leaves untested: they all seed 4-char hops, so a lookup that ignored hop
-// length entirely would still pass them.
-//
-// pkOther shares the first 4 hex chars with testFullPubkeyA and diverges after
-// that, so an 8-char hop has exactly one candidate while a 4-char hop would
-// have two. Attribution must therefore key on the hop's OWN length: at 8 chars
-// this is an unambiguous attribution, not an ambiguousHops row.
-
-// TestScopeAuditForwardingAttributesLongerHopByItsOwnLength pins the
-// length-indexed half of scopeAuditPrefixIndex, which every other test in this
-// file leaves untested: they all seed 4-char hops, so a lookup that ignored hop
-// length entirely would still pass them.
-//
-// pkOther shares the first 4 hex chars with testFullPubkeyA and diverges after
-// that, so an 8-char hop has exactly one candidate while a 4-char hop would
-// have two. Attribution must therefore key on the hop's OWN length: at 8 chars
-// this is an unambiguous attribution, not an ambiguousHops row.
-func TestScopeAuditForwardingAttributesLongerHopByItsOwnLength(t *testing.T) {
-	s := newScopeTestStore(t)
-	pkOther := testFullPubkeyA[:4] + strings.Repeat("33", 30)
-	hop := testFullPubkeyA[:8]
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionPathAt(t, s, []string{hop, "AAAA"}, scopeMatched("#be"), RouteFlood, recent)
-
-	got, err := s.ScopeAuditForwarding("2026-01-01T00:00:00Z", []string{testFullPubkeyA, pkOther})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agg := got[testFullPubkeyA]
-	if agg == nil || agg.scopes["be"] == nil || agg.scopes["be"].Packets != 1 {
-		t.Fatalf("want the 8-char hop attributed to its sole matching target, got %+v", got)
-	}
-	if agg.ambiguousHops != 0 {
-		t.Errorf("ambiguousHops = %d, want 0 — the two targets diverge before hop length 8", agg.ambiguousHops)
-	}
-	if other := got[pkOther]; other != nil && (len(other.scopes) != 0 || other.ambiguousHops != 0) {
-		t.Errorf("pkOther = %+v, want no attribution and no ambiguity — the hop is not its prefix", other)
-	}
-}
-
-// TestScopeAuditForwardingCountsUnmatchedPackets: a transport-scoped packet
-// whose code1 matched no configured region key is stored with scope_name = ""
-// (scopeNameForDB's "transport-scoped but unnameable" state). It is not a
-// named scope, so it must not enter agg.scopes, and it is not an unscoped
-// plain flood either, so it must not enter unscopedPackets. It is its own
-// fact: this instance saw the target forward traffic it holds no key for.
-//
-// Without this counter the audit reports the declared region as "not
-// observed", which reads as a finding about the repeater when it is really a
-// gap in this instance's own hashRegions.
-
-// TestScopeAuditTTLForSevenDayWindow pins the per-window TTL. The 7d window
-// costs a different order of magnitude than the others (16.7s against 4.0s and
-// 0.15s, measured on the live-shaped staging database on 2026-09-07), so it is
-// deliberately not on the 30s the other two share. A future edit that collapses
-// this back to one constant should have to delete a test that says why.
-func TestScopeAuditTTLForSevenDayWindow(t *testing.T) {
-	if got := scopeAuditTTLFor("7d"); got != 5*time.Minute {
-		t.Errorf("scopeAuditTTLFor(7d) = %s, want 5m", got)
-	}
-	for _, w := range []string{"1h", "24h", ""} {
-		if got := scopeAuditTTLFor(w); got != 30*time.Second {
-			t.Errorf("scopeAuditTTLFor(%q) = %s, want 30s", w, got)
-		}
-	}
-}
-
-// TestHandleScopeAuditServesSecondRequestFromCache pins the cache path itself,
-// which the singleflight rewrite moved out of the handler and into
-// scopeAuditCached/scopeAuditStore. A declared row inserted between two
-// requests inside the TTL must NOT appear in the second response: if it does,
-// the response was recomputed and the cache is not being consulted.
-
-// TestHandleScopeAuditServesSecondRequestFromCache pins the cache path itself,
-// which the singleflight rewrite moved out of the handler and into
-// scopeAuditCached/scopeAuditStore. A declared row inserted between two
-// requests inside the TTL must NOT appear in the second response: if it does,
-// the response was recomputed and the cache is not being consulted.
-func TestHandleScopeAuditServesSecondRequestFromCache(t *testing.T) {
+// TestHandleScopeAuditServesTheStoredAudit pins that the handler reads what the
+// analytics service stored and does not recompute. A declared row added after the
+// audit was computed must not appear until the next computation.
+func TestHandleScopeAuditServesTheStoredAudit(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC()
 	insertDeclared(t, srv, testFullPubkeyA, now, "be", 0)
 
-	first := getScopeAudit(t, router, "")
+	first := getScopeAudit(t, srv, router, "")
 	if len(first.Repeaters) != 1 {
 		t.Fatalf("first call repeaters = %d, want 1", len(first.Repeaters))
 	}
+	if first.ComputedAt == nil {
+		t.Error("computedAt is null for a stored audit")
+	}
 
 	insertDeclared(t, srv, testFullPubkeyB, now, "be", 0)
-	second := getScopeAudit(t, router, "")
+	req := httptest.NewRequest("GET", "/api/scope-audit", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	var second api.ScopeAuditResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &second); err != nil {
+		t.Fatal(err)
+	}
 	if len(second.Repeaters) != 1 {
-		t.Errorf("second call repeaters = %d, want 1 — the row added after the first call proves the cache was bypassed", len(second.Repeaters))
+		t.Errorf("repeaters = %d, want 1: a row added after the computation must wait for the next one", len(second.Repeaters))
+	}
+}
+
+// TestHandleScopeAuditBeforeTheFirstComputation: until the analytics service has
+// stored an audit for a window, the answer is an empty audit that says it was
+// never computed, not an error.
+func TestHandleScopeAuditBeforeTheFirstComputation(t *testing.T) {
+	srv, router := setupScopeAuditServer(t)
+	insertDeclared(t, srv, testFullPubkeyA, time.Now().UTC(), "be", 0)
+
+	req := httptest.NewRequest("GET", "/api/scope-audit?window=7d", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	var got api.ScopeAuditResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ComputedAt != nil {
+		t.Errorf("computedAt = %v, want null", got.ComputedAt)
+	}
+	if got.Window != "7d" || len(got.Repeaters) != 0 || got.Repeaters == nil {
+		t.Errorf("got %+v, want window 7d and an empty, non-nil repeaters list", got)
+	}
+	if !strings.Contains(w.Body.String(), `"computedAt":null`) {
+		t.Errorf("body %s does not carry an explicit null computedAt", w.Body.String())
 	}
 }
 
@@ -1051,66 +614,6 @@ func TestHandleScopeAuditServesSecondRequestFromCache(t *testing.T) {
 // keeps the '#' (hashRegions config), regions_csv arrives from the firmware
 // with it already stripped. Declared "be-van" and observed "#be-van" must be
 // recognised as the same scope, not reported as both missing and undeclared.
-
-// TestScopeAuditForwardingCountsUnmatchedPackets: a transport-scoped packet
-// whose code1 matched no configured region key is stored with scope_name = ""
-// (scopeNameForDB's "transport-scoped but unnameable" state). It is not a
-// named scope, so it must not enter agg.scopes, and it is not an unscoped
-// plain flood either, so it must not enter unscopedPackets. It is its own
-// fact: this instance saw the target forward traffic it holds no key for.
-//
-// Without this counter the audit reports the declared region as "not
-// observed", which reads as a finding about the repeater when it is really a
-// gap in this instance's own hashRegions.
-func TestScopeAuditForwardingCountsUnmatchedPackets(t *testing.T) {
-	s := newScopeTestStore(t)
-	hop := testFullPubkeyA[:4]
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionRouteAt(t, s, hop, scopeUnmatched(), RouteFlood, recent)
-
-	got, err := s.ScopeAuditForwarding("2026-01-01T00:00:00Z", []string{testFullPubkeyA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agg := got[testFullPubkeyA]
-	if agg == nil {
-		t.Fatalf("want an agg for the target, got none (result = %+v)", got)
-	}
-	if agg.unmatchedPackets != 1 {
-		t.Errorf("unmatchedPackets = %d, want 1", agg.unmatchedPackets)
-	}
-	if len(agg.scopes) != 0 {
-		t.Errorf("scopes = %+v, want empty — an unmatched packet names no region", agg.scopes)
-	}
-	if agg.unscopedPackets != 0 {
-		t.Errorf("unscopedPackets = %d, want 0 — unmatched is not the same as unscoped", agg.unscopedPackets)
-	}
-}
-
-// TestScopeAuditForwardingCountsUnmatchedOnMidPathHop is the post-M0 case that
-// carries almost all of this counter's real volume: before M0 only a last hop
-// was attributed, so a repeater deep in a flood path contributed nothing at
-// all. Now every hop counts, and the same de-duplication that protects the
-// named-scope tally must protect this one — a target appearing twice in one
-// path is still one packet, not two.
-func TestScopeAuditForwardingCountsUnmatchedOnMidPathHop(t *testing.T) {
-	s := newScopeTestStore(t)
-	hop := testFullPubkeyA[:4]
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionPathAt(t, s, []string{"AAAA", hop, "BBBB", hop}, scopeUnmatched(), RouteFlood, recent)
-
-	got, err := s.ScopeAuditForwarding("2026-01-01T00:00:00Z", []string{testFullPubkeyA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agg := got[testFullPubkeyA]
-	if agg == nil {
-		t.Fatalf("want an agg for the mid-path target, got none (result = %+v)", got)
-	}
-	if agg.unmatchedPackets != 1 {
-		t.Errorf("unmatchedPackets = %d, want 1 — one transmission, matched on two of its hops", agg.unmatchedPackets)
-	}
-}
 
 // TestHandleScopeAuditSurfacesUnmatchedPackets: a repeater declares "behss",
 // and this instance sees it forward transport-scoped traffic it cannot name.
@@ -1121,11 +624,11 @@ func TestScopeAuditForwardingCountsUnmatchedOnMidPathHop(t *testing.T) {
 func TestHandleScopeAuditSurfacesUnmatchedPackets(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "behss", 0)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedTransmissionRouteAt(t, srv.store, pk[:4], scopeUnmatched(), RouteFlood, recent)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "behss", 0)
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedTransmissionRouteAt(t, srv.store, pk[:4], scopeUnmatched(), types.RouteTransportFlood, recent)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 1 {
 		t.Fatalf("repeaters = %+v, want 1", got.Repeaters)
 	}
@@ -1140,6 +643,12 @@ func TestHandleScopeAuditSurfacesUnmatchedPackets(t *testing.T) {
 		t.Error("wildcardContradiction = true, want false — unmatched traffic is scoped, so it says nothing about '*'")
 	}
 }
+
+// realTransportFloodPacket is transmission 0a065d41d51f1f77 from the live
+// instance, captured 2026-09-07: route_type 0 (TRANSPORT_FLOOD), payload_type 5,
+// transport codes 9209/0000, whose code1 is exactly the code #fm-112 derives over
+// its own payload.
+const realTransportFloodPacket = "149209000041E3D3EC2D4481DA70893CD71B763958B064A9AAC011D54223FF8A0140CBB4093653BC61D67C960E3ECCE6639CC9FF1147AA6D0F9017"
 
 // TestHandleScopeAuditVerifiesDeclaredRegion is the case this milestone exists
 // for, built from the real packet that started the investigation. A repeater
@@ -1158,23 +667,23 @@ func TestHandleScopeAuditSurfacesUnmatchedPackets(t *testing.T) {
 // observation counted twice, not the two independent matches the threshold
 // argument rests on.
 func transportFloodPacketFor(region string, payload []byte) string {
-	code1 := regionCode(region, 5, payload)
+	code1 := scopes.KeyFor(types.RegionName(region)).Code(5, payload).String()
 	return "14" + code1 + "0000" + "41" + "E3D3" + strings.ToUpper(hex.EncodeToString(payload))
 }
 
 func TestHandleScopeAuditVerifiesDeclaredRegion(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "fm-112,behss", 0)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "fm-112,behss", 0)
+	recent := time.Now().UTC().Add(-time.Minute)
 	// Two DIFFERENT payloads, each deriving to #fm-112 on its own. The first is
 	// the real packet captured from a live instance; the second is built for
 	// this test. Seeding the same packet twice would prove only that the
 	// verifier counts rows.
-	seedUnmatchedRawAt(t, srv.store, pk[:4], realTransportFloodPacket, RouteTransportFlood, recent)
-	seedUnmatchedRawAt(t, srv.store, pk[:4], transportFloodPacketFor("fm-112", []byte{0x51, 0x52, 0x53, 0x54, 0x55}), RouteTransportFlood, recent)
+	seedUnmatchedRawAt(t, srv.store, pk[:4], realTransportFloodPacket, types.RouteTransportFlood, recent)
+	seedUnmatchedRawAt(t, srv.store, pk[:4], transportFloodPacketFor("fm-112", []byte{0x51, 0x52, 0x53, 0x54, 0x55}), types.RouteTransportFlood, recent)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	if len(got.Repeaters) != 1 {
 		t.Fatalf("repeaters = %+v, want 1", got.Repeaters)
 	}
@@ -1204,11 +713,11 @@ func TestHandleScopeAuditVerifiesDeclaredRegion(t *testing.T) {
 func TestHandleScopeAuditDoesNotVerifyOnOnePacket(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "fm-112", 0)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedUnmatchedRawAt(t, srv.store, pk[:4], realTransportFloodPacket, RouteTransportFlood, recent)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "fm-112", 0)
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedUnmatchedRawAt(t, srv.store, pk[:4], realTransportFloodPacket, types.RouteTransportFlood, recent)
 
-	got := getScopeAudit(t, router, "")
+	got := getScopeAudit(t, srv, router, "")
 	row := got.Repeaters[0]
 	if row.RegionEvidence["fm-112"] != 1 {
 		t.Errorf("regionEvidence = %v, want fm-112:1", row.RegionEvidence)
@@ -1231,12 +740,12 @@ func TestHandleScopeAuditDoesNotVerifyOnOnePacket(t *testing.T) {
 func TestHandleScopeAuditReportsTheVerificationSampleSize(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "fm-112", 0)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	seedUnmatchedRawAt(t, srv.store, pk[:4], realTransportFloodPacket, RouteTransportFlood, recent)
-	seedUnmatchedRawAt(t, srv.store, pk[:4], realTransportFloodPacket, RouteTransportFlood, recent)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "fm-112", 0)
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedUnmatchedRawAt(t, srv.store, pk[:4], realTransportFloodPacket, types.RouteTransportFlood, recent)
+	seedUnmatchedRawAt(t, srv.store, pk[:4], realTransportFloodPacket, types.RouteTransportFlood, recent)
 
-	row := getScopeAudit(t, router, "").Repeaters[0]
+	row := getScopeAudit(t, srv, router, "").Repeaters[0]
 	if row.ObservedUnmatchedPackets != 2 {
 		t.Fatalf("observedUnmatchedPackets = %d, want 2", row.ObservedUnmatchedPackets)
 	}
@@ -1253,25 +762,36 @@ func TestHandleScopeAuditReportsTheVerificationSampleSize(t *testing.T) {
 // seedUnmatchedRawAt seeds one unmatched transmission carrying a real raw_hex,
 // attributed to forwarder. Distinct from seedTransmissionRouteAt, which seeds
 // raw_hex 'AA' - fine for tests that never parse it, useless here.
-func seedUnmatchedRawAt(t *testing.T, s *PacketStore, forwarder, rawHex string, routeType int, firstSeen string) {
+func seedUnmatchedRawAt(t *testing.T, s *PacketStore, forwarder, rawHex string, routeType types.RouteType, firstSeen time.Time) {
 	t.Helper()
+	ctx := t.Context()
 	scopeSeedCounter++
-	hash := fmt.Sprintf("scoperaw%d", scopeSeedCounter)
-	res, err := s.db.conn.Exec(
-		`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, code1, code2, scope_name)
-		 VALUES (?, ?, ?, ?, 5, '9209', '0000', '')`,
-		rawHex, hash, firstSeen, routeType)
+
+	unmatched := ""
+	txID, _, err := s.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
+		Hash:        fmt.Sprintf("%016x", scopeSeedCounter),
+		RawHex:      rawHex,
+		RouteType:   routeType,
+		PayloadType: types.PayloadType(5),
+		DecodedJSON: "{}",
+		ScopeName:   &unmatched,
+	}, firstSeen)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("seed unmatched transmission: %v", err)
 	}
-	txID, err := res.LastInsertId()
+
+	_, inserted, err := s.db.InsertObservationWithHops(ctx, transmissions.ObservationInput{
+		TransmissionID: txID,
+		ObserverIdx:    nil,
+		SNR:            nil,
+		RSSI:           nil,
+		Timestamp:      firstSeen,
+	}, []string{strings.ToLower(forwarder)}, []*string{nil})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("seed unmatched observation: %v", err)
 	}
-	if _, err := s.db.conn.Exec(
-		`INSERT INTO observations (transmission_id, path_json, timestamp) VALUES (?, ?, 0)`,
-		txID, `["`+strings.ToUpper(forwarder)+`"]`); err != nil {
-		t.Fatal(err)
+	if !inserted {
+		t.Fatalf("expected observation to be inserted for tx %d", txID)
 	}
 }
 
@@ -1295,13 +815,13 @@ func seedUnmatchedRawAt(t *testing.T, s *PacketStore, forwarder, rawHex string, 
 func TestHandleScopeAuditNamedRegionNeedsNoVerification(t *testing.T) {
 	srv, router := setupScopeAuditServer(t)
 	pk := testFullPubkeyA
-	insertDeclared(t, srv, pk, time.Now().UTC().Format(time.RFC3339), "fm-112", 0)
-	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	insertDeclared(t, srv, pk, time.Now().UTC(), "fm-112", 0)
+	recent := time.Now().UTC().Add(-time.Minute)
 	// scopeMatched is the state the ingestor writes once it holds a key for
 	// the region, whether that key was configured by hand or derived.
-	seedTransmissionRouteAt(t, srv.store, pk[:4], scopeMatched("#fm-112"), RouteTransportFlood, recent)
+	seedTransmissionRouteAt(t, srv.store, pk[:4], scopeMatched("#fm-112"), types.RouteTransportFlood, recent)
 
-	row := getScopeAudit(t, router, "").Repeaters[0]
+	row := getScopeAudit(t, srv, router, "").Repeaters[0]
 	for _, rgn := range row.NotObserved {
 		if rgn == "fm-112" {
 			t.Errorf("notObserved = %v, must not contain fm-112 — it was observed under its own name", row.NotObserved)

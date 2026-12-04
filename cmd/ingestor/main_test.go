@@ -2,20 +2,21 @@ package main
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/decoder"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
@@ -121,47 +122,18 @@ func (m *mockMessage) MessageID() uint16 { return 0 }
 func (m *mockMessage) Payload() []byte   { return m.payload }
 func (m *mockMessage) Ack()              {}
 
-func newTestStore(t *testing.T) *Store {
-	t.Helper()
-	dir := t.TempDir()
-	dbPath := dir + "/test.db"
-	s, err := OpenStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// OpenStore schedules two async migrations (db.go: obs_observer_ts_idx_v1
-	// and tx_last_seen_backfill_v1), and their goroutines log while they run.
-	// Twenty-one places in these tests capture output by pointing the standard
-	// logger at a bytes.Buffer, so a test that does so while its OWN store is
-	// still migrating has two goroutines on one buffer with no synchronisation.
-	// That is the data race the race detector caught on master (#2065): the
-	// writer was RunAsyncMigration's goroutine, the reader
-	// TestHandleMessageDecodeErrorLog_PII_Issue1211 reading buf.String().
-	//
-	// Close() already waits, so the goroutines never outlive the test; the race
-	// is inside one test, not across them. Waiting here rather than only at
-	// cleanup means no test body can observe a migration in flight, which
-	// closes the whole class rather than the one test that happened to fail.
-	//
-	// Cost is a few milliseconds against an empty temp DB. Pinned by
-	// TestNewTestStoreWaitsForBootMigrations.
-	s.WaitForAsyncMigrations()
-	t.Cleanup(func() { s.Close() })
-	return s
-}
-
 func TestHandleMessageRawPacket(t *testing.T) {
 	store := newTestStore(t)
 	source := MQTTSource{Name: "test"}
+	ctx := t.Context()
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
 	payload := []byte(`{"raw":"` + rawHex + `","SNR":5.5,"RSSI":-100.0,"origin":"myobs"}`)
 	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: payload}
 
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count := dbtest.CountRows(t, store.db, "transmissions")
 	if count != 1 {
 		t.Errorf("transmissions count=%d, want 1", count)
 	}
@@ -170,37 +142,37 @@ func TestHandleMessageRawPacket(t *testing.T) {
 func TestHandleMessageRawPacketAdvert(t *testing.T) {
 	store := newTestStore(t)
 	source := MQTTSource{Name: "test"}
+	ctx := t.Context()
 
 	rawHex := "120046D62DE27D4C5194D7821FC5A34A45565DCC2537B300B9AB6275255CEFB65D840CE5C169C94C9AED39E8BCB6CB6EB0335497A198B33A1A610CD3B03D8DCFC160900E5244280323EE0B44CACAB8F02B5B38B91CFA18BD067B0B5E63E94CFC85F758A8530B9240933402E0E6B8F84D5252322D52"
 	payload := []byte(`{"raw":"` + rawHex + `"}`)
 	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: payload}
 
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	// Should create a node from the ADVERT
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM nodes").Scan(&count)
-	if count != 1 {
-		t.Errorf("nodes count=%d, want 1 (advert should upsert node)", count)
+	nodeCount := dbtest.CountRows(t, store.db, "nodes")
+	if nodeCount != 1 {
+		t.Errorf("nodes count=%d, want 1 (advert should upsert node)", nodeCount)
 	}
 
 	// Should create observer
-	store.db.QueryRow("SELECT COUNT(*) FROM observers").Scan(&count)
-	if count != 1 {
-		t.Errorf("observers count=%d, want 1", count)
+	obsCount := dbtest.CountRows(t, store.db, "observers")
+	if obsCount != 1 {
+		t.Errorf("observers count=%d, want 1", obsCount)
 	}
 }
 
 func TestHandleMessageInvalidJSON(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test"}
 	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: []byte(`not json`)}
 
 	// Should not panic
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count := dbtest.CountRows(t, store.db, "transmissions")
 	if count != 0 {
 		t.Error("invalid JSON should not insert")
 	}
@@ -208,19 +180,18 @@ func TestHandleMessageInvalidJSON(t *testing.T) {
 
 func TestHandleMessageStatusTopic(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test"}
 	msg := &mockMessage{
 		topic:   "meshcore/SJC/obs1/status",
 		payload: []byte(`{"origin":"MyObserver"}`),
 	}
 
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	var name, iata string
-	err := store.db.QueryRow("SELECT name, iata FROM observers WHERE id = 'obs1'").Scan(&name, &iata)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db,
+		"SELECT name, iata FROM observers WHERE pubkey = $1", "obs1"), &name, &iata)
 	if name != "MyObserver" {
 		t.Errorf("name=%s, want MyObserver", name)
 	}
@@ -232,17 +203,17 @@ func TestHandleMessageStatusTopic(t *testing.T) {
 func TestHandleMessageSkipStatusTopics(t *testing.T) {
 	store := newTestStore(t)
 	source := MQTTSource{Name: "test"}
+	ctx := t.Context()
 
 	// meshcore/status should be skipped
 	msg1 := &mockMessage{topic: "meshcore/status", payload: []byte(`{"raw":"0A00"}`)}
-	handleMessage(store, "test", source, msg1, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg1, nil, nil, &Config{})
 
 	// meshcore/events/connection should be skipped
 	msg2 := &mockMessage{topic: "meshcore/events/connection", payload: []byte(`{"raw":"0A00"}`)}
-	handleMessage(store, "test", source, msg2, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg2, nil, nil, &Config{})
 
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count := dbtest.CountRows(t, store.db, "transmissions")
 	if count != 0 {
 		t.Error("status/connection topics should be skipped")
 	}
@@ -250,6 +221,7 @@ func TestHandleMessageSkipStatusTopics(t *testing.T) {
 
 func TestHandleMessageIATAFilter(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test", IATAFilter: []string{"LAX"}}
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
@@ -258,10 +230,9 @@ func TestHandleMessageIATAFilter(t *testing.T) {
 		topic:   "meshcore/SJC/obs1/packets",
 		payload: []byte(`{"raw":"` + rawHex + `"}`),
 	}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count := dbtest.CountRows(t, store.db, "transmissions")
 	if count != 0 {
 		t.Error("IATA filter should skip non-matching regions")
 	}
@@ -271,9 +242,9 @@ func TestHandleMessageIATAFilter(t *testing.T) {
 		topic:   "meshcore/LAX/obs2/packets",
 		payload: []byte(`{"raw":"` + rawHex + `"}`),
 	}
-	handleMessage(store, "test", source, msg2, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg2, nil, nil, &Config{})
 
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count = dbtest.CountRows(t, store.db, "transmissions")
 	if count != 1 {
 		t.Errorf("IATA filter should allow matching region, got count=%d", count)
 	}
@@ -281,6 +252,7 @@ func TestHandleMessageIATAFilter(t *testing.T) {
 
 func TestHandleMessageIATAFilterNoRegion(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test", IATAFilter: []string{"LAX"}}
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
@@ -289,7 +261,7 @@ func TestHandleMessageIATAFilterNoRegion(t *testing.T) {
 		topic:   "meshcore",
 		payload: []byte(`{"raw":"` + rawHex + `"}`),
 	}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	// No region part → filter doesn't apply, message goes through
 	// Actually the code checks len(parts) > 1 for IATA filter
@@ -298,6 +270,7 @@ func TestHandleMessageIATAFilterNoRegion(t *testing.T) {
 
 func TestHandleMessageNoRawHex(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test"}
 
 	// Valid JSON but no "raw" field → falls through to "other formats"
@@ -305,10 +278,9 @@ func TestHandleMessageNoRawHex(t *testing.T) {
 		topic:   "meshcore/SJC/obs1/packets",
 		payload: []byte(`{"type":"companion","data":"something"}`),
 	}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count := dbtest.CountRows(t, store.db, "transmissions")
 	if count != 0 {
 		t.Error("no raw hex should not insert")
 	}
@@ -316,6 +288,7 @@ func TestHandleMessageNoRawHex(t *testing.T) {
 
 func TestHandleMessageBadRawHex(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test"}
 
 	// Invalid hex → decode error
@@ -323,10 +296,9 @@ func TestHandleMessageBadRawHex(t *testing.T) {
 		topic:   "meshcore/SJC/obs1/packets",
 		payload: []byte(`{"raw":"ZZZZ"}`),
 	}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count := dbtest.CountRows(t, store.db, "transmissions")
 	if count != 0 {
 		t.Error("bad hex should not insert")
 	}
@@ -334,23 +306,28 @@ func TestHandleMessageBadRawHex(t *testing.T) {
 
 func TestHandleMessageWithSNRRSSIAsNumbers(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test"}
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
 	payload := []byte(`{"raw":"` + rawHex + `","SNR":7.2,"RSSI":-95}`)
 	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: payload}
 
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	var snr, rssi *float64
-	store.db.QueryRow("SELECT snr, rssi FROM observations LIMIT 1").Scan(&snr, &rssi)
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT snr, rssi FROM observations LIMIT 1"), &snr, &rssi)
 	if snr == nil || *snr != 7.2 {
 		t.Errorf("snr=%v, want 7.2", snr)
+	}
+	if rssi == nil || *rssi != -95 {
+		t.Errorf("rssi=%v, want -95", rssi)
 	}
 }
 
 func TestHandleMessageMinimalTopic(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test"}
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
@@ -359,10 +336,9 @@ func TestHandleMessageMinimalTopic(t *testing.T) {
 		topic:   "meshcore/SJC",
 		payload: []byte(`{"raw":"` + rawHex + `"}`),
 	}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count := dbtest.CountRows(t, store.db, "transmissions")
 	if count != 1 {
 		t.Errorf("should insert even with short topic, got count=%d", count)
 	}
@@ -370,6 +346,7 @@ func TestHandleMessageMinimalTopic(t *testing.T) {
 
 func TestHandleMessageCorruptedAdvert(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test"}
 
 	// An ADVERT that's too short to be valid — decoded but fails ValidateAdvert
@@ -380,17 +357,16 @@ func TestHandleMessageCorruptedAdvert(t *testing.T) {
 		topic:   "meshcore/SJC/obs1/packets",
 		payload: []byte(`{"raw":"` + rawHex + `"}`),
 	}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	// Transmission should be inserted (even if advert is invalid)
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count := dbtest.CountRows(t, store.db, "transmissions")
 	if count != 1 {
 		t.Errorf("transmission should be inserted even with corrupted advert, got %d", count)
 	}
 
 	// But no node should be created
-	store.db.QueryRow("SELECT COUNT(*) FROM nodes").Scan(&count)
+	count = dbtest.CountRows(t, store.db, "nodes")
 	if count != 0 {
 		t.Error("corrupted advert should not create a node")
 	}
@@ -399,6 +375,7 @@ func TestHandleMessageCorruptedAdvert(t *testing.T) {
 func TestHandleMessageNoObserverID(t *testing.T) {
 	store := newTestStore(t)
 	source := MQTTSource{Name: "test"}
+	ctx := t.Context()
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
 	// Topic with only 1 part — no observer
@@ -406,15 +383,15 @@ func TestHandleMessageNoObserverID(t *testing.T) {
 		topic:   "packets",
 		payload: []byte(`{"raw":"` + rawHex + `","origin":"obs1"}`),
 	}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count = dbtest.CountRows(t, store.db, "transmissions")
 	if count != 1 {
 		t.Errorf("count=%d, want 1", count)
 	}
 	// No observer should be upserted since observerID is empty
-	store.db.QueryRow("SELECT COUNT(*) FROM observers").Scan(&count)
+	count = dbtest.CountRows(t, store.db, "observers")
 	if count != 0 {
 		t.Error("no observer should be created when observerID is empty")
 	}
@@ -422,16 +399,16 @@ func TestHandleMessageNoObserverID(t *testing.T) {
 
 func TestHandleMessageSNRNotFloat(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test"}
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
 	// SNR as a string value — should not parse as float
 	payload := []byte(`{"raw":"` + rawHex + `","SNR":"bad","RSSI":"bad"}`)
 	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: payload}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	count := dbtest.CountRows(t, store.db, "transmissions")
 	if count != 1 {
 		t.Error("should still insert even with bad SNR/RSSI")
 	}
@@ -440,15 +417,17 @@ func TestHandleMessageSNRNotFloat(t *testing.T) {
 func TestHandleMessageOriginExtraction(t *testing.T) {
 	store := newTestStore(t)
 	source := MQTTSource{Name: "test"}
+	ctx := t.Context()
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
 	payload := []byte(`{"raw":"` + rawHex + `","origin":"MyOrigin"}`)
 	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: payload}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	// Verify origin was extracted to observer name
 	var name string
-	store.db.QueryRow("SELECT name FROM observers WHERE id = 'obs1'").Scan(&name)
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db,
+		"SELECT name FROM observers WHERE pubkey = $1", "obs1"), &name)
 	if name != "MyOrigin" {
 		t.Errorf("observer name=%s, want MyOrigin", name)
 	}
@@ -460,6 +439,7 @@ func TestHandleMessagePanicRecovery(t *testing.T) {
 	store.Close()
 
 	source := MQTTSource{Name: "test"}
+	ctx := t.Context()
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
 	msg := &mockMessage{
 		topic:   "meshcore/SJC/obs1/packets",
@@ -467,67 +447,45 @@ func TestHandleMessagePanicRecovery(t *testing.T) {
 	}
 
 	// Should not panic — the defer/recover should catch it
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 }
 
-func TestHandleMessageStatusOriginFallback(t *testing.T) {
+func TestHandleMessageStatusWithoutOriginStoresNullName(t *testing.T) {
 	store := newTestStore(t)
 	source := MQTTSource{Name: "test"}
+	ctx := t.Context()
 
-	// Status topic without origin field
 	msg := &mockMessage{
 		topic:   "meshcore/SJC/obs1/status",
 		payload: []byte(`{"type":"status"}`),
 	}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
-	var name string
-	err := store.db.QueryRow("SELECT name FROM observers WHERE id = 'obs1'").Scan(&name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// firstNonEmpty with empty name should use observerID as fallback in log
-	// The observer should still be inserted
-}
-
-func TestEpochToISO(t *testing.T) {
-	// epoch 0 → 1970-01-01
-	iso := epochToISO(0)
-	if iso != "1970-01-01T00:00:00.000Z" {
-		t.Errorf("epochToISO(0) = %s, want 1970-01-01T00:00:00.000Z", iso)
-	}
-
-	// Known timestamp
-	iso2 := epochToISO(1700000000)
-	if iso2 == "" {
-		t.Error("epochToISO should return non-empty string")
+	// The row must exist (mustScan fails on no rows), and the name stays NULL:
+	// "never sent", not a made-up value. The display fallback to the key belongs
+	// at read time and in the log line, not in stored data.
+	var name *string
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT name FROM observers WHERE pubkey = $1", "obs1"), &name)
+	if name != nil {
+		t.Errorf("observer name = %q, want NULL when the status has no origin", *name)
 	}
 }
 
-func TestAdvertRole(t *testing.T) {
-	// advertRole now keys off AdvertFlags.Type (firmware ADV_TYPE_*) — see
-	// firmware/src/helpers/AdvertDataHelpers.h:7-12 and issue #1279 P1 #3.
-	tests := []struct {
-		name  string
-		flags *AdvertFlags
-		want  string
-	}{
-		{"none (type 0)", &AdvertFlags{Type: 0}, "none"},
-		{"companion (type 1)", &AdvertFlags{Type: 1, Chat: true}, "companion"},
-		{"repeater (type 2)", &AdvertFlags{Type: 2, Repeater: true}, "repeater"},
-		{"room (type 3)", &AdvertFlags{Type: 3, Room: true}, "room"},
-		{"sensor (type 4)", &AdvertFlags{Type: 4, Sensor: true}, "sensor"},
-		{"future type-5", &AdvertFlags{Type: 5}, "type-5"},
-		{"nil flags falls back to companion", nil, "companion"},
+func TestStatusWithoutOriginDoesNotClearName(t *testing.T) {
+	store := newTestStore(t)
+	source := MQTTSource{Name: "test"}
+	ctx := t.Context()
+	send := func(payload string) {
+		handleMessage(ctx, store, "test", source,
+			&mockMessage{topic: "meshcore/SJC/obs1/status", payload: []byte(payload)}, nil, nil, &Config{})
 	}
+	send(`{"origin":"MyObserver"}`)
+	send(`{"type":"status"}`)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := advertRole(tt.flags)
-			if got != tt.want {
-				t.Errorf("advertRole(%+v) = %s, want %s", tt.flags, got, tt.want)
-			}
-		})
+	var name *string
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT name FROM observers WHERE pubkey = $1", "obs1"), &name)
+	if name == nil || *name != "MyObserver" {
+		t.Errorf("name = %v, want %q (a status without origin must not clear it)", name, "MyObserver")
 	}
 }
 
@@ -697,16 +655,17 @@ func TestLoadChannelKeysSkipExplicit(t *testing.T) {
 
 func TestHandleMessageWithLowercaseSNRRSSI(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test"}
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
 	payload := []byte(`{"raw":"` + rawHex + `","snr":5.5,"rssi":-102}`)
 	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: payload}
 
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	var snr, rssi *float64
-	store.db.QueryRow("SELECT snr, rssi FROM observations LIMIT 1").Scan(&snr, &rssi)
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT snr, rssi FROM observations LIMIT 1"), &snr, &rssi)
 	if snr == nil || *snr != 5.5 {
 		t.Errorf("snr=%v, want 5.5 (lowercase key)", snr)
 	}
@@ -717,6 +676,7 @@ func TestHandleMessageWithLowercaseSNRRSSI(t *testing.T) {
 
 func TestHandleMessageSNRRSSIUppercaseWins(t *testing.T) {
 	store := newTestStore(t)
+	ctx := t.Context()
 	source := MQTTSource{Name: "test"}
 
 	// Both uppercase and lowercase present — uppercase should take precedence
@@ -724,10 +684,10 @@ func TestHandleMessageSNRRSSIUppercaseWins(t *testing.T) {
 	payload := []byte(`{"raw":"` + rawHex + `","SNR":7.2,"snr":1.0,"RSSI":-95,"rssi":-50}`)
 	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: payload}
 
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	var snr, rssi *float64
-	store.db.QueryRow("SELECT snr, rssi FROM observations LIMIT 1").Scan(&snr, &rssi)
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT snr, rssi FROM observations LIMIT 1"), &snr, &rssi)
 	if snr == nil || *snr != 7.2 {
 		t.Errorf("snr=%v, want 7.2 (uppercase should take precedence)", snr)
 	}
@@ -739,15 +699,16 @@ func TestHandleMessageSNRRSSIUppercaseWins(t *testing.T) {
 func TestHandleMessageNoSNRRSSI(t *testing.T) {
 	store := newTestStore(t)
 	source := MQTTSource{Name: "test"}
+	ctx := t.Context()
 
 	rawHex := "0A00D69FD7A5A7475DB07337749AE61FA53A4788E976"
 	payload := []byte(`{"raw":"` + rawHex + `"}`)
 	msg := &mockMessage{topic: "meshcore/SJC/obs1/packets", payload: payload}
 
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	var snr, rssi *float64
-	store.db.QueryRow("SELECT snr, rssi FROM observations LIMIT 1").Scan(&snr, &rssi)
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT snr, rssi FROM observations LIMIT 1"), &snr, &rssi)
 	if snr != nil {
 		t.Errorf("snr should be nil when not present, got %v", *snr)
 	}
@@ -809,20 +770,18 @@ func TestToFloat64WithUnits(t *testing.T) {
 func TestIATAFilterDoesNotDropStatusMessages(t *testing.T) {
 	store := newTestStore(t)
 	source := MQTTSource{Name: "test", IATAFilter: []string{"SJC"}}
+	ctx := t.Context()
 
 	// BFL observer sends a status message with noise_floor — outside the IATA filter.
 	msg := &mockMessage{
 		topic:   "meshcore/BFL/bfl-obs1/status",
 		payload: []byte(`{"origin":"BFLObserver","stats":{"noise_floor":-105.0}}`),
 	}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	var name string
 	var noiseFloor *float64
-	err := store.db.QueryRow("SELECT name, noise_floor FROM observers WHERE id = 'bfl-obs1'").Scan(&name, &noiseFloor)
-	if err != nil {
-		t.Fatalf("observer not found after status from out-of-region observer: %v", err)
-	}
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT name, noise_floor FROM observers WHERE pubkey = 'bfl-obs1'"), &name, &noiseFloor)
 	if name != "BFLObserver" {
 		t.Errorf("name=%q, want BFLObserver", name)
 	}
@@ -836,36 +795,32 @@ func TestIATAFilterDoesNotDropStatusMessages(t *testing.T) {
 		topic:   "meshcore/BFL/bfl-obs1/packets",
 		payload: []byte(`{"raw":"` + rawHex + `"}`),
 	}
-	handleMessage(store, "test", source, pktMsg, nil, nil, &Config{})
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM transmissions").Scan(&count)
+	handleMessage(ctx, store, "test", source, pktMsg, nil, nil, &Config{})
+	count := dbtest.CountRows(t, store.db, "transmissions")
 	if count != 0 {
 		t.Error("packet from out-of-region BFL should still be filtered by IATA")
 	}
 }
 
-func TestLoadRegionKeys(t *testing.T) {
+func TestConfiguredRegionsBuildOneKeyEach(t *testing.T) {
 	cfg := &Config{HashRegions: []string{"#belgium", "eu", "  #Test  ", "", "#belgium"}}
-	keys := loadRegionKeys(cfg)
+	keys := scopes.NewKeys(configuredRegions(cfg))
 
 	// Deduplication + normalization
-	if len(keys) != 3 {
-		t.Fatalf("len(keys) = %d, want 3", len(keys))
+	if want := []string{"#Test", "#belgium", "#eu"}; !slices.Equal(keys.Names(), want) {
+		t.Fatalf("Names = %v, want %v", keys.Names(), want)
 	}
 	// Pre-computed: SHA256("#belgium")[:16]. Hardcoded so a change to the key
 	// derivation algorithm (hash function, truncation length) breaks this test
 	// even if both sides were updated together.
 	wantBelgium, _ := hex.DecodeString("7085b78ed010599094f8c8e7d1aa0e27")
-	if got := keys["#belgium"]; !bytes.Equal(got, wantBelgium) {
+	if got := scopes.KeyFor("#belgium"); !bytes.Equal(got[:], wantBelgium) {
 		t.Errorf("#belgium key mismatch: got %x, want %x", got, wantBelgium)
 	}
-	// "eu" should be normalized to "#eu"
-	if _, ok := keys["#eu"]; !ok {
-		t.Error("expected #eu key")
-	}
-	// "  #Test  " should be normalized to "#Test"
-	if _, ok := keys["#Test"]; !ok {
-		t.Error("expected #Test key")
+	for _, name := range []string{"#belgium", "#eu", "#Test"} {
+		if !keys.Configured(name) {
+			t.Errorf("%s is not marked configured", name)
+		}
 	}
 }
 
@@ -876,27 +831,25 @@ func TestMatchScope(t *testing.T) {
 
 	// Vector 1: "#test"/payloadType=5/"hello" → Code1=2AB5
 	// Key = SHA256("#test")[:16] = 9cd8fcf22a47333b591d96a2b848b73f
-	testKey, _ := hex.DecodeString("9cd8fcf22a47333b591d96a2b848b73f")
-	testKeys := map[string][]byte{"#test": testKey}
-	if got := regionKeySetFromKeys(testKeys).matchScopeName(5, []byte("hello"), "2AB5"); got != "#test" {
+	testKeys := scopes.NewKeys([]types.RegionName{"#test"})
+	if got := regionKeySetFromKeys(testKeys).decide(5, []byte("hello"), "2AB5").Name; got != "#test" {
 		t.Errorf("#test vector: matchScope = %q, want #test", got)
 	}
 
 	// Vector 2: "#belgium"/payloadType=5/"hello" → Code1=4A75
 	// Key = SHA256("#belgium")[:16] = 7085b78ed010599094f8c8e7d1aa0e27
-	belgiumKey, _ := hex.DecodeString("7085b78ed010599094f8c8e7d1aa0e27")
-	belgiumKeys := map[string][]byte{"#belgium": belgiumKey}
-	if got := regionKeySetFromKeys(belgiumKeys).matchScopeName(5, []byte("hello"), "4A75"); got != "#belgium" {
+	belgiumKeys := scopes.NewKeys([]types.RegionName{"#belgium"})
+	if got := regionKeySetFromKeys(belgiumKeys).decide(5, []byte("hello"), "4A75").Name; got != "#belgium" {
 		t.Errorf("#belgium vector: matchScope = %q, want #belgium", got)
 	}
 
 	// Code1=0000 (unscoped transport) → no region matched
-	if got := regionKeySetFromKeys(belgiumKeys).matchScopeName(5, []byte("hello"), "0000"); got != "" {
+	if got := regionKeySetFromKeys(belgiumKeys).decide(5, []byte("hello"), "0000").Name; got != "" {
 		t.Errorf("unscoped: matchScope = %q, want empty", got)
 	}
 
 	// Code1 present but matches no configured region → empty string
-	if got := regionKeySetFromKeys(belgiumKeys).matchScopeName(5, []byte("hello"), "BEEF"); got != "" {
+	if got := regionKeySetFromKeys(belgiumKeys).decide(5, []byte("hello"), "BEEF").Name; got != "" {
 		t.Errorf("no match: matchScope = %q, want empty", got)
 	}
 }
@@ -907,16 +860,15 @@ func TestBuildPacketDataScopeMatching(t *testing.T) {
 	// header=0x14 (route_type=0 FLOOD, payloadType=5 → 5<<2), Code1=[0x2A,0xB5],
 	// Code2=[0,0], path_len=0, payload="hello" (68 65 6C 6C 6F).
 	const rawHex = "142AB500000068656C6C6F"
-	key, _ := hex.DecodeString("9cd8fcf22a47333b591d96a2b848b73f") // SHA256("#test")[:16]
-	regionKeys := map[string][]byte{"#test": key}
+	regionKeys := scopes.NewKeys([]types.RegionName{"#test"}) // key = SHA256("#test")[:16]
 
-	decoded, err := DecodePacket(rawHex, nil, false)
+	decoded, err := decoder.DecodePacket(rawHex, nil, false)
 	if err != nil {
 		t.Fatalf("DecodePacket: %v", err)
 	}
 
 	msg := &MQTTPacketMessage{Raw: rawHex}
-	pktData := BuildPacketData(msg, decoded, "obs1", "region1", regionKeySetFromKeys(regionKeys))
+	pktData := BuildPacketData(msg, decoded, "obs1", regionKeySetFromKeys(regionKeys))
 	if pktData.ScopeName != "#test" {
 		t.Errorf("ScopeName = %q, want #test", pktData.ScopeName)
 	}
@@ -1052,26 +1004,26 @@ func TestHandleMessageObserverIATAWhitelist(t *testing.T) {
 	cfg := &Config{
 		ObserverIATAWhitelist: []string{"ARN"},
 	}
+	ctx := t.Context()
 
 	// Message from non-whitelisted region GOT — should be dropped
-	handleMessage(store, "test", source, &mockMessage{
+	handleMessage(ctx, store, "test", source, &mockMessage{
 		topic:   "meshcore/GOT/obs1/status",
 		payload: []byte(`{"origin":"node1","noise_floor":-110}`),
 	}, nil, nil, cfg)
 
-	var count int
-	store.db.QueryRow("SELECT COUNT(*) FROM observers WHERE id='obs1'").Scan(&count)
+	count := dbtest.CountWhere(t, store.db, "observers", "pubkey='obs1'")
 	if count != 0 {
 		t.Error("observer from non-whitelisted IATA GOT should be dropped")
 	}
 
 	// Message from whitelisted region ARN — should be accepted
-	handleMessage(store, "test", source, &mockMessage{
+	handleMessage(ctx, store, "test", source, &mockMessage{
 		topic:   "meshcore/ARN/obs2/status",
 		payload: []byte(`{"origin":"node2","noise_floor":-105}`),
 	}, nil, nil, cfg)
 
-	store.db.QueryRow("SELECT COUNT(*) FROM observers WHERE id='obs2'").Scan(&count)
+	count = dbtest.CountWhere(t, store.db, "observers", "pubkey='obs2'")
 	if count != 1 {
 		t.Errorf("observer from whitelisted IATA ARN should be accepted, got count=%d", count)
 	}
@@ -1087,15 +1039,14 @@ func TestBuildPacketDataScopeMatchingNoMatch(t *testing.T) {
 	// payloadType=5). Build a region-key map for a DIFFERENT region so
 	// matchScope() finds no match and returns "".
 	const rawHex = "142AB500000068656C6C6F"
-	otherKey, _ := hex.DecodeString("aabbccddeeff00112233445566778899")
-	regionKeys := map[string][]byte{"#other": otherKey}
+	regionKeys := scopes.NewKeys([]types.RegionName{"#other"})
 
-	decoded, err := DecodePacket(rawHex, nil, false)
+	decoded, err := decoder.DecodePacket(rawHex, nil, false)
 	if err != nil {
 		t.Fatalf("DecodePacket: %v", err)
 	}
 	msg := &MQTTPacketMessage{Raw: rawHex}
-	pktData := BuildPacketData(msg, decoded, "obs1", "region1", regionKeySetFromKeys(regionKeys))
+	pktData := BuildPacketData(msg, decoded, "obs1", regionKeySetFromKeys(regionKeys))
 
 	if !pktData.IsTransportScoped {
 		t.Fatalf("precondition: IsTransportScoped should be true (Code1 != 0000)")
@@ -1124,6 +1075,7 @@ func TestBuildPacketDataScopeMatchingNoMatch(t *testing.T) {
 func TestHandleMessageAdvert_EmptyScopeSkipsDefaultScopeUpdate(t *testing.T) {
 	store := newTestStore(t)
 	source := MQTTSource{Name: "test"}
+	ctx := t.Context()
 
 	// A transport-scoped ADVERT: header byte 0x10 = route_type 0
 	// (TRANSPORT_FLOOD) + payload_type 4 (ADVERT). Code1=AABB (non-zero, so
@@ -1135,8 +1087,9 @@ func TestHandleMessageAdvert_EmptyScopeSkipsDefaultScopeUpdate(t *testing.T) {
 
 	// Pre-seed the node with a non-empty default_scope so we can detect an
 	// erroneous overwrite with "".
-	if _, err := store.db.Exec(`INSERT INTO nodes (public_key, name, default_scope) VALUES (?, 'Node1', '#belgium')`, pubkey); err != nil {
-		t.Fatalf("seed node: %v", err)
+	dbtest.Node(t, store.db, pubkey, "Node1", "", dbtest.Ago(0))
+	if err := store.db.UpdateNodeDefaultScope(ctx, pubkey, "#belgium"); err != nil {
+		t.Fatalf("seed default_scope: %v", err)
 	}
 
 	// Empty regionKeys → matchScope() returns "" for any Code1 → ScopeName "".
@@ -1144,12 +1097,10 @@ func TestHandleMessageAdvert_EmptyScopeSkipsDefaultScopeUpdate(t *testing.T) {
 		topic:   "meshcore/SJC/obs1/packets",
 		payload: []byte(`{"raw":"` + rawHex + `"}`),
 	}
-	handleMessage(store, "test", source, msg, nil, nil, &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, nil, &Config{})
 
 	var got sql.NullString
-	if err := store.db.QueryRow(`SELECT default_scope FROM nodes WHERE public_key = ?`, pubkey).Scan(&got); err != nil {
-		t.Fatalf("read default_scope: %v", err)
-	}
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, "SELECT default_scope FROM nodes WHERE public_key = $1", pubkey), &got)
 	if !got.Valid || got.String != "#belgium" {
 		t.Errorf("default_scope after empty-scope advert = %q (valid=%v), want #belgium — call-site guard at main.go:720 is missing or broken (#1534)", got.String, got.Valid)
 	}
@@ -1161,6 +1112,7 @@ func TestHandleMessageAdvert_EmptyScopeSkipsDefaultScopeUpdate(t *testing.T) {
 // name. Together with the empty-scope test above this proves the call-site
 // branch routes correctly for both ScopeName states.
 func TestHandleMessageAdvert_MatchedScopeUpdatesDefaultScope(t *testing.T) {
+	ctx := t.Context()
 	store := newTestStore(t)
 	source := MQTTSource{Name: "test"}
 
@@ -1171,60 +1123,27 @@ func TestHandleMessageAdvert_MatchedScopeUpdatesDefaultScope(t *testing.T) {
 	const pubkey = "46d62de27d4c5194d7821fc5a34a45565dcc2537b300b9ab6275255cefb65d84"
 
 	advertRaw, _ := hex.DecodeString(advertBytes)
-	// Derive the region key whose HMAC produces Code1 we can plant in the
-	// header. Choose key = first 16 bytes of HMAC-SHA256(zeros, advertBytes)
-	// is non-deterministic to find; instead pick an arbitrary key and
-	// compute Code1 from it, then build the packet around that Code1.
-	regionKey, _ := hex.DecodeString("0123456789abcdef0123456789abcdef")
-	mac := hmacSHA256(regionKey, append([]byte{4}, advertRaw...))
-	// Per firmware (#1534 helper logic): Code1 is the first 2 bytes of the
-	// HMAC, sentinel-shifted so 0x0000 → 0x0001 and 0xFFFF → 0xFFFE.
-	code := uint16(mac[0]) | (uint16(mac[1]) << 8)
-	if code == 0x0000 {
-		code = 0x0001
-	} else if code == 0xFFFF {
-		code = 0xFFFE
-	}
-	code1 := fmt.Sprintf("%02X%02X", byte(code&0xFF), byte(code>>8))
+	// Derive the Code1 a sender in #de puts on this payload, then build the
+	// packet around it.
+	code1 := scopes.KeyFor("#de").Code(types.PayloadADVERT, advertRaw).String()
 	rawHex := "10" + code1 + "000000" + advertBytes
 
-	if _, err := store.db.Exec(`INSERT INTO nodes (public_key, name, default_scope) VALUES (?, 'Node1', '#old')`, pubkey); err != nil {
-		t.Fatalf("seed node: %v", err)
+	dbtest.Node(t, store.db, pubkey, "Node1", "", dbtest.Ago(0))
+	if err := store.db.UpdateNodeDefaultScope(ctx, pubkey, "#old"); err != nil {
+		t.Fatalf("seed default_scope: %v", err)
 	}
 
 	msg := &mockMessage{
 		topic:   "meshcore/SJC/obs1/packets",
 		payload: []byte(`{"raw":"` + rawHex + `"}`),
 	}
-	handleMessage(store, "test", source, msg, nil, regionKeySetFromKeys(map[string][]byte{"#de": regionKey}), &Config{})
+	handleMessage(ctx, store, "test", source, msg, nil, regionKeySetFromKeys(scopes.NewKeys([]types.RegionName{"#de"})), &Config{})
 
 	var got sql.NullString
-	if err := store.db.QueryRow(`SELECT default_scope FROM nodes WHERE public_key = ?`, pubkey).Scan(&got); err != nil {
-		t.Fatalf("read default_scope: %v", err)
-	}
+	dbtest.MustScan(t, dbtest.QueryRow(t, store.db, `SELECT default_scope FROM nodes WHERE public_key = $1`, pubkey), &got)
 	if !got.Valid || got.String != "#de" {
 		t.Errorf("default_scope after matched-scope advert = %q (valid=%v), want #de", got.String, got.Valid)
 	}
-}
-
-// codeForRegion derives the on-wire code1 a sender in this region would emit
-// for this payload: the forward direction of what matchScope inverts.
-func codeForRegion(name string, payloadType byte, payload []byte) string {
-	if !strings.HasPrefix(name, "#") {
-		name = "#" + name
-	}
-	sum := sha256.Sum256([]byte(name))
-	mac := hmac.New(sha256.New, sum[:16])
-	mac.Write([]byte{payloadType})
-	mac.Write(payload)
-	h := mac.Sum(nil)
-	code := uint16(h[0]) | uint16(h[1])<<8
-	if code == 0 {
-		code = 1
-	} else if code == 0xFFFF {
-		code = 0xFFFE
-	}
-	return strings.ToUpper(hex.EncodeToString([]byte{byte(code & 0xFF), byte(code >> 8)}))
 }
 
 // findRegionCollision searches for a payload whose code1 is identical under two
@@ -1234,14 +1153,14 @@ func codeForRegion(name string, payloadType byte, payload []byte) string {
 // A hand-built fixture cannot stand in here: the whole point of the case below
 // is what happens when the matcher genuinely finds two names for one packet,
 // and a fabricated code1 would only prove the test agrees with itself.
-func findRegionCollision(t *testing.T, nameA, nameB string, payloadType byte) ([]byte, string) {
+func findRegionCollision(t *testing.T, nameA, nameB types.RegionName, payloadType types.PayloadType) ([]byte, string) {
 	t.Helper()
 	payload := make([]byte, 4)
 	for i := 0; i < 1<<22; i++ {
 		payload[0], payload[1] = byte(i), byte(i>>8)
 		payload[2], payload[3] = byte(i>>16), byte(i>>24)
-		if a, b := codeForRegion(nameA, payloadType, payload), codeForRegion(nameB, payloadType, payload); a == b {
-			return append([]byte(nil), payload...), a
+		if a, b := scopes.KeyFor(nameA).Code(payloadType, payload), scopes.KeyFor(nameB).Code(payloadType, payload); a == b {
+			return append([]byte(nil), payload...), a.String()
 		}
 	}
 	t.Fatalf("no code1 collision between %s and %s in 2^22 payloads", nameA, nameB)
@@ -1251,11 +1170,11 @@ func findRegionCollision(t *testing.T, nameA, nameB string, payloadType byte) ([
 // TestMatchScopeNamesAnUnambiguousPacket is the ordinary case: one configured
 // region derives the packet's code1, so the packet carries that region's name.
 func TestMatchScopeNamesAnUnambiguousPacket(t *testing.T) {
-	keys := loadRegionKeys(&Config{HashRegions: []string{"#be", "#nl"}})
+	keys := scopes.NewKeys(configuredRegions(&Config{HashRegions: []string{"#be", "#nl"}}))
 	payload := []byte{0x01, 0x02, 0x03, 0x04}
-	code1 := codeForRegion("#be", 5, payload)
+	code1 := scopes.KeyFor("#be").Code(5, payload).String()
 
-	if got := regionKeySetFromKeys(keys).matchScopeName(5, payload, code1); got != "#be" {
+	if got := regionKeySetFromKeys(keys).decide(5, payload, code1).Name; got != "#be" {
 		t.Errorf("matchScope = %q, want %q", got, "#be")
 	}
 }
@@ -1267,12 +1186,12 @@ func TestMatchScopeNamesAnUnambiguousPacket(t *testing.T) {
 // runs of the same binary.
 func TestMatchScopeStoresAmbiguousAsUnmatched(t *testing.T) {
 	payload, code1 := findRegionCollision(t, "#be", "#zz", 5)
-	keys := loadRegionKeys(&Config{HashRegions: []string{"#be", "#zz"}})
+	keys := scopes.NewKeys(configuredRegions(&Config{HashRegions: []string{"#be", "#zz"}}))
 
-	if n := len(matchingRegions(keys, 5, payload, code1)); n != 2 {
-		t.Fatalf("matchingRegions returned %d names, want 2 — the collision fixture is wrong", n)
+	if n := len(keys.Matching(5, payload, code1)); n != 2 {
+		t.Fatalf("Matching returned %d names, want 2 — the collision fixture is wrong", n)
 	}
-	if got := regionKeySetFromKeys(keys).matchScopeName(5, payload, code1); got != "" {
+	if got := regionKeySetFromKeys(keys).decide(5, payload, code1).Name; got != "" {
 		t.Errorf("matchScope = %q, want the unmatched state: two equally-sourced candidates have no principled winner", got)
 	}
 }
@@ -1283,10 +1202,10 @@ func TestMatchScopeStoresAmbiguousAsUnmatched(t *testing.T) {
 // move.
 func TestMatchScopeIsOrderIndependent(t *testing.T) {
 	payload, code1 := findRegionCollision(t, "#be", "#zz", 5)
-	keys := loadRegionKeys(&Config{HashRegions: []string{"#be", "#zz"}})
+	keys := scopes.NewKeys(configuredRegions(&Config{HashRegions: []string{"#be", "#zz"}}))
 
 	for i := 0; i < 50; i++ {
-		if got := regionKeySetFromKeys(keys).matchScopeName(5, payload, code1); got != "" {
+		if got := regionKeySetFromKeys(keys).decide(5, payload, code1).Name; got != "" {
 			t.Fatalf("iteration %d: matchScope = %q, want a stable answer across map iteration orders", i, got)
 		}
 	}

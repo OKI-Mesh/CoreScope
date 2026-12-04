@@ -1,81 +1,93 @@
 package main
 
 import (
-	"database/sql"
-	"path/filepath"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
-	_ "modernc.org/sqlite"
+	"github.com/OKI-Mesh/CoreScope/internal/database/pgtest"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
-// TestNeighborGraphRecomputerLoadsSnapshot enforces #1287 Option 4:
-// the server LOADS its in-memory neighbor graph from the SQLite
-// snapshot the ingestor writes. After a write to neighbor_edges (here
-// done synthetically), the recomputer's atomic-swap must reflect it.
-func TestNeighborGraphRecomputerLoadsSnapshot(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "neighbor_recomp.db")
+// TestNeighborGraphRecomputerLoadsStoredLinks: the server builds its in-memory
+// neighbor graph from the links the rollup stores. After the rollup stores another
+// link, the reloader's atomic-swap must reflect it.
+func TestNeighborGraphRecomputerLoadsStoredLinks(t *testing.T) {
+	ctx := t.Context()
+	db := setupTestDB(t)
 
-	// Bring the database fully under goose's control before inserting
-	// data — OpenDB now asserts readiness via database.AssertReady.
-	// neighbor_edges already exists via migration 26 — no manual
-	// CREATE TABLE needed.
-	migrateConn, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.BaselineStampMigrate(migrateConn, nil); err != nil {
-		t.Fatalf("migrating test db: %v", err)
-	}
-	migrateConn.Close()
+	nodeA := paddedKey("aaaa0001")
+	nodeB := paddedKey("bbbb0002")
+	nodeC := paddedKey("cccc0003")
+	nodeD := paddedKey("dddd0004")
 
-	rw, err := sql.Open("sqlite", "file:"+dbPath+"?_journal_mode=WAL")
-	if err != nil {
-		t.Fatal(err)
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	for _, n := range []nodes.Input{
+		{PublicKey: nodeA, Name: "A", Role: "repeater", RxTime: at, IngestNow: at},
+		{PublicKey: nodeC, Name: "C", Role: "repeater", RxTime: at, IngestNow: at},
+	} {
+		if err := db.CreateOrUpdateNode(ctx, n); err != nil {
+			t.Fatalf("seed %s: %v", n.Name, err)
+		}
 	}
-	defer rw.Close()
+	observerB := mustCreateTestObserver(t, ctx, db, nodeB, "B", "", at)
+	observerD := mustCreateTestObserver(t, ctx, db, nodeD, "D", "", at)
 
-	// Stage one edge.
-	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := rw.Exec(
-		`INSERT INTO neighbor_edges (node_a, node_b, count, last_seen) VALUES (?, ?, ?, ?)`,
-		"aaa", "bbb", 5, now,
-	); err != nil {
-		t.Fatal(err)
+	seedZeroHopAdverts(t, db, nodeA, observerB, 5, at)
+	if _, err := db.RunNeighborRollup(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("rollup: %v", err)
 	}
 
-	// Server opens read-only and refreshes via the recomputer.
-	d, err := OpenDB(dbPath)
-	if err != nil {
-		t.Fatalf("OpenDB: %v", err)
-	}
-	defer d.conn.Close()
-	store := &PacketStore{db: d}
-	store.graph.Store(NewNeighborGraph())
+	store := &PacketStore{db: db}
+	store.graph.Store(graphBuiltAt(time.Now()))
 
-	store.refreshNeighborGraphFromSnapshot()
+	store.refreshNeighborGraphFromSnapshot(ctx)
 	g := store.graph.Load()
 	if g == nil {
 		t.Fatal("graph nil after refresh")
 	}
-	if got := len(g.AllEdges()); got != 1 {
-		t.Fatalf("expected 1 edge after first refresh, got %d", got)
+	edges := g.Edges()
+	if len(edges) != 1 || edges[0].Transmissions != 5 {
+		t.Fatalf("after the first refresh: %+v", edges)
 	}
 
-	// Add another row, refresh, assert the new total.
-	if _, err := rw.Exec(
-		`INSERT INTO neighbor_edges (node_a, node_b, count, last_seen) VALUES (?, ?, ?, ?)`,
-		"ccc", "ddd", 2, now,
-	); err != nil {
-		t.Fatal(err)
+	seedZeroHopAdverts(t, db, nodeC, observerD, 2, at)
+	if _, err := db.RunNeighborRollup(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("rollup: %v", err)
 	}
-	store.refreshNeighborGraphFromSnapshot()
+	store.refreshNeighborGraphFromSnapshot(ctx)
 	g = store.graph.Load()
-	if got := len(g.AllEdges()); got != 2 {
+	if got := len(g.Edges()); got != 2 {
 		t.Fatalf("expected 2 edges after second refresh, got %d", got)
+	}
+}
+
+// A graph that cannot be reloaded stays as it was.
+func TestNeighborGraphReloadKeepsTheGraphWhenTheStoreCannotBeRead(t *testing.T) {
+	store := &PacketStore{}
+	kept := graphBuiltAt(time.Now())
+	store.graph.Store(kept)
+	store.refreshNeighborGraphFromSnapshot(t.Context())
+	if store.graph.Load() != kept {
+		t.Fatal("the graph was replaced although there is no database to read")
+	}
+}
+
+// The graph covers the configured number of UTC days, today included.
+func TestNeighborGraphWindowEndsTomorrowAndStartsDaysBack(t *testing.T) {
+	store := &PacketStore{config: &Config{NeighborGraph: &neighbors.Settings{MaxAgeDays: 3}}}
+	at := time.Date(2026, 3, 10, 15, 30, 0, 0, time.UTC)
+	from, to := store.neighborGraphWindow(at)
+	if want := time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC); !from.Equal(want) {
+		t.Errorf("from = %s, want %s", from, want)
+	}
+	if want := time.Date(2026, 3, 11, 0, 0, 0, 0, time.UTC); !to.Equal(want) {
+		t.Errorf("to = %s, want %s", to, want)
+	}
+	from, _ = (&PacketStore{}).neighborGraphWindow(at)
+	if want := time.Date(2026, 3, 4, 0, 0, 0, 0, time.UTC); !from.Equal(want) {
+		t.Errorf("default from = %s, want %s", from, want)
 	}
 }
 
@@ -84,37 +96,10 @@ func TestNeighborGraphRecomputerLoadsSnapshot(t *testing.T) {
 // AssertReady on a DB missing the required columns returns an error
 // listing every missing surface; main.go then calls log.Fatalf.
 func TestServerStartupRequiresMigratedSchema(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "unmigrated.db")
+	ctx := t.Context()
+	dsn := pgtest.NewEmptyDatabase(t)
 
-	// Bootstrap with ONLY transmissions/observations (the things
-	// server tries to read) but WITHOUT the full goose migration
-	// chain applied — simulating a database that was never brought
-	// under goose's control.
-	rw, err := sql.Open("sqlite", "file:"+dbPath+"?_journal_mode=WAL")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range []string{
-		`CREATE TABLE transmissions (id INTEGER PRIMARY KEY, hash TEXT, payload_type INTEGER)`,
-		`CREATE TABLE observations (id INTEGER PRIMARY KEY, transmission_id INTEGER)`,
-		`CREATE TABLE observers (id TEXT PRIMARY KEY, name TEXT, inactive INTEGER)`,
-		`CREATE TABLE nodes (public_key TEXT PRIMARY KEY)`,
-		`CREATE TABLE inactive_nodes (public_key TEXT PRIMARY KEY)`,
-	} {
-		if _, err := rw.Exec(s); err != nil {
-			rw.Close()
-			t.Fatal(err)
-		}
-	}
-	rw.Close()
-
-	// OpenDB itself must refuse — it now asserts readiness internally
-	// (via database.AssertBaselined/AssertReady) before ever returning
-	// a usable handle. This is the actual startup-safety guarantee:
-	// the server never gets far enough to read from an unmigrated or
-	// partially-migrated database.
-	_, err = OpenDB(dbPath)
+	_, err := OpenDB(ctx, dsn)
 	if err == nil {
 		t.Fatal("expected OpenDB to fail against an unmigrated DB; server would have started against an incomplete schema")
 	}
@@ -122,14 +107,3 @@ func TestServerStartupRequiresMigratedSchema(t *testing.T) {
 		t.Errorf("expected error to indicate schema/readiness problem, got: %v", err)
 	}
 }
-
-// assertReadyForTest is the same call main.go makes — declared here so
-// the test stays decoupled from any future inlining or rename.
-func assertReadyForTest(d *DB) error {
-	return dbschemaAssertReadyShim(d)
-}
-
-// dbschemaAssertReadyShim wraps the package import so tests don't
-// directly depend on the import being present (production wires it
-// via main.go).
-func dbschemaAssertReadyShim(d *DB) error { return database.AssertReady(d.conn) }

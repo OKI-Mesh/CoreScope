@@ -1,91 +1,33 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
-
-// ─── Debug API response types ──────────────────────────────────────────────────
-
-type DebugAffinityResponse struct {
-	Edges       []DebugEdge       `json:"edges"`
-	Resolutions []DebugResolution `json:"resolutions"`
-	Stats       DebugStats        `json:"stats"`
-}
-
-type DebugEdge struct {
-	NodeA            string   `json:"nodeA"`
-	NodeAName        string   `json:"nodeAName,omitempty"`
-	NodeB            string   `json:"nodeB"`
-	NodeBName        string   `json:"nodeBName,omitempty"`
-	Prefix           string   `json:"prefix"`
-	Weight           int      `json:"weight"`
-	ObservationCount int      `json:"observationCount"`
-	LastSeen         string   `json:"lastSeen"`
-	FirstSeen        string   `json:"firstSeen"`
-	Score            float64  `json:"score"`
-	Jaccard          float64  `json:"jaccard,omitempty"`
-	AvgSNR           *float64 `json:"avgSnr,omitempty"`
-	Observers        []string `json:"observers"`
-	Ambiguous        bool     `json:"ambiguous"`
-	Unresolved       bool     `json:"unresolved,omitempty"`
-	Resolved         bool     `json:"resolved,omitempty"`
-}
-
-type DebugResolution struct {
-	Prefix           string           `json:"prefix"`
-	Chosen           string           `json:"chosen,omitempty"`
-	ChosenName       string           `json:"chosenName,omitempty"`
-	ChosenScore      int              `json:"chosenScore"`
-	ChosenJaccard    float64          `json:"chosenJaccard"`
-	Confidence       string           `json:"confidence"`
-	Candidates       []DebugCandidate `json:"candidates"`
-	Ratio            float64          `json:"ratio"`
-	ThresholdApplied float64          `json:"thresholdApplied"`
-	Method           string           `json:"method"`
-	Tier             string           `json:"tier"`
-	KnownNode        string           `json:"knownNode"`
-	KnownNodeName    string           `json:"knownNodeName,omitempty"`
-}
-
-type DebugCandidate struct {
-	Pubkey  string  `json:"pubkey"`
-	Name    string  `json:"name,omitempty"`
-	Score   int     `json:"score"`
-	Jaccard float64 `json:"jaccard"`
-}
-
-type DebugStats struct {
-	TotalEdges        int     `json:"totalEdges"`
-	TotalNodes        int     `json:"totalNodes"`
-	ResolvedCount     int     `json:"resolvedCount"`
-	AmbiguousCount    int     `json:"ambiguousCount"`
-	UnresolvedCount   int     `json:"unresolvedCount"`
-	AvgConfidence     float64 `json:"avgConfidence"`
-	ColdStartCoverage float64 `json:"coldStartCoverage"`
-	CacheAge          string  `json:"cacheAge"`
-	LastRebuild       string  `json:"lastRebuild"`
-}
 
 // ─── Debug API Handler ─────────────────────────────────────────────────────────
 
 func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	prefixFilter := strings.ToLower(r.URL.Query().Get("prefix"))
 	nodeFilter := strings.ToLower(r.URL.Query().Get("node"))
 
 	graph := s.getNeighborGraph()
 	now := time.Now()
-	nodeMap := s.buildNodeInfoMap()
+	nodeMap := s.buildNodeInfoMap(ctx)
 
-	allEdges := graph.AllEdges()
+	allEdges := graph.Edges()
 
 	// Build edges response
-	var debugEdges []DebugEdge
+	var debugEdges []api.DebugEdge
 	nodeSet := make(map[string]bool)
 	resolvedCount := 0
 	ambiguousCount := 0
@@ -99,7 +41,7 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if nodeFilter != "" {
-			if !strings.EqualFold(e.NodeA, nodeFilter) && !strings.EqualFold(e.NodeB, nodeFilter) {
+			if !strings.EqualFold(e.A, nodeFilter) && !strings.EqualFold(e.B, nodeFilter) {
 				// Also check if any candidate matches
 				found := false
 				for _, c := range e.Candidates {
@@ -115,31 +57,31 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 		}
 
 		score := e.Score(now)
-		de := DebugEdge{
-			NodeA:            e.NodeA,
-			NodeB:            e.NodeB,
+		de := api.DebugEdge{
+			NodeA:            e.A,
+			NodeB:            e.B,
 			Prefix:           e.Prefix,
-			Weight:           e.Count,
-			ObservationCount: e.Count,
-			LastSeen:         e.LastSeen.UTC().Format(time.RFC3339),
-			FirstSeen:        e.FirstSeen.UTC().Format(time.RFC3339),
+			Weight:           int(e.Transmissions),
+			ObservationCount: int(e.Observations),
+			LastSeen:         types.WireTimeSeconds{Time: e.LastSeen},
+			FirstSeen:        types.WireTimeSeconds{Time: e.FirstSeen},
 			Score:            math.Round(score*1000) / 1000,
-			Observers:        observerList(e.Observers),
+			Observers:        observerKeys(e.Observers),
 			Ambiguous:        e.Ambiguous,
 			Resolved:         e.Resolved,
 		}
 
-		if e.SNRCount > 0 {
+		if e.SNR.Count > 0 {
 			avg := e.AvgSNR()
-			de.AvgSNR = &avg
+			de.AvgSnr = &avg
 		}
 
 		// Add names
 		if nodeMap != nil {
-			if info, ok := nodeMap[strings.ToLower(e.NodeA)]; ok {
+			if info, ok := nodeMap[strings.ToLower(e.A)]; ok {
 				de.NodeAName = info.Name
 			}
-			if info, ok := nodeMap[strings.ToLower(e.NodeB)]; ok {
+			if info, ok := nodeMap[strings.ToLower(e.B)]; ok {
 				de.NodeBName = info.Name
 			}
 		}
@@ -159,11 +101,11 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 
 		debugEdges = append(debugEdges, de)
 
-		if e.NodeA != "" && !strings.HasPrefix(e.NodeA, "prefix:") {
-			nodeSet[e.NodeA] = true
+		if e.A != "" {
+			nodeSet[e.A] = true
 		}
-		if e.NodeB != "" && !strings.HasPrefix(e.NodeB, "prefix:") {
-			nodeSet[e.NodeB] = true
+		if e.B != "" {
+			nodeSet[e.B] = true
 		}
 	}
 
@@ -179,10 +121,10 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if debugEdges == nil {
-		debugEdges = []DebugEdge{}
+		debugEdges = []api.DebugEdge{}
 	}
 	if resolutions == nil {
-		resolutions = []DebugResolution{}
+		resolutions = []api.DebugResolution{}
 	}
 
 	// Sort edges by weight descending
@@ -190,21 +132,19 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 		return debugEdges[i].Weight > debugEdges[j].Weight
 	})
 
-	graph.mu.RLock()
-	builtAt := graph.builtAt
-	graph.mu.RUnlock()
+	builtAt := graph.BuiltAt()
 
 	cacheAge := ""
-	lastRebuild := ""
+	var lastRebuild *types.WireTimeSeconds // nil (null on the wire) before the first build
 	if !builtAt.IsZero() {
 		cacheAge = fmt.Sprintf("%.1fs", time.Since(builtAt).Seconds())
-		lastRebuild = builtAt.UTC().Format(time.RFC3339)
+		lastRebuild = &types.WireTimeSeconds{Time: builtAt}
 	}
 
-	resp := DebugAffinityResponse{
+	resp := api.DebugAffinityResponse{
 		Edges:       debugEdges,
 		Resolutions: resolutions,
-		Stats: DebugStats{
+		Stats: api.DebugStats{
 			TotalEdges:        len(debugEdges),
 			TotalNodes:        len(nodeSet),
 			ResolvedCount:     resolvedCount,
@@ -217,170 +157,85 @@ func (s *Server) handleDebugAffinity(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(resp)
+	writeJSON(w, resp)
 }
 
-// buildResolutions generates per-prefix resolution decision logs.
-// It uses resolveWithContext (M4) to show the actual 4-tier fallback path
-// (affinity → geo → GPS → observation_count_fallback) for each prefix resolution.
-func (s *Server) buildResolutions(graph *NeighborGraph, nodeMap map[string]nodeInfo, prefixFilter, nodeFilter string) []DebugResolution {
-	graph.mu.RLock()
-	defer graph.mu.RUnlock()
-
-	// Get the prefix map for resolveWithContext tier computation.
+// buildResolutions generates per-prefix resolution decision logs. Each decision
+// shows the candidates ranked by how much their neighbors overlap the known
+// node's, and, through the resolver, the tier that picks among them when there
+// is no clear overlap (affinity → geo → GPS → observation_count_fallback).
+func (s *Server) buildResolutions(graph *neighbors.Graph, nodeMap map[string]nodeInfo, prefixFilter, nodeFilter string) []api.DebugResolution {
 	var pm *prefixMap
 	if s.store != nil {
 		_, pm = s.store.getCachedNodesAndPM()
 	}
 
-	// Build resolved neighbor sets for Jaccard computation
-	resolvedNeighbors := make(map[string]map[string]bool)
-	for _, e := range graph.edges {
-		if e.Ambiguous || e.NodeB == "" {
+	var resolutions []api.DebugResolution
+	for _, d := range graph.Decisions() {
+		if prefixFilter != "" && !strings.EqualFold(d.Prefix, prefixFilter) {
 			continue
 		}
-		if resolvedNeighbors[e.NodeA] == nil {
-			resolvedNeighbors[e.NodeA] = make(map[string]bool)
-		}
-		if resolvedNeighbors[e.NodeB] == nil {
-			resolvedNeighbors[e.NodeB] = make(map[string]bool)
-		}
-		resolvedNeighbors[e.NodeA][e.NodeB] = true
-		resolvedNeighbors[e.NodeB][e.NodeA] = true
-	}
-
-	var resolutions []DebugResolution
-
-	for _, e := range graph.edges {
-		// Show resolution info for both resolved (auto-resolved) and ambiguous edges
-		if !e.Resolved && !e.Ambiguous {
-			continue
-		}
-		if len(e.Candidates) < 2 && !e.Resolved {
+		if nodeFilter != "" && !strings.EqualFold(d.Known, nodeFilter) && !strings.EqualFold(d.Chosen, nodeFilter) {
 			continue
 		}
 
-		if prefixFilter != "" && !strings.EqualFold(e.Prefix, prefixFilter) {
-			continue
-		}
-
-		knownNode := e.NodeA
-		if strings.HasPrefix(e.NodeA, "prefix:") {
-			knownNode = e.NodeB
-		}
-
-		if nodeFilter != "" && !strings.EqualFold(knownNode, nodeFilter) {
-			// Check if the resolved node matches
-			if e.Resolved && !strings.EqualFold(e.NodeB, nodeFilter) && !strings.EqualFold(e.NodeA, nodeFilter) {
-				continue
+		candidates := make([]api.DebugCandidate, 0, len(d.Candidates))
+		for _, c := range d.Candidates {
+			dc := api.DebugCandidate{
+				Pubkey:  c.Node,
+				Score:   int(c.Transmissions),
+				Jaccard: math.Round(c.Jaccard*1000) / 1000,
 			}
-		}
-
-		knownNeighbors := resolvedNeighbors[knownNode]
-
-		var candidates []DebugCandidate
-		candList := e.Candidates
-		// For resolved edges, add the resolved node as a candidate too
-		if e.Resolved {
-			resolvedPK := e.NodeB
-			if strings.EqualFold(e.NodeB, knownNode) {
-				resolvedPK = e.NodeA
-			}
-			// Include resolved + original candidates
-			found := false
-			for _, c := range candList {
-				if strings.EqualFold(c, resolvedPK) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				candList = append([]string{resolvedPK}, candList...)
-			}
-		}
-
-		for _, cpk := range candList {
-			candNeighbors := resolvedNeighbors[cpk]
-			j := jaccardSimilarity(knownNeighbors, candNeighbors)
-			dc := DebugCandidate{
-				Pubkey:  cpk,
-				Score:   e.Count,
-				Jaccard: math.Round(j*1000) / 1000,
-			}
-			if nodeMap != nil {
-				if info, ok := nodeMap[strings.ToLower(cpk)]; ok {
-					dc.Name = info.Name
-				}
+			if info, ok := nodeMap[strings.ToLower(c.Node)]; ok {
+				dc.Name = info.Name
 			}
 			candidates = append(candidates, dc)
 		}
 
-		// Sort candidates by Jaccard descending
-		sort.Slice(candidates, func(i, j int) bool {
-			return candidates[i].Jaccard > candidates[j].Jaccard
-		})
-
-		dr := DebugResolution{
-			Prefix:           e.Prefix,
-			ThresholdApplied: affinityConfidenceRatio,
-			KnownNode:        knownNode,
+		dr := api.DebugResolution{
+			Prefix:           d.Prefix,
+			ThresholdApplied: neighbors.ConfidenceRatio,
+			KnownNode:        d.Known,
+			Candidates:       candidates,
 		}
-
-		if nodeMap != nil {
-			if info, ok := nodeMap[strings.ToLower(knownNode)]; ok {
-				dr.KnownNodeName = info.Name
-			}
+		if info, ok := nodeMap[strings.ToLower(d.Known)]; ok {
+			dr.KnownNodeName = info.Name
 		}
-
-		// Use resolveWithContext to determine the actual 4-tier fallback path.
-		tier := ""
 		if pm != nil {
-			contextPubkeys := []string{knownNode}
-			_, tierUsed, _ := pm.resolveWithContext(e.Prefix, contextPubkeys, graph)
-			tier = tierUsed
+			_, dr.Tier, _ = pm.resolveWithContext(d.Prefix, []string{d.Known}, graph)
 		}
 
-		if e.Resolved && len(candidates) > 0 {
+		if d.Settled() {
 			dr.Chosen = candidates[0].Pubkey
 			dr.ChosenName = candidates[0].Name
 			dr.ChosenScore = candidates[0].Score
 			dr.ChosenJaccard = candidates[0].Jaccard
 			dr.Confidence = "HIGH"
 			dr.Method = "auto-resolved"
-			dr.Tier = tier
-			if len(candidates) > 1 && candidates[1].Jaccard > 0 {
-				dr.Ratio = math.Round(candidates[0].Jaccard/candidates[1].Jaccard*10) / 10
-			} else if candidates[0].Jaccard > 0 {
-				dr.Ratio = 999.0 // effectively infinite — JSON doesn't support Infinity
-			}
+			dr.Ratio = math.Round(d.Ratio*10) / 10
 		} else {
 			dr.Confidence = "AMBIGUOUS"
 			dr.Method = "ambiguous"
-			dr.Tier = tier
 			if len(candidates) >= 2 {
 				dr.ChosenScore = candidates[0].Score
 				dr.ChosenJaccard = candidates[0].Jaccard
 				if candidates[1].Jaccard > 0 {
-					dr.Ratio = math.Round(candidates[0].Jaccard/candidates[1].Jaccard*10) / 10
+					dr.Ratio = math.Round(d.Ratio*10) / 10
 				}
 			}
 		}
-		dr.Candidates = candidates
-
 		resolutions = append(resolutions, dr)
 	}
-
 	return resolutions
 }
 
 // computeColdStartCoverage returns the % of active 1-byte hex prefixes with ≥3 observations.
-func (s *Server) computeColdStartCoverage(edges []*NeighborEdge) float64 {
+func (s *Server) computeColdStartCoverage(edges []*neighbors.Edge) float64 {
 	// Track which 1-byte prefixes have sufficient observations
 	prefixObs := make(map[string]int) // 1-byte prefix → total observations
 	for _, e := range edges {
 		if len(e.Prefix) == 2 { // 1-byte = 2 hex chars
-			prefixObs[strings.ToLower(e.Prefix)] += e.Count
+			prefixObs[strings.ToLower(e.Prefix)] += int(e.Transmissions)
 		}
 	}
 
@@ -390,7 +245,7 @@ func (s *Server) computeColdStartCoverage(edges []*NeighborEdge) float64 {
 
 	covered := 0
 	for _, count := range prefixObs {
-		if count >= affinityMinObservations {
+		if count >= neighbors.MinTransmissions {
 			covered++
 		}
 	}
