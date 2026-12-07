@@ -17,6 +17,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgtest"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -747,7 +748,12 @@ func TestRestartAgainstMigratedDatabase(t *testing.T) {
 	s1.Close()
 
 	// Second boot.
-	if err := database.Migrate(ctx, connStr); err != nil {
+	migrationDB, err := dbconn.OpenSQL(connStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrationDB.Close()
+	if err := database.Migrate(ctx, migrationDB); err != nil {
 		t.Fatalf("second Migrate on an already-migrated database: %v", err)
 	}
 	s2, err := OpenStore(ctx, connStr)

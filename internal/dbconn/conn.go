@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -80,6 +81,18 @@ func (c *Conn) Pool() *pgxpool.Pool { return c.pool }
 // SQL returns a database/sql handle backed by the same pool. It exists for
 // goose and other database/sql-only code. Closing it does not close the pool.
 func (c *Conn) SQL() *sql.DB { return stdlib.OpenDBFromPool(c.pool) }
+
+// OpenSQL returns a database/sql handle for connStr, for goose and the schema
+// checks, which take a *sql.DB. It parses connStr up front, so a malformed one
+// fails here, but it does not connect: the first query reports an unreachable
+// server, which lets a caller retry until the database is up. The caller closes it.
+func OpenSQL(connStr string) (*sql.DB, error) {
+	cfg, err := pgx.ParseConfig(connStr)
+	if err != nil {
+		return nil, fmt.Errorf("parsing connection string: %w", err)
+	}
+	return stdlib.OpenDB(*cfg), nil
+}
 
 // Target is where a DSN points, without the password.
 type Target struct {

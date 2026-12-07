@@ -9,7 +9,8 @@ CoreScope's Postgres schema is managed by [goose](https://github.com/pressly/goo
 - **The server never migrates and cannot write.** It opens its pool with `dbconn.OpenReadOnly`, which sets `default_transaction_read_only = on`, so Postgres rejects a write even if application code tries one. At startup the server calls `AssertReady` and refuses to start while any migration is pending.
 
 ```
-database.Migrate(ctx, dsn)                 // ingestor and cmd/migrate: apply pending migrations
+database.Migrate(ctx, sqlDB)               // ingestor and cmd/migrate: apply pending migrations
+dbconn.OpenSQL(dsn)                        // a *sql.DB for Migrate and the schema checks; does not connect
 dbconn.OpenReadWrite(ctx, dsn)             // ingestor: pool, no schema assertions
 dbconn.OpenReadOnly(ctx, dsn)              // server: pool with default_transaction_read_only = on
 database.AssertReady(ctx, sqlDB)           // server: refuses if any migration is pending

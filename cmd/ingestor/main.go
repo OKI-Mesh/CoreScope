@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
@@ -85,7 +86,13 @@ func main() {
 		log.Fatalf("db: no connection string: set db.connectionString in config.json or DATABASE_URL")
 	}
 
-	if err := database.Migrate(ctx, connStr); err != nil {
+	migrationDB, err := dbconn.OpenSQL(connStr)
+	if err != nil {
+		log.Fatalf("db: %v", err)
+	}
+	err = database.Migrate(ctx, migrationDB)
+	migrationDB.Close()
+	if err != nil {
 		log.Fatalf("db: %v", err)
 	}
 
