@@ -58,7 +58,7 @@ func main() {
 		return
 	}
 
-	if err := database.Migrate(ctx, *dsn); err != nil {
+	if err := database.Migrate(ctx, sqlDB); err != nil {
 		log.Fatalf("migrate: %v", err)
 	}
 

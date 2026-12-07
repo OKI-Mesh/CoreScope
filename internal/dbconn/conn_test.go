@@ -67,3 +67,28 @@ func TestParseTargetHidesThePassword(t *testing.T) {
 		t.Error("an invalid DSN was accepted")
 	}
 }
+
+func TestOpenSQLConnectsLazilyAndRejectsAMalformedDSN(t *testing.T) {
+	ctx := t.Context()
+	db, err := dbconn.OpenSQL(pgtest.NewDatabase(t))
+	if err != nil {
+		t.Fatalf("OpenSQL(): %v", err)
+	}
+	defer db.Close()
+	if err := db.PingContext(ctx); err != nil {
+		t.Errorf("expected a pingable handle, got: %v", err)
+	}
+
+	if _, err := dbconn.OpenSQL("postgres://%zz"); err == nil {
+		t.Error("a malformed DSN was accepted")
+	}
+
+	unreachable, err := dbconn.OpenSQL("postgres://nobody:nothing@127.0.0.1:1/none?sslmode=disable&connect_timeout=2")
+	if err != nil {
+		t.Fatalf("an unreachable but well-formed DSN must not fail until the first query: %v", err)
+	}
+	defer unreachable.Close()
+	if err := unreachable.PingContext(ctx); err == nil {
+		t.Error("expected the first query against an unreachable server to fail")
+	}
+}

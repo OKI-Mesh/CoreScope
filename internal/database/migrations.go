@@ -22,17 +22,13 @@ func newMigrationProvider(db *sql.DB) (*goose.Provider, error) {
 	return goose.NewProvider(goose.DialectPostgres, db, sub)
 }
 
-// Migrate applies every pending migration to the database at connStr.
-func Migrate(ctx context.Context, connStr string) error {
-	migDB, err := sql.Open("pgx", connStr)
-	if err != nil {
-		return fmt.Errorf("opening migration handle: %w", err)
-	}
-	defer migDB.Close()
-	if err := migDB.PingContext(ctx); err != nil {
+// Migrate applies every pending migration to the database behind db. The caller
+// opens and closes db; Migrate only checks that it can reach the server.
+func Migrate(ctx context.Context, db *sql.DB) error {
+	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("cannot reach database: %w", err)
 	}
-	provider, err := newMigrationProvider(migDB)
+	provider, err := newMigrationProvider(db)
 	if err != nil {
 		return fmt.Errorf("creating migration provider: %w", err)
 	}

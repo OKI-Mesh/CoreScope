@@ -25,6 +25,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 )
 
 // Image is the one Postgres image constant that TestMain, Compose and CI share.
@@ -80,7 +81,14 @@ func Run(m *testing.M) int {
 	defer func() {
 		_, _ = adminPool.Exec(context.Background(), fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, templateName))
 	}()
-	if err := database.Migrate(ctx, WithDatabase(adminDSN, templateName)); err != nil {
+	templateDB, err := dbconn.OpenSQL(WithDatabase(adminDSN, templateName))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "pgtest: open template:", err)
+		return 1
+	}
+	err = database.Migrate(ctx, templateDB)
+	templateDB.Close()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "pgtest: migrate template:", err)
 		return 1
 	}

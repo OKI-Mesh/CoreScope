@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"flag"
 	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
@@ -45,7 +44,7 @@ func main() {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 
-	check, err := sql.Open("pgx", dsn)
+	check, err := dbconn.OpenSQL(dsn)
 	if err != nil {
 		log.Fatalf("db: %v", err)
 	}

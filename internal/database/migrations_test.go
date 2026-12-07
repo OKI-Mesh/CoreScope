@@ -12,7 +12,7 @@ import (
 
 func openSQL(t *testing.T, dsn string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("pgx", dsn)
+	db, err := dbconn.OpenSQL(dsn)
 	if err != nil {
 		t.Fatalf("open sql handle: %v", err)
 	}
@@ -22,13 +22,12 @@ func openSQL(t *testing.T, dsn string) *sql.DB {
 
 func TestMigrateFreshDatabaseReachesLatest(t *testing.T) {
 	ctx := t.Context()
-	dsn := pgtest.NewEmptyDatabase(t)
+	db := openSQL(t, pgtest.NewEmptyDatabase(t))
 
-	if err := database.Migrate(ctx, dsn); err != nil {
+	if err := database.Migrate(ctx, db); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 
-	db := openSQL(t, dsn)
 	current, err := database.CurrentSchemaVersion(ctx, db)
 	if err != nil {
 		t.Fatalf("CurrentSchemaVersion: %v", err)
@@ -44,12 +43,12 @@ func TestMigrateFreshDatabaseReachesLatest(t *testing.T) {
 
 func TestMigrateIsIdempotent(t *testing.T) {
 	ctx := t.Context()
-	dsn := pgtest.NewEmptyDatabase(t)
+	db := openSQL(t, pgtest.NewEmptyDatabase(t))
 
-	if err := database.Migrate(ctx, dsn); err != nil {
+	if err := database.Migrate(ctx, db); err != nil {
 		t.Fatalf("first Migrate: %v", err)
 	}
-	if err := database.Migrate(ctx, dsn); err != nil {
+	if err := database.Migrate(ctx, db); err != nil {
 		t.Fatalf("second Migrate: %v", err)
 	}
 }
@@ -57,7 +56,7 @@ func TestMigrateIsIdempotent(t *testing.T) {
 func TestMigrateReportsUnreachableDatabase(t *testing.T) {
 	dsn := "postgres://nobody:nothing@127.0.0.1:1/none?sslmode=disable&connect_timeout=2"
 
-	err := database.Migrate(t.Context(), dsn)
+	err := database.Migrate(t.Context(), openSQL(t, dsn))
 	if err == nil || !strings.Contains(err.Error(), "cannot reach database") {
 		t.Fatalf("want a cannot-reach-database error, got %v", err)
 	}
