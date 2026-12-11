@@ -64,17 +64,19 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := transmissions.PacketQuery{
-		Limit:              lim,
-		Offset:             offset,
-		Hash:               qs.Get("hash"),
-		Region:             qs.Get("region"),
-		Node:               qs.Get("node"),
+	q := PacketListRequest{
+		PacketQuery: transmissions.PacketQuery{
+			Limit:            lim,
+			Offset:           offset,
+			Hash:             qs.Get("hash"),
+			Region:           qs.Get("region"),
+			Node:             qs.Get("node"),
+			Observers:        splitObserverIDs(qs.Get("observer")),
+			Channel:          qs.Get("channel"),
+			ChannelEncrypted: qs.Get("encrypted") == "true",
+			Order:            "DESC",
+		},
 		Area:               qs.Get("area"),
-		Observers:          splitObserverIDs(qs.Get("observer")),
-		Channel:            qs.Get("channel"),
-		ChannelEncrypted:   qs.Get("encrypted") == "true",
-		Order:              "DESC",
 		ExpandObservations: qs.Get("expand") == "observations",
 	}
 

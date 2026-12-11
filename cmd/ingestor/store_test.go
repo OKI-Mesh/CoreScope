@@ -68,7 +68,7 @@ func TestOpenStore(t *testing.T) {
 	// pool is closed by the time the clone is removed.
 	defer s.Close()
 
-	// Table and view existence are covered by TestGooseMigrationsAppliedOnFreshDB.
+	// Table and view existence are covered by TestMigratedSchemaHasExpectedObjects in internal/database.
 	if err := s.db.Conn().Pool().Ping(t.Context()); err != nil {
 		t.Fatalf("store opened but the pool can't reach the database: %v", err)
 	}

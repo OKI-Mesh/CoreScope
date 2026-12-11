@@ -19,7 +19,6 @@ type PacketQuery struct {
 	Route *int
 	Hash  string
 	Node  string // node name or pubkey; resolved by the DB layer
-	Area  string // area key; filters by transmitting node's GPS position (store-only, ignored by the DB queries)
 
 	Observers []string // observer pubkeys, trimmed and lowercased by the handler (was a comma-separated Observer string)
 	Region    string
@@ -35,8 +34,6 @@ type PacketQuery struct {
 	// input compares t.first_seen strictly.
 	ObsSince, ObsUntil              *time.Time
 	FirstSeenAfter, FirstSeenBefore *time.Time
-
-	ExpandObservations bool // store-only: include observation sub-maps in txToMap output
 }
 
 type Packet struct {

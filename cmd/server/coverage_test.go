@@ -36,7 +36,7 @@ func newPacketStoreForTest(t testing.TB, db *database.DB) *PacketStore {
 
 func mustQueryPackets(t *testing.T, store *PacketStore, ctx context.Context, query transmissions.PacketQuery) *api.PacketListResponse {
 	t.Helper()
-	result, err := store.QueryPackets(ctx, query)
+	result, err := store.QueryPackets(ctx, PacketListRequest{PacketQuery: query})
 	if err != nil {
 		t.Fatalf("QueryPackets(): %v", err)
 	}
@@ -54,7 +54,7 @@ func mustQueryMultiNodePackets(t *testing.T, store *PacketStore, ctx context.Con
 
 func mustQueryGroupedPackets(t *testing.T, store *PacketStore, ctx context.Context, query transmissions.PacketQuery) *api.GroupedPacketListResponse {
 	t.Helper()
-	result, err := store.QueryGroupedPackets(ctx, query)
+	result, err := store.QueryGroupedPackets(ctx, PacketListRequest{PacketQuery: query})
 	if err != nil {
 		t.Fatalf("QueryGroupedPackets(): %v", err)
 	}

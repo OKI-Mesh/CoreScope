@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"testing"
 	"time"
 
-	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
@@ -606,48 +604,6 @@ func TestHandleMessageStatusNoOrigin(t *testing.T) {
 	}
 	if iata == nil || *iata != "LAX" {
 		t.Errorf("iata=%v, want LAX", iata)
-	}
-}
-
-// --- db.go: applySchema migrations run on fresh DB ---
-
-func TestGooseMigrationsAppliedOnFreshDB(t *testing.T) {
-	// newTestStore builds the schema through the real migration path; verify
-	// that it ran to completion and produced the expected objects.
-	store := newTestStore(t)
-	ctx := dbtest.TestCtx(t)
-
-	db, err := sql.Open("pgx", store.db.Conn().Pool().Config().ConnString()) // import _ "github.com/jackc/pgx/v5/stdlib"
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-
-	current, err := database.CurrentSchemaVersion(ctx, db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	latest, err := database.LatestSchemaVersion(ctx, db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if latest == 0 {
-		t.Fatal("no embedded migrations found; the check below would pass vacuously")
-	}
-	if current != latest {
-		t.Errorf("goose version = %d, want %d (latest embedded)", current, latest)
-	}
-
-	for _, tbl := range []string{"nodes", "observers", "transmissions", "observations"} {
-		if n := dbtest.CountWhere(t, store.db, "pg_tables", "schemaname = 'public' AND tablename = $1", tbl); n != 1 {
-			t.Errorf("table %s should exist", tbl)
-		}
-	}
-	if n := dbtest.CountWhere(t, store.db, "pg_tables", "schemaname = 'public' AND tablename = $1", "inactive_nodes"); n != 0 {
-		t.Error("inactive_nodes should not exist; nodes carries an inactive flag")
-	}
-	if n := dbtest.CountWhere(t, store.db, "pg_views", "schemaname = 'public' AND viewname = $1", "packets_v"); n != 0 {
-		t.Error("packets_v should not exist; packets are read from transmissions and observations")
 	}
 }
 

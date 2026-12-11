@@ -46,7 +46,7 @@ func latsOf(points []coverage.Reception) []float64 {
 
 var coverageBox = coverage.Query{MinLat: 39, MaxLat: 40, MinLon: -85, MaxLon: -84}
 
-func TestListCoverageRows_FiltersByHeardKeyAndBox_DB(t *testing.T) {
+func TestListCoverage_FiltersByHeardKeyAndBox_DB(t *testing.T) {
 	db := newDB(t)
 	ctx := t.Context()
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
@@ -54,7 +54,7 @@ func TestListCoverageRows_FiltersByHeardKeyAndBox_DB(t *testing.T) {
 
 	q := coverageBox
 	q.HeardKeys = []string{"a1b2"}
-	got, err := db.ListCoverageRows(ctx, q)
+	got, err := db.ListCoverage(ctx, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestListCoverageRows_FiltersByHeardKeyAndBox_DB(t *testing.T) {
 	}
 
 	q.HeardKeys = []string{"a1b2", "c3d4"}
-	got, err = db.ListCoverageRows(ctx, q)
+	got, err = db.ListCoverage(ctx, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestListCoverageRows_FiltersByHeardKeyAndBox_DB(t *testing.T) {
 	}
 }
 
-func TestListCoverageRows_NoHeardKeysMeansAnyNode_DB(t *testing.T) {
+func TestListCoverage_NoHeardKeysMeansAnyNode_DB(t *testing.T) {
 	db := newDB(t)
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	seedCoverage(t, db, base)
@@ -99,7 +99,7 @@ func TestListCoverageRows_NoHeardKeysMeansAnyNode_DB(t *testing.T) {
 	for name, keys := range map[string][]string{"nil": nil, "empty": {}} {
 		q := coverageBox
 		q.HeardKeys = keys
-		got, err := db.ListCoverageRows(t.Context(), q)
+		got, err := db.ListCoverage(t.Context(), q)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -109,7 +109,7 @@ func TestListCoverageRows_NoHeardKeysMeansAnyNode_DB(t *testing.T) {
 	}
 }
 
-func TestListCoverageRows_FiltersByReceiverAndSince_DB(t *testing.T) {
+func TestListCoverage_FiltersByReceiverAndSince_DB(t *testing.T) {
 	db := newDB(t)
 	ctx := t.Context()
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
@@ -119,7 +119,7 @@ func TestListCoverageRows_FiltersByReceiverAndSince_DB(t *testing.T) {
 	q.HeardKeys = []string{"a1b2"}
 
 	q.RxPubkey = "rxa"
-	got, err := db.ListCoverageRows(ctx, q)
+	got, err := db.ListCoverage(ctx, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestListCoverageRows_FiltersByReceiverAndSince_DB(t *testing.T) {
 	}
 
 	q.RxPubkey = "rxb"
-	got, err = db.ListCoverageRows(ctx, q)
+	got, err = db.ListCoverage(ctx, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestListCoverageRows_FiltersByReceiverAndSince_DB(t *testing.T) {
 	q.RxPubkey = ""
 	since := base.Add(time.Hour)
 	q.Since = &since
-	got, err = db.ListCoverageRows(ctx, q)
+	got, err = db.ListCoverage(ctx, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestListCoverageRows_FiltersByReceiverAndSince_DB(t *testing.T) {
 
 	later := base.Add(time.Hour + time.Second)
 	q.Since = &later
-	got, err = db.ListCoverageRows(ctx, q)
+	got, err = db.ListCoverage(ctx, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestListCoverageRows_FiltersByReceiverAndSince_DB(t *testing.T) {
 	}
 }
 
-func TestListCoverageRows_InvertedLongitudeRangeIsEmpty_DB(t *testing.T) {
+func TestListCoverage_InvertedLongitudeRangeIsEmpty_DB(t *testing.T) {
 	db := newDB(t)
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	seedCoverage(t, db, base)
@@ -166,7 +166,7 @@ func TestListCoverageRows_InvertedLongitudeRangeIsEmpty_DB(t *testing.T) {
 	q := coverageBox
 	q.HeardKeys = []string{"a1b2"}
 	q.MinLon, q.MaxLon = -84, -85
-	got, err := db.ListCoverageRows(t.Context(), q)
+	got, err := db.ListCoverage(t.Context(), q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,14 +175,14 @@ func TestListCoverageRows_InvertedLongitudeRangeIsEmpty_DB(t *testing.T) {
 	}
 }
 
-func TestListCoverageRows_HeardKeysAreCaseInsensitive_DB(t *testing.T) {
+func TestListCoverage_HeardKeysAreCaseInsensitive_DB(t *testing.T) {
 	db := newDB(t)
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	seedCoverage(t, db, base)
 
 	q := coverageBox
 	q.HeardKeys = []string{"A1B2"}
-	got, err := db.ListCoverageRows(t.Context(), q)
+	got, err := db.ListCoverage(t.Context(), q)
 	if err != nil {
 		t.Fatal(err)
 	}

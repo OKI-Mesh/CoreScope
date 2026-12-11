@@ -9,7 +9,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 )
 
-func (db *DB) ListCoverageRows(ctx context.Context, q coverage.Query) ([]coverage.Reception, error) {
+func (db *DB) ListCoverage(ctx context.Context, q coverage.Query) ([]coverage.Reception, error) {
 	rxPubkey := pgtype.Text{String: q.RxPubkey, Valid: q.RxPubkey != ""}
 	since := pgtype.Timestamptz{}
 	if q.Since != nil {
@@ -17,7 +17,7 @@ func (db *DB) ListCoverageRows(ctx context.Context, q coverage.Query) ([]coverag
 	}
 
 	if len(q.HeardKeys) == 0 {
-		rows, err := db.q.ListCoverageRowsAnyNode(ctx, pgdb.ListCoverageRowsAnyNodeParams{
+		rows, err := db.q.ListCoverageAnyNode(ctx, pgdb.ListCoverageAnyNodeParams{
 			MinLat: q.MinLat, MaxLat: q.MaxLat, MinLon: q.MinLon, MaxLon: q.MaxLon,
 			RxPubkey: rxPubkey, Since: since,
 		})
@@ -26,12 +26,12 @@ func (db *DB) ListCoverageRows(ctx context.Context, q coverage.Query) ([]coverag
 		}
 		out := make([]coverage.Reception, len(rows))
 		for i, r := range rows {
-			out[i] = reception(pgdb.ListCoverageRowsRow(r))
+			out[i] = reception(pgdb.ListCoverageRow(r))
 		}
 		return out, nil
 	}
 
-	rows, err := db.q.ListCoverageRows(ctx, pgdb.ListCoverageRowsParams{
+	rows, err := db.q.ListCoverage(ctx, pgdb.ListCoverageParams{
 		HeardKeys: normalizeKeys(q.HeardKeys),
 		MinLat:    q.MinLat, MaxLat: q.MaxLat, MinLon: q.MinLon, MaxLon: q.MaxLon,
 		RxPubkey: rxPubkey, Since: since,
@@ -46,7 +46,7 @@ func (db *DB) ListCoverageRows(ctx context.Context, q coverage.Query) ([]coverag
 	return out, nil
 }
 
-func reception(r pgdb.ListCoverageRowsRow) coverage.Reception {
+func reception(r pgdb.ListCoverageRow) coverage.Reception {
 	return coverage.Reception{
 		Lat:      r.Lat,
 		Lon:      r.Lon,

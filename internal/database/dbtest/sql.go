@@ -104,6 +104,13 @@ func Collect[T any](tb testing.TB, db *database.DB, query string, fn pgx.RowToFu
 	return out
 }
 
+// Times runs a query that selects one timestamptz column and returns the values
+// in row order.
+func Times(tb testing.TB, db *database.DB, query string, args ...any) []time.Time {
+	tb.Helper()
+	return Collect(tb, db, query, pgx.RowTo[time.Time], args...)
+}
+
 // ExplainPlan returns the plan for a statement with sequential scans disabled,
 // so it shows whether an index CAN serve the query. EXPLAIN without ANALYZE
 // executes nothing, and SET LOCAL is scoped to this rolled-back transaction.

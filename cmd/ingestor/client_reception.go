@@ -17,7 +17,7 @@ import (
 // (meshcore/client/<PUBLIC_KEY>/packets). A no-ACL broker would let a client
 // publish under an arbitrary topic segment (e.g. "!@#$"), so we reject anything
 // that is not lowercase hex before it reaches client_receptions/client_observers.
-// Mirrors the server-side hexPrefixRe (cmd/server/node_resolve.go).
+// Same shape as nodes.IsHexPrefix.
 var clientPubkeyRe = regexp.MustCompile(`^[0-9a-f]{2,64}$`)
 
 // handleClientPacket processes a packet from the mobile client RX topic

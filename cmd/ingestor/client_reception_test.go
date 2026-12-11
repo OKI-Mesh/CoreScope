@@ -10,7 +10,6 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
-	"github.com/jackc/pgx/v5"
 )
 
 func TestClientReceptionsTableExists(t *testing.T) {
@@ -25,25 +24,6 @@ func TestClientReceptionsTableExists(t *testing.T) {
 
 func crF(f float64) *float64 { return &f }
 func crI(i int) *int         { return &i }
-
-// TestClientReceptionsCoverageQueryUsesIndex verifies #5/#18: the dominant
-// per-node coverage query (sargable heard_key IN-list + bbox, mirroring
-// coverage.HeardKeyCandidates) can use a client_receptions index
-// instead of scanning the table. Without idx_client_recept_heard_geo the plan
-// is a Seq Scan even with sequential scans disabled.
-func TestClientReceptionsCoverageQueryUsesIndex(t *testing.T) {
-	s := newTestStore(t)
-	plan := dbtest.ExplainPlan(t, s.db, `SELECT lat, lon, snr, rssi, heard_key, rx_at
-		FROM client_receptions
-		WHERE heard_key IN ('aabbccddeeff00112233', 'aabbcc', 'aabb')
-		  AND lat BETWEEN 50.0 AND 52.0 AND lon BETWEEN 3.0 AND 4.0`)
-	if !strings.Contains(plan, "idx_client_recept") {
-		t.Fatalf("coverage query should be able to use a client_recept index, plan was:\n%s", plan)
-	}
-	if strings.Contains(plan, "Seq Scan on client_receptions") {
-		t.Fatalf("coverage query should not need a full scan, plan was:\n%s", plan)
-	}
-}
 
 func TestDeriveHeardKey(t *testing.T) {
 	full := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
@@ -378,8 +358,7 @@ func TestClientObservationsMillisecondPrecisionAllowsDistinctRows(t *testing.T) 
 	if n := dbtest.CountRows(t, s.db, "client_rx_observations"); n != 2 {
 		t.Fatalf("observations = %d, want 2 — sub-second rx_at must keep both forwarder copies distinct", n)
 	}
-	rxAts := dbtest.Collect(t, s.db,
-		`SELECT rx_at FROM client_rx_observations ORDER BY rx_at`, pgx.RowTo[time.Time])
+	rxAts := dbtest.Times(t, s.db, `SELECT rx_at FROM client_rx_observations ORDER BY rx_at`)
 	if len(rxAts) != 2 || !rxAts[0].Equal(t1) || !rxAts[1].Equal(t2) {
 		t.Errorf("rx_at values = %v, want millisecond-distinct %v / %v", rxAts, t1, t2)
 	}

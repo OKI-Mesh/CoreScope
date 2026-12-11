@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -17,7 +18,8 @@ func seedEncryptedChannelData(t *testing.T, db *database.DB) {
 	ctx := t.Context()
 	recent := time.Now().UTC().Add(-1 * time.Hour)
 
-	observerID := ensureObserver(t, db, "obs1")
+	now := time.Now().UTC()
+	observerID := dbtest.Observer(t, db, "obs1", "obs1", "", now, now)
 
 	// Two encrypted GRP_TXT packets on channel hash "A1B2".
 	for _, hash := range []string{"enc_hash_001", "enc_hash_002"} {

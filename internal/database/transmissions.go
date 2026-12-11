@@ -273,8 +273,7 @@ type packetFilter struct {
 	region           pgtype.Text
 }
 
-// newPacketFilter resolves q.Node and normalizes the keys. Area and
-// ExpandObservations are store-only and ignored here.
+// newPacketFilter resolves q.Node and normalizes the keys.
 func (db *DB) newPacketFilter(ctx context.Context, q transmissions.PacketQuery) (packetFilter, error) {
 	f := packetFilter{
 		payloadType:      toPgInt4Ptr(q.Type),

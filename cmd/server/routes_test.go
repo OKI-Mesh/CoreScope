@@ -2609,7 +2609,7 @@ func TestQueryGroupedPacketsSortedByLatest(t *testing.T) {
 
 	store := loadedStore(t, db)
 
-	result, err := store.QueryGroupedPackets(ctx, transmissions.PacketQuery{Limit: 50})
+	result, err := store.QueryGroupedPackets(ctx, PacketListRequest{PacketQuery: transmissions.PacketQuery{Limit: 50}})
 	if err != nil {
 		t.Fatalf("QueryGroupedPackets(): %v", err)
 	}
@@ -2655,11 +2655,11 @@ func TestQueryGroupedPacketsCacheReturnsConsistentResult(t *testing.T) {
 	store := loadedStore(t, db)
 
 	q := transmissions.PacketQuery{Limit: 50}
-	r1, err := store.QueryGroupedPackets(ctx, q)
+	r1, err := store.QueryGroupedPackets(ctx, PacketListRequest{PacketQuery: q})
 	if err != nil {
 		t.Fatalf("first QueryGroupedPackets(): %v", err)
 	}
-	r2, err := store.QueryGroupedPackets(ctx, q)
+	r2, err := store.QueryGroupedPackets(ctx, PacketListRequest{PacketQuery: q})
 	if err != nil {
 		t.Fatalf("second QueryGroupedPackets(): %v", err)
 	}
