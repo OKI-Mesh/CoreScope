@@ -4,33 +4,26 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 // ─── Unit tests for path inspector (issue #944) ────────────────────────────────
 
 func TestScoreHop_EdgeWeight(t *testing.T) {
 	store := &PacketStore{}
-	graph := NewNeighborGraph()
 	now := time.Now()
 
-	// Add an edge between A and B.
-	graph.mu.Lock()
-	edge := &NeighborEdge{
-		NodeA: "aaaa", NodeB: "bbbb",
-		Count: 50, LastSeen: now.Add(-1 * time.Hour),
-		Observers: map[string]bool{"obs1": true},
-	}
-	key := edgeKey{"aaaa", "bbbb"}
-	graph.edges[key] = edge
-	graph.byNode["aaaa"] = append(graph.byNode["aaaa"], edge)
-	graph.byNode["bbbb"] = append(graph.byNode["bbbb"], edge)
-	graph.mu.Unlock()
+	// An edge between A and B.
+	graph := graphFrom(nil, heardLink("aaaa", "bbbb", 50, now.Add(-1*time.Hour)))
 
 	entry := beamEntry{pubkeys: []string{"aaaa"}, names: []string{"NodeA"}}
 	cand := nodeInfo{PublicKey: "bbbb", Name: "NodeB", Role: "repeater"}
@@ -53,7 +46,7 @@ func TestScoreHop_EdgeWeight(t *testing.T) {
 
 func TestScoreHop_FirstHop(t *testing.T) {
 	store := &PacketStore{}
-	graph := NewNeighborGraph()
+	graph := graphBuiltAt(time.Now())
 	now := time.Now()
 
 	entry := beamEntry{pubkeys: nil, names: nil}
@@ -78,7 +71,7 @@ func TestScoreHop_GeoPlausibility(t *testing.T) {
 	store.nodePM = buildPrefixMap(store.nodeCache)
 	store.nodeCacheTime = time.Now()
 
-	graph := NewNeighborGraph()
+	graph := graphBuiltAt(time.Now())
 	now := time.Now()
 
 	nodeByPK := map[string]*nodeInfo{
@@ -99,8 +92,7 @@ func TestScoreHop_GeoPlausibility(t *testing.T) {
 
 func TestBeamSearch_WidthCap(t *testing.T) {
 	store := &PacketStore{}
-	graph := NewNeighborGraph()
-	graph.builtAt = time.Now()
+	graph := graphBuiltAt(time.Now())
 	now := time.Now()
 
 	// Create 25 nodes that all match prefix "aa".
@@ -123,8 +115,7 @@ func TestBeamSearch_WidthCap(t *testing.T) {
 
 func TestBeamSearch_Speculative(t *testing.T) {
 	store := &PacketStore{}
-	graph := NewNeighborGraph()
-	graph.builtAt = time.Now()
+	graph := graphBuiltAt(time.Now())
 	now := time.Now()
 
 	// Create nodes with no edges and multiple candidates — should result in low scores (speculative).
@@ -204,20 +195,28 @@ func TestHandlePathInspect_TooManyPrefixes(t *testing.T) {
 }
 
 func TestHandlePathInspect_ValidRequest(t *testing.T) {
+	ctx := t.Context()
 	srv := newTestServerForInspect(t)
 
-	// Seed nodes in the store — multiple candidates per prefix to lower selectivity.
-	srv.store.nodeCache = []nodeInfo{
-		{PublicKey: "aabb1234", Name: "NodeA", Role: "repeater", Lat: 37.0, Lon: -122.0, HasGPS: true},
-		{PublicKey: "aabb5678", Name: "NodeA2", Role: "repeater"},
-		{PublicKey: "ccdd5678", Name: "NodeB", Role: "repeater", Lat: 37.01, Lon: -122.01, HasGPS: true},
-		{PublicKey: "ccdd9999", Name: "NodeB2", Role: "repeater"},
-		{PublicKey: "ccdd1111", Name: "NodeB3", Role: "repeater"},
+	now := time.Now().UTC()
+	pad := strings.Repeat("0", 56)
+	lat1, lon1 := 37.0, -122.0
+	lat2, lon2 := 37.01, -122.01
+	seeded := []nodes.Input{
+		{PublicKey: "aabb1234" + pad, Name: "NodeA", Role: "repeater", Lat: &lat1, Lon: &lon1, RxTime: now, IngestNow: now},
+		{PublicKey: "aabb5678" + pad, Name: "NodeA2", Role: "repeater", RxTime: now, IngestNow: now},
+		{PublicKey: "ccdd5678" + pad, Name: "NodeB", Role: "repeater", Lat: &lat2, Lon: &lon2, RxTime: now, IngestNow: now},
+		{PublicKey: "ccdd9999" + pad, Name: "NodeB2", Role: "repeater", RxTime: now, IngestNow: now},
+		{PublicKey: "ccdd1111" + pad, Name: "NodeB3", Role: "repeater", RxTime: now, IngestNow: now},
 	}
-	srv.store.nodePM = buildPrefixMap(srv.store.nodeCache)
-	srv.store.nodeCacheTime = time.Now()
-	g := NewNeighborGraph()
-	g.builtAt = time.Now()
+	for _, n := range seeded {
+		if err := srv.db.CreateOrUpdateNode(ctx, n); err != nil {
+			t.Fatalf("seed node %s: %v", n.Name, err)
+		}
+	}
+	srv.store.RefreshNodeCache(ctx)
+
+	g := graphBuiltAt(time.Now())
 	srv.store.graph.Store(g)
 
 	body := `{"prefixes":["aa","cc"]}`
@@ -226,15 +225,14 @@ func TestHandlePathInspect_ValidRequest(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
 
-	var resp pathInspectResponse
+	var resp api.PathInspectResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("invalid JSON response: %v", err)
 	}
 	if len(resp.Candidates) == 0 {
-		t.Error("expected at least one candidate")
+		t.Fatal("expected at least one candidate")
 	}
-	if resp.Candidates[0].Speculative != true {
-		// No edge between nodes, so score should be < 0.7.
+	if !resp.Candidates[0].Speculative {
 		t.Error("expected speculative=true for no-edge path")
 	}
 }
@@ -242,11 +240,13 @@ func TestHandlePathInspect_ValidRequest(t *testing.T) {
 func TestHandlePathInspect_PathTrustMarksShortPrefixSpeculative(t *testing.T) {
 	srv := newTestServerForInspect(t)
 	srv.cfg = &Config{PathTrust: &PathTrustConfig{MinHashBytesForMapping: 2}}
-	srv.store.nodeCache = []nodeInfo{{PublicKey: "aabb1234", Name: "NodeA", Role: "repeater"}}
-	srv.store.nodePM = buildPrefixMap(srv.store.nodeCache)
-	srv.store.nodeCacheTime = time.Now()
-	g := NewNeighborGraph()
-	g.builtAt = time.Now()
+
+	now := time.Now().UTC()
+	insertInspectNodes(t, srv, []nodes.Input{
+		{PublicKey: inspectKey("aabb1234"), Name: "NodeA", Role: "repeater", RxTime: now, IngestNow: now},
+	})
+
+	g := graphBuiltAt(time.Now())
 	srv.store.graph.Store(g)
 
 	rr := doInspectRequest(srv, `{"prefixes":["aa"]}`)
@@ -254,7 +254,7 @@ func TestHandlePathInspect_PathTrustMarksShortPrefixSpeculative(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
 
-	var resp pathInspectResponse
+	var resp api.PathInspectResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("invalid JSON response: %v", err)
 	}
@@ -274,15 +274,29 @@ func TestHandlePathInspect_PathTrustMarksShortPrefixSpeculative(t *testing.T) {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+func inspectKey(prefix string) string {
+	return prefix + strings.Repeat("0", 64-len(prefix))
+}
+
+func insertInspectNodes(t *testing.T, srv *Server, nodes []nodes.Input) {
+	t.Helper()
+	ctx := t.Context()
+	for _, n := range nodes {
+		if err := srv.db.CreateOrUpdateNode(ctx, n); err != nil {
+			t.Fatalf("seed node %s: %v", n.Name, err)
+		}
+	}
+	srv.store.RefreshNodeCache(ctx)
+}
+
 func newTestServerForInspect(t *testing.T) *Server {
 	t.Helper()
-	store := &PacketStore{
-		inspectCache: make(map[string]*inspectCachedResult),
-	}
-	g := NewNeighborGraph()
-	g.builtAt = time.Now()
+	db := setupTestDB(t)
+	store := newPacketStoreForTest(t, db)
+	store.inspectCache = make(map[string]*inspectCachedResult)
+	g := graphBuiltAt(time.Now())
 	store.graph.Store(g)
-	return &Server{store: store}
+	return &Server{db: db, store: store}
 }
 
 func doInspectRequest(srv *Server, body string) *httptest.ResponseRecorder {
@@ -303,27 +317,22 @@ func BenchmarkBeamSearch(b *testing.B) {
 	// Setup: 100 nodes, 10-hop prefix input, realistic neighbor graph.
 	// Anti-tautology: removing beam pruning makes this ~625x slower.
 	store := &PacketStore{}
-	pm := &prefixMap{m: make(map[string][]nodeInfo)}
-	graph := NewNeighborGraph()
+	var links []neighbors.Link
 	nodes := make([]nodeInfo, 100)
 
 	now := time.Now()
 	for i := 0; i < 100; i++ {
-		pk := fmt.Sprintf("%064x", i)
-		prefix := fmt.Sprintf("%02x", i%256)
+		pk := fmt.Sprintf("%02x%062x", i, i)
 		node := nodeInfo{PublicKey: pk, Name: fmt.Sprintf("Node%d", i), Role: "repeater", Lat: 37.0 + float64(i)*0.01, Lon: -122.0 + float64(i)*0.01}
 		nodes[i] = node
-		pm.m[prefix] = append(pm.m[prefix], node)
 		// Add neighbor edges to create a connected graph.
 		if i > 0 {
-			prevPK := fmt.Sprintf("%064x", i-1)
-			key := makeEdgeKey(prevPK, pk)
-			edge := &NeighborEdge{NodeA: prevPK, NodeB: pk, LastSeen: now, Count: 10}
-			graph.edges[key] = edge
-			graph.byNode[prevPK] = append(graph.byNode[prevPK], edge)
-			graph.byNode[pk] = append(graph.byNode[pk], edge)
+			prevPK := fmt.Sprintf("%02x%062x", i-1, i-1)
+			links = append(links, heardLink(prevPK, pk, 10, now))
 		}
 	}
+	pm := buildPrefixMap(nodes)
+	graph := graphFrom(nil, links...)
 
 	// 10-hop input using prefixes that map to multiple candidates.
 	prefixes := make([]string, 10)
@@ -336,8 +345,7 @@ func BenchmarkBeamSearch(b *testing.B) {
 		nodeByPK[nodes[idx].PublicKey] = &nodes[idx]
 	}
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		store.beamSearch(prefixes, pm, graph, nodeByPK, now)
 	}
 }

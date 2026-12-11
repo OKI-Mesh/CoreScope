@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/config"
 	"log"
 	"os"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/dbconfig"
 	"github.com/OKI-Mesh/CoreScope/internal/geofilter"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 )
 
@@ -47,7 +49,8 @@ type MQTTLegacy struct {
 
 // Config holds the ingestor configuration, compatible with the Node.js config.json format.
 type Config struct {
-	DBPath               string                      `json:"dbPath"`
+	Telemetry            *config.Telemetry           `json:"telemetry,omitempty"`
+	IngestorAPI          *config.IngestorAPI         `json:"ingestorApi,omitempty"`
 	MQTT                 *MQTTLegacy                 `json:"mqtt,omitempty"`
 	MQTTSources          []MQTTSource                `json:"mqttSources,omitempty"`
 	LogLevel             string                      `json:"logLevel,omitempty"`
@@ -56,7 +59,6 @@ type Config struct {
 	HashChannels         []string                    `json:"hashChannels,omitempty"`
 	HashRegions          []string                    `json:"hashRegions,omitempty"`
 	AutoRegionKeys       *AutoRegionKeysConfig       `json:"autoRegionKeys,omitempty"`
-	Retention            *RetentionConfig            `json:"retention,omitempty"`
 	Metrics              *MetricsConfig              `json:"metrics,omitempty"`
 	Runtime              *RuntimeConfig              `json:"runtime,omitempty"`
 	ClientRxCoverage     *ClientRxCoverageConfig     `json:"clientRxCoverage,omitempty"`
@@ -101,23 +103,15 @@ type Config struct {
 	obsBlacklistSetCached map[string]bool
 	obsBlacklistOnce      sync.Once
 
-	// NeighborEdgesMaxAgeDays controls neighbor_edges row retention
-	// (#1287 â€” moved from cmd/server). 0 = default 5.
-	NeighborEdgesMaxAgeDays int `json:"neighborEdgesMaxAgeDays,omitempty"`
+	// NeighborGraph sets the window and the geo filter of the graph the
+	// resolver reads the stored neighbor links into.
+	NeighborGraph *neighbors.Settings `json:"neighborGraph,omitempty"`
 
 	// IngestBufferSize caps the in-memory queue (number of MQTT messages) held
-	// while the single SQLite writer is blocked by startup migrations/prunes
-	// (#1608). Received messages are drained once the write path is ready.
+	// while startup maintenance (observer cleanup) holds the write path (#1608).
+	// Received messages are drained once the write path is ready.
 	// 0 / unset => default. Bounded memory.
 	IngestBufferSize int `json:"ingestBufferSize,omitempty"`
-}
-
-// NeighborEdgesDaysOrDefault returns the configured pruning window or 5.
-func (c *Config) NeighborEdgesDaysOrDefault() int {
-	if c == nil || c.NeighborEdgesMaxAgeDays <= 0 {
-		return 5
-	}
-	return c.NeighborEdgesMaxAgeDays
 }
 
 // IngestBufferSizeOrDefault returns the ingest buffer capacity. Default 50000:
@@ -200,91 +194,6 @@ func (c *Config) ClientRegionsEnabled() bool {
 	return c.ClientRegions != nil && c.ClientRegions.Enabled
 }
 
-// RetentionConfig controls how long stale nodes are kept before being moved to inactive_nodes.
-type RetentionConfig struct {
-	NodeDays     int `json:"nodeDays"`
-	ObserverDays int `json:"observerDays"`
-	// ObserverPurgeDays hard-deletes observers that observerDays already
-	// soft-deleted, once they are older than this and no observation,
-	// metric or dropped-packet row still references them; 0 disables.
-	// Only meaningful above observerDays and packetDays — below those the
-	// reference guards keep every candidate row anyway.
-	ObserverPurgeDays int `json:"observerPurgeDays"`
-	MetricsDays       int `json:"metricsDays"`
-	// PacketDays is the retention window for transmissions (#1283).
-	// Ownership moved from cmd/server to cmd/ingestor; 0 disables.
-	PacketDays int `json:"packetDays"`
-	// ClientRxDays is the retention window (by rx_at) for mobile client-RX
-	// coverage rows in client_receptions / client_observers; 0 disables. Bounds
-	// the table the opt-in coverage feature would otherwise grow without limit.
-	ClientRxDays int `json:"clientRxDays"`
-	// ClientRxObsDays is the retention window (by rx_at) for the diagnostic
-	// client_rx_observations table; 0 disables. Shorter than clientRxDays â€”
-	// this table is diagnostic, not archival.
-	ClientRxObsDays int `json:"clientRxObsDays"`
-	// ClientRfDays is the retention window (by sampled_at) for the
-	// client_rf_samples table; 0 disables. Bounds the table the opt-in RF
-	// sample stream would otherwise grow without limit.
-	ClientRfDays int `json:"clientRfDays"`
-	// ClientRegionsDays is the retention window (by observed_at) for the
-	// node_declared_regions table; 0 disables. Bounds the table the opt-in
-	// region-discovery stream would otherwise grow without limit. Consumed by
-	// Task 6's pruner.
-	ClientRegionsDays int `json:"clientRegionsDays"`
-}
-
-// PacketDaysOrZero returns the configured retention.packetDays or 0
-// (disabled) if not set.
-func (c *Config) PacketDaysOrZero() int {
-	if c.Retention != nil && c.Retention.PacketDays > 0 {
-		return c.Retention.PacketDays
-	}
-	return 0
-}
-
-// ObserverPurgeDaysOrZero returns the configured retention.observerPurgeDays
-// or 0 (disabled) if not set.
-func (c *Config) ObserverPurgeDaysOrZero() int {
-	if c.Retention != nil && c.Retention.ObserverPurgeDays > 0 {
-		return c.Retention.ObserverPurgeDays
-	}
-	return 0
-}
-
-// ClientRxDaysOrZero returns the configured retention.clientRxDays or 0
-// (disabled) if not set.
-func (c *Config) ClientRxDaysOrZero() int {
-	if c.Retention != nil && c.Retention.ClientRxDays > 0 {
-		return c.Retention.ClientRxDays
-	}
-	return 0
-}
-
-// ClientRxObsDaysOrZero returns retention.clientRxObsDays or 0 (disabled).
-func (c *Config) ClientRxObsDaysOrZero() int {
-	if c.Retention != nil && c.Retention.ClientRxObsDays > 0 {
-		return c.Retention.ClientRxObsDays
-	}
-	return 0
-}
-
-// ClientRfDaysOrZero returns retention.clientRfDays or 0 (disabled).
-func (c *Config) ClientRfDaysOrZero() int {
-	if c.Retention != nil && c.Retention.ClientRfDays > 0 {
-		return c.Retention.ClientRfDays
-	}
-	return 0
-}
-
-// ClientRegionsDaysOrZero returns retention.clientRegionsDays or 0
-// (disabled) if not set.
-func (c *Config) ClientRegionsDaysOrZero() int {
-	if c.Retention != nil && c.Retention.ClientRegionsDays > 0 {
-		return c.Retention.ClientRegionsDays
-	}
-	return 0
-}
-
 // MetricsConfig controls observer metrics collection.
 type MetricsConfig struct {
 	SampleIntervalSec int `json:"sampleIntervalSec"`
@@ -299,33 +208,8 @@ type RuntimeConfig struct {
 	MaxMemoryMB int `json:"maxMemoryMB"`
 }
 
-// DBConfig is the shared SQLite vacuum/maintenance config (#919, #921).
+// DBConfig is the shared database config.
 type DBConfig = dbconfig.DBConfig
-
-// IncrementalVacuumPages returns the configured pages per vacuum or 1024 default.
-func (c *Config) IncrementalVacuumPages() int {
-	if c.DB != nil && c.DB.IncrementalVacuumPages > 0 {
-		return c.DB.IncrementalVacuumPages
-	}
-	return 1024
-}
-
-// AnalysisLimit returns the per-index row cap for the planner stats refresh
-// (#2058). A negative setting disables the refresh; zero means unset, matching
-// IncrementalVacuumPages above.
-//
-// 10000 rather than the 400 SQLite's documentation offers: measured on the
-// 9.4 GB staging database, 400 and 1000 leave the channel-query plan exactly as
-// it was, 10000 produces the same plan as an unbounded ANALYZE, and it costs 2.0s
-// against that ANALYZE's 242.9s, both timed warm. The full ladder, and the cold
-// figure that matters at startup, are in Store.RefreshPlannerStats and
-// Store.EnsurePlannerStats.
-func (c *Config) AnalysisLimit() int {
-	if c.DB != nil && c.DB.AnalysisLimit != 0 {
-		return c.DB.AnalysisLimit
-	}
-	return 10000
-}
 
 // ShouldValidateSignatures returns true (default) unless explicitly disabled.
 func (c *Config) ShouldValidateSignatures() bool {
@@ -341,31 +225,6 @@ func (c *Config) MetricsSampleInterval() int {
 		return c.Metrics.SampleIntervalSec
 	}
 	return 300
-}
-
-// MetricsRetentionDays returns configured metrics retention or 30 days default.
-func (c *Config) MetricsRetentionDays() int {
-	if c.Retention != nil && c.Retention.MetricsDays > 0 {
-		return c.Retention.MetricsDays
-	}
-	return 30
-}
-
-// NodeDaysOrDefault returns the configured retention.nodeDays or 7 if not set.
-func (c *Config) NodeDaysOrDefault() int {
-	if c.Retention != nil && c.Retention.NodeDays > 0 {
-		return c.Retention.NodeDays
-	}
-	return 7
-}
-
-// ObserverDaysOrDefault returns the configured retention.observerDays or 14 if not set.
-// A value of -1 means observers are never removed.
-func (c *Config) ObserverDaysOrDefault() int {
-	if c.Retention != nil && c.Retention.ObserverDays != 0 {
-		return c.Retention.ObserverDays
-	}
-	return 14
 }
 
 // GetPathTrust returns the effective path-trust config, applying
@@ -519,9 +378,6 @@ func LoadConfig(path string) (*Config, error) {
 	}
 
 	// Env var overrides
-	if v := os.Getenv("DB_PATH"); v != "" {
-		cfg.DBPath = v
-	}
 	if v := os.Getenv("MQTT_BROKER"); v != "" {
 		// Single broker from env â€” create a source
 		topic := os.Getenv("MQTT_TOPIC")
@@ -533,11 +389,6 @@ func LoadConfig(path string) (*Config, error) {
 			Broker: v,
 			Topics: []string{topic},
 		}}
-	}
-
-	// Default DB path
-	if cfg.DBPath == "" {
-		cfg.DBPath = "data/meshcore.db"
 	}
 
 	// Normalize: convert legacy single mqtt config to mqttSources

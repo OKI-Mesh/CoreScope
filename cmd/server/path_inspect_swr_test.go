@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 // TestHandlePathInspect_StaleWhileRevalidate (issue #1203 Pair B) asserts that
@@ -16,7 +18,7 @@ import (
 // Anti-tautology: revert the SWR branch and this test fails (sees 503).
 func TestHandlePathInspect_StaleWhileRevalidate(t *testing.T) {
 	srv := newTestServerForInspect(t)
-	srv.store.graph.Load().builtAt = time.Now().Add(-1 * time.Hour) // stale
+	srv.store.graph.Store(graphBuiltAt(time.Now().Add(-1 * time.Hour))) // stale
 
 	// Seed nodes so beamSearch returns a candidate (prefix "aa").
 	pk := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -28,11 +30,10 @@ func TestHandlePathInspect_StaleWhileRevalidate(t *testing.T) {
 	var built int32
 	origBuild := buildGraphFn
 	defer func() { buildGraphFn = origBuild }()
-	buildGraphFn = func(s *PacketStore) *NeighborGraph {
+	buildGraphFn = func(s *PacketStore) *neighbors.Graph {
 		atomic.AddInt32(&built, 1)
 		time.Sleep(3 * time.Second)
-		g := NewNeighborGraph()
-		g.builtAt = time.Now()
+		g := graphBuiltAt(time.Now())
 		return g
 	}
 

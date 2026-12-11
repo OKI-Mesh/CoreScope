@@ -2,11 +2,8 @@ package main
 
 import (
 	"bufio"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 const benchProcIOSample = `rchar: 12345678
@@ -35,60 +32,8 @@ func TestPerfIOBench_Sanity(t *testing.T) {
 // walker on a representative payload. Carmack must-fix #3.
 func BenchmarkParseProcIOInto(b *testing.B) {
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		var s procIOSample
 		parseProcIOInto(bufio.NewScanner(strings.NewReader(benchProcIOSample)), &s)
-	}
-}
-
-// BenchmarkReadIngestorIOSample_CacheHit — repeated polls of a byte-stable
-// stats file (the common case: 1Hz writer × N viewers polling at 1Hz) MUST
-// hit the (mtime, size) cache and skip json.Unmarshal entirely. Carmack
-// must-fix #2 + #3.
-func BenchmarkReadIngestorIOSample_CacheHit(b *testing.B) {
-	dir := b.TempDir()
-	statsPath := filepath.Join(dir, "ingestor-stats.json")
-	freshAt := time.Now().UTC().Format(time.RFC3339)
-	stub := `{"sampledAt":"` + freshAt + `","tx_inserted":42,"backfillUpdates":{"a":1,"b":2},"procIO":{"readBytesPerSec":100,"writeBytesPerSec":200,"cancelledWriteBytesPerSec":50,"syscallsRead":5,"syscallsWrite":6,"sampledAt":"` + freshAt + `"}}`
-	if err := os.WriteFile(statsPath, []byte(stub), 0o600); err != nil {
-		b.Fatal(err)
-	}
-	b.Setenv("CORESCOPE_INGESTOR_STATS", statsPath)
-	resetIngestorIOCache()
-	// Warm.
-	_ = readIngestorIOSample()
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = readIngestorIOSample()
-	}
-}
-
-// BenchmarkReadIngestorIOSample_CacheMiss — every iteration bumps the file
-// mtime so the cache invalidates and the path goes through the full
-// peek-struct decode (Carmack must-fix #1 + #3). The peek struct skips
-// BackfillUpdates allocation that the old full-IngestorStats decode forced.
-func BenchmarkReadIngestorIOSample_CacheMiss(b *testing.B) {
-	dir := b.TempDir()
-	statsPath := filepath.Join(dir, "ingestor-stats.json")
-	freshAt := time.Now().UTC().Format(time.RFC3339)
-	stub := `{"sampledAt":"` + freshAt + `","tx_inserted":42,"backfillUpdates":{"a":1,"b":2},"procIO":{"readBytesPerSec":100,"writeBytesPerSec":200,"cancelledWriteBytesPerSec":50,"syscallsRead":5,"syscallsWrite":6,"sampledAt":"` + freshAt + `"}}`
-	if err := os.WriteFile(statsPath, []byte(stub), 0o600); err != nil {
-		b.Fatal(err)
-	}
-	b.Setenv("CORESCOPE_INGESTOR_STATS", statsPath)
-	resetIngestorIOCache()
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	base := time.Now()
-	for i := 0; i < b.N; i++ {
-		// Force cache invalidation by advancing mtime each iter.
-		t := base.Add(time.Duration(i+1) * time.Millisecond)
-		b.StopTimer()
-		_ = os.Chtimes(statsPath, t, t)
-		b.StartTimer()
-		_ = readIngestorIOSample()
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+
+	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 )
 
 // TestBridgeScore_HandleNodesSurface verifies that /api/nodes
@@ -15,13 +17,10 @@ import (
 // pipeline: insert nodes, populate the neighbor graph, force a
 // recompute, hit the handler, parse the response. Issue #672 axis 2.
 func TestBridgeScore_HandleNodesSurface(t *testing.T) {
-	db := setupCapabilityTestDB(t)
-	defer db.conn.Close()
+	db := setupTestDB(t)
+	t.Cleanup(func() { db.Close() })
 	// handleNodes/db.GetNodes selects a foreign_advert column not in
 	// the minimal capability-test schema.
-	if _, err := db.conn.Exec(`ALTER TABLE nodes ADD COLUMN foreign_advert INTEGER DEFAULT 0`); err != nil {
-		t.Fatal(err)
-	}
 
 	// Four repeater nodes in a line.
 	pks := []string{
@@ -32,27 +31,24 @@ func TestBridgeScore_HandleNodesSurface(t *testing.T) {
 	}
 	recent := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	for _, pk := range pks {
-		if _, err := db.conn.Exec(`INSERT INTO nodes
+		dbtest.Exec(t, db, `INSERT INTO nodes
 			(public_key, name, role, lat, lon, last_seen, first_seen, advert_count)
-			VALUES (?, ?, 'repeater', 37.5, -122.0, ?, ?, 10)`,
-			pk, "node-"+pk[:4], recent, recent); err != nil {
-			t.Fatal(err)
-		}
+			VALUES ($1, $2, 'repeater', 37.5, -122.0, $3, $3, 10)`,
+			pk, "node-"+pk[:4], recent)
 	}
 
-	store := NewPacketStore(db, nil)
+	store := newPacketStoreForTest(t, db)
 	// Build neighbor graph with the line A-B-C-D. Add each edge
 	// `count` times so its time-decayed Score saturates.
-	g := NewNeighborGraph()
+	g := &fixtureLinks{}
 	now := time.Now()
-	obs := "obs-test"
 	snr := 5.0
 	for i := 0; i < 10; i++ {
-		g.upsertEdge(pks[0], pks[1], "aa", obs, &snr, now)
-		g.upsertEdge(pks[1], pks[2], "bb", obs, &snr, now)
-		g.upsertEdge(pks[2], pks[3], "cc", obs, &snr, now)
+		g.upsertEdge(pks[0], pks[1], now, &snr)
+		g.upsertEdge(pks[1], pks[2], now, &snr)
+		g.upsertEdge(pks[2], pks[3], now, &snr)
 	}
-	store.graph.Store(g)
+	store.graph.Store(g.build())
 
 	// Direct invocation of the recomputer's compute path — bypassing
 	// StartBridgeScoreRecomputer's package-level once-flag (which is

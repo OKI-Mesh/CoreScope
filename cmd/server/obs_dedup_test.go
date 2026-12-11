@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 )
 
@@ -10,9 +11,8 @@ import (
 // transmission.
 func TestObsDedupCorrectness(t *testing.T) {
 	tx := &StoreTx{
-		ID:      1,
-		Hash:    "abc123",
-		obsKeys: make(map[string]bool),
+		Transmission: transmissions.Transmission{ID: 1, Hash: "abc123"},
+		obsKeys:      make(map[string]bool),
 	}
 
 	// Add 5 unique observations
@@ -24,7 +24,7 @@ func TestObsDedupCorrectness(t *testing.T) {
 			t.Fatalf("observation %d should not be a duplicate", i)
 		}
 		tx.Observations = append(tx.Observations, &StoreObs{
-			ID:         i,
+			ID:         int64(i),
 			ObserverID: obsID,
 			PathJSON:   pathJSON,
 		})
@@ -62,7 +62,7 @@ func TestObsDedupCorrectness(t *testing.T) {
 // TestObsDedupNilMapSafety ensures obsKeys lazy init works for pre-existing
 // transmissions that may not have the map initialized.
 func TestObsDedupNilMapSafety(t *testing.T) {
-	tx := &StoreTx{ID: 1, Hash: "abc"}
+	tx := &StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "abc"}}
 	// obsKeys is nil — the lazy init pattern used in IngestNewFromDB/IngestNewObservations
 	if tx.obsKeys == nil {
 		tx.obsKeys = make(map[string]bool)
@@ -83,8 +83,8 @@ func BenchmarkObsDedupMap(b *testing.B) {
 		b.Run(fmt.Sprintf("obs=%d", obsCount), func(b *testing.B) {
 			// Pre-populate a tx with obsCount observations
 			tx := &StoreTx{
-				ID:      1,
-				obsKeys: make(map[string]bool),
+				Transmission: transmissions.Transmission{ID: 1},
+				obsKeys:      make(map[string]bool),
 			}
 			for i := 0; i < obsCount; i++ {
 				obsID := fmt.Sprintf("obs-%d", i)
@@ -111,7 +111,7 @@ func BenchmarkObsDedupMap(b *testing.B) {
 func BenchmarkObsDedupLinear(b *testing.B) {
 	for _, obsCount := range []int{10, 50, 100, 500} {
 		b.Run(fmt.Sprintf("obs=%d", obsCount), func(b *testing.B) {
-			tx := &StoreTx{ID: 1}
+			tx := &StoreTx{Transmission: transmissions.Transmission{ID: 1}}
 			for i := 0; i < obsCount; i++ {
 				tx.Observations = append(tx.Observations, &StoreObs{
 					ObserverID: fmt.Sprintf("obs-%d", i),

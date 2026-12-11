@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ func TestPathHopEviction1908(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			now := time.Now().UTC()
 			store := makeTestStore(8, now.Add(-30*time.Minute), 0)
+			store.db = setupTestDB(t)
 			store.byPayloadType[5] = store.byPayloadType[4]
 			delete(store.byPayloadType, 4)
 			store.byPathHop = make(map[string][]*StoreTx)
@@ -24,7 +26,7 @@ func TestPathHopEviction1908(t *testing.T) {
 				store.trackedBytes = 8 * 1048576 // The 25% cap evicts the first two.
 			} else {
 				for _, tx := range store.packets[:2] {
-					tx.FirstSeen = now.Add(-2 * time.Hour).Format(time.RFC3339)
+					tx.FirstSeen = now.Add(-2 * time.Hour)
 				}
 			}
 
@@ -34,7 +36,7 @@ func TestPathHopEviction1908(t *testing.T) {
 			expiredScope, retainedScope := "expired-scope", "retained-scope"
 			hopsSeen := make(map[string]bool)
 			for i, tx := range store.packets {
-				*tx.PayloadType = 5 // Non-advert traffic contributes to relay stats.
+				tx.PayloadType = 5 // Non-advert traffic contributes to relay stats.
 				pk := retainedOnly
 				tx.ScopeName = &retainedScope
 				if i < 2 {
@@ -62,11 +64,11 @@ func TestPathHopEviction1908(t *testing.T) {
 
 			var evicted int
 			if mode == "time-run" {
-				evicted = store.RunEviction() // No DB: cleanup cannot depend on SQL.
+				evicted = runEviction(t, store) // No DB: cleanup cannot depend on SQL.
 			} else {
 				store.mu.Lock()
 				if strings.HasPrefix(mode, "memory-") {
-					evicted = store.EvictStaleWithRP(map[int][]string{})
+					evicted = store.EvictStaleWithRP(map[int64][]string{})
 				} else {
 					evicted = store.EvictStale()
 				}
@@ -89,7 +91,7 @@ func TestPathHopEviction1908(t *testing.T) {
 			for key, want := range expected {
 				var ids []int
 				for _, tx := range store.byPathHop[key] {
-					ids = append(ids, tx.ID)
+					ids = append(ids, int(tx.ID))
 				}
 				if !reflect.DeepEqual(ids, want) {
 					t.Errorf("path-hop bucket %q = %v, want %v", key, ids, want)
@@ -116,9 +118,9 @@ func TestPathHopEviction1908(t *testing.T) {
 
 			// A later sweep that removes every survivor must also remove every key.
 			for _, tx := range store.packets {
-				tx.FirstSeen = now.Add(-2 * time.Hour).Format(time.RFC3339)
+				tx.FirstSeen = now.Add(-2 * time.Hour)
 			}
-			if got := store.RunEviction(); got != 6 {
+			if got := runEviction(t, store); got != 6 {
 				t.Fatalf("final eviction removed %d transmissions, want 6", got)
 			}
 			if len(store.byPathHop) != 0 {
@@ -145,8 +147,8 @@ func BenchmarkPathHopEviction1908(b *testing.B) {
 				for i := 0; i < b.N; i++ {
 					b.StopTimer()
 					now := time.Now().UTC()
-					old := now.Add(-2 * time.Hour).Format(time.RFC3339)
-					recent := now.Add(-30 * time.Minute).Format(time.RFC3339)
+					old := now.Add(-2 * time.Hour)
+					recent := now.Add(-30 * time.Minute)
 					store := &PacketStore{
 						packets:        make([]*StoreTx, count),
 						byPathHop:      make(map[string][]*StoreTx, len(pubkeys)+256),
@@ -155,11 +157,11 @@ func BenchmarkPathHopEviction1908(b *testing.B) {
 					}
 					hopsSeen := make(map[string]bool, hops*2)
 					for j := range store.packets {
-						tx := &StoreTx{ID: j + 1, FirstSeen: recent, parsedPath: make([]string, hops), pathParsed: true}
+						tx := &StoreTx{Transmission: transmissions.Transmission{ID: int64(j + 1), FirstSeen: recent}, parsedPath: make([]string, hops), pathParsed: true}
 						if j < evictCount {
 							tx.FirstSeen = old
 						}
-						tx.Observations = []*StoreObs{{ID: j * 2}, {ID: j*2 + 1}}
+						tx.Observations = []*StoreObs{{ID: int64(j * 2)}, {ID: int64(j*2 + 1)}}
 						resolved := make([]string, hops)
 						for k := range resolved {
 							resolved[k] = pubkeys[(j*17+k*13)%len(pubkeys)]

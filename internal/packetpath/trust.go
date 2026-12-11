@@ -51,8 +51,8 @@ func (c *TrustConfig) MinHashBytesOrDefault() int {
 // under cfg's threshold.
 //
 // prefixBytes == 0 denotes an unknown-length/legacy observation — e.g.
-// pre-#1638 persisted neighbor edges with no per-mode breakdown
-// (NeighborEdge.CountsByMode[0] in cmd/server/neighbor_graph.go). Per
+// pre-#1638 observations with no per-mode breakdown
+// (neighbors.Edge.CountsByMode[0]). Per
 // #1784's bucket-0 policy: once the threshold requires more than the
 // wire-format minimum of 1 byte (minBytes >= 2), an unknown-length
 // observation cannot be proven to meet it and is excluded. At the

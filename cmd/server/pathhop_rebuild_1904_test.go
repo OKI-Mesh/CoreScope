@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"sync"
 	"testing"
 )
@@ -28,7 +29,7 @@ const (
 
 // pathHopTx builds a transmission whose wire path is a single raw hop.
 func pathHopTx(id int, path string) *StoreTx {
-	return &StoreTx{ID: id, Hash: "pathhop-tx-" + path, PathJSON: `["` + hop1904Raw + `"]`}
+	return &StoreTx{Transmission: transmissions.Transmission{ID: int64(id), Hash: "pathhop-tx-" + path}, PathJSON: `["` + hop1904Raw + `"]`}
 }
 
 func newPathHopStore(packets []*StoreTx, idx map[string][]*StoreTx) *PacketStore {
