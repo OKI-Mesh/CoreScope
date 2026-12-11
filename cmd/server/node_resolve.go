@@ -4,17 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"regexp"
 	"strings"
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 )
-
-// handleResolvePrefix serves /api/nodes/resolve: it lets a client resolve a
-// heard path prefix (or full pubkey) to a node name without fetching the whole
-// node list. The reply is api.ResolvePrefixResponse. Read-only.
-var hexPrefixRe = regexp.MustCompile(`^[0-9a-f]{2,64}$`)
 
 // minResolvePrefixHex is the shortest accepted prefix. 1-byte (2 hex) keys are
 // never stored — the ingestor rejects heard keys shorter than 2 bytes — so the
@@ -22,9 +17,12 @@ var hexPrefixRe = regexp.MustCompile(`^[0-9a-f]{2,64}$`)
 // blunts trivial enumeration of every node name through this endpoint (#15).
 const minResolvePrefixHex = 4
 
+// handleResolvePrefix serves /api/nodes/resolve: it lets a client resolve a
+// heard path prefix (or full pubkey) to a node name without fetching the whole
+// node list. The reply is api.ResolvePrefixResponse. Read-only.
 func (s *Server) handleResolvePrefix(w http.ResponseWriter, r *http.Request) {
 	pfx := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("prefix")))
-	if !hexPrefixRe.MatchString(pfx) {
+	if !nodes.IsHexPrefix(pfx) {
 		http.Error(w, "prefix must be hex", http.StatusBadRequest)
 		return
 	}

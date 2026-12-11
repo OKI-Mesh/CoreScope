@@ -368,7 +368,7 @@ func TestHotStartup_SQLFallback_TriggeredForOldDate(t *testing.T) {
 
 	// Query with Since = 49h ago (before oldestLoaded ~1h ago) → SQL fallback
 	since49h := time.Now().UTC().Add(-49 * time.Hour)
-	result, err := store.QueryPackets(ctx, transmissions.PacketQuery{FirstSeenAfter: &since49h, Limit: 100, Order: "ASC"})
+	result, err := store.QueryPackets(ctx, PacketListRequest{PacketQuery: transmissions.PacketQuery{FirstSeenAfter: &since49h, Limit: 100, Order: "ASC"}})
 	if err != nil {
 		t.Fatalf("QueryPackets(): %v", err)
 	}
@@ -434,7 +434,7 @@ func TestHotStartup_SQLFallback_NotTriggeredForRecentDate(t *testing.T) {
 
 	// Query with Since = 45min ago (after oldestLoaded ~1h ago) → in-memory path
 	since45m := time.Now().UTC().Add(-45 * time.Minute)
-	result, err := store.QueryPackets(ctx, transmissions.PacketQuery{FirstSeenAfter: &since45m, Limit: 100, Order: "ASC"})
+	result, err := store.QueryPackets(ctx, PacketListRequest{PacketQuery: transmissions.PacketQuery{FirstSeenAfter: &since45m, Limit: 100, Order: "ASC"}})
 	if err != nil {
 		t.Fatalf("QueryPackets(): %v", err)
 	}
@@ -471,7 +471,7 @@ func TestHotStartup_SQLFallback_Until(t *testing.T) {
 
 	// Until = 2h ago (before oldestLoaded ~1h ago) → SQL fallback
 	until2h := time.Now().UTC().Add(-2 * time.Hour)
-	result, err := store.QueryPackets(ctx, transmissions.PacketQuery{FirstSeenBefore: &until2h, Limit: 100, Order: "ASC"})
+	result, err := store.QueryPackets(ctx, PacketListRequest{PacketQuery: transmissions.PacketQuery{FirstSeenBefore: &until2h, Limit: 100, Order: "ASC"}})
 	if err != nil {
 		t.Fatalf("QueryPackets(): %v", err)
 	}
@@ -584,7 +584,7 @@ func TestHotStartup_ConcurrentQueryDuringBackgroundLoad(t *testing.T) {
 			defer wg.Done()
 			lastTotal := -1
 			for !store.backgroundLoadDone.Load() {
-				r, err := store.QueryPackets(ctx, q)
+				r, err := store.QueryPackets(ctx, PacketListRequest{PacketQuery: q})
 				if err != nil {
 					t.Errorf("poller %d QueryPackets(): %v", i, err)
 					return
@@ -599,7 +599,7 @@ func TestHotStartup_ConcurrentQueryDuringBackgroundLoad(t *testing.T) {
 				lastTotal = r.Total
 				totalSamples.inc()
 			}
-			r, err := store.QueryPackets(ctx, q)
+			r, err := store.QueryPackets(ctx, PacketListRequest{PacketQuery: q})
 			if err != nil {
 				t.Errorf("poller %d final QueryPackets(): %v", i, err)
 				return

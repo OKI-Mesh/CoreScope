@@ -10,6 +10,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/coverage"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -164,11 +165,11 @@ func TestBatchResolveHeardKeys(t *testing.T) {
 	srv := &Server{db: db, cfg: &Config{HiddenNamePrefixes: []string{"🚫"}}}
 
 	got := srv.batchResolveHeardKeys(ctx, []string{"aabbccdd", "aabbcc", "ffff", "ddee11", "aabbccdd"})
-	cases := map[string][2]string{
-		"aabbccdd": {alicePK, "Alice"},
-		"aabbcc":   {"aabbcc", ""},
-		"ffff":     {"ffff", ""},
-		"ddee11":   {"ddee11", ""},
+	cases := map[string]nodes.HeardNode{
+		"aabbccdd": {Pubkey: alicePK, Name: "Alice"},
+		"aabbcc":   {Pubkey: "aabbcc"},
+		"ffff":     {Pubkey: "ffff"},
+		"ddee11":   {Pubkey: "ddee11"},
 	}
 	for k, want := range cases {
 		if got[k] != want {

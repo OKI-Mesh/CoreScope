@@ -1442,17 +1442,25 @@ func packetResultFromPackets(packets []transmissions.Packet, total int64) *api.P
 	return &api.PacketListResponse{Packets: out, Total: int(total)}
 }
 
+// PacketListRequest is a packet-list request as the in-memory store serves it:
+// the filters the database layer understands, plus the two options only the
+// store implements.
+type PacketListRequest struct {
+	transmissions.PacketQuery
+	Area               string // area key; filters by the transmitting node's GPS position
+	ExpandObservations bool   // include observation sub-maps in the response
+}
+
 // QueryPackets returns filtered, paginated packets from memory.
-// QueryPackets returns filtered, paginated packets from memory.
-func (s *PacketStore) QueryPackets(ctx context.Context, q transmissions.PacketQuery) (*api.PacketListResponse, error) {
+func (s *PacketStore) QueryPackets(ctx context.Context, q PacketListRequest) (*api.PacketListResponse, error) {
 	// SQL fallback: if the query window predates the in-memory window, delegate
 	// to the DB layer which covers the full retention period.
 	s.mu.RLock()
 	oldest := s.oldestLoaded
 	s.mu.RUnlock()
-	if !oldest.IsZero() && queryPredates(q, oldest) {
+	if !oldest.IsZero() && queryPredates(q.PacketQuery, oldest) {
 		dbCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		packets, total, err := s.db.QueryPackets(dbCtx, q)
+		packets, total, err := s.db.QueryPackets(dbCtx, q.PacketQuery)
 		cancel()
 		if err == nil {
 			return packetResultFromPackets(packets, total), nil
@@ -1517,7 +1525,7 @@ func (s *PacketStore) QueryPackets(ctx context.Context, q transmissions.PacketQu
 }
 
 // QueryGroupedPackets returns transmissions grouped by hash (already 1:1).
-func (s *PacketStore) QueryGroupedPackets(ctx context.Context, q transmissions.PacketQuery) (*api.GroupedPacketListResponse, error) {
+func (s *PacketStore) QueryGroupedPackets(ctx context.Context, q PacketListRequest) (*api.GroupedPacketListResponse, error) {
 	atomic.AddInt64(&s.queryCount, 1)
 
 	if q.Limit <= 0 {
@@ -2769,11 +2777,9 @@ func (s *PacketStore) MaxObservationID() int64 {
 
 // --- Internal filter/query helpers ---
 
-// filterPackets applies PacketQuery filters to the in-memory packet list.
+// filterPackets applies the request's filters to the in-memory packet list.
 // The caller holds s.mu (read) and has already resolved q.Node to a pubkey.
-// filterPackets applies PacketQuery filters to the in-memory packet list.
-// The caller holds s.mu (read) and has already resolved q.Node to a pubkey.
-func (s *PacketStore) filterPackets(ctx context.Context, q transmissions.PacketQuery) []*StoreTx {
+func (s *PacketStore) filterPackets(ctx context.Context, q PacketListRequest) []*StoreTx {
 	hasObsRange := q.ObsSince != nil || q.ObsUntil != nil
 	hasFirstSeenRange := q.FirstSeenAfter != nil || q.FirstSeenBefore != nil
 	noTime := !hasObsRange && !hasFirstSeenRange
@@ -2916,7 +2922,7 @@ func (s *PacketStore) filterPackets(ctx context.Context, q transmissions.PacketQ
 		if hasNode && !nodeHashSet[tx.Hash] {
 			return false
 		}
-		if q.Channel != "" && !packetMatchesChannel(tx, channelFilterValue(q)) {
+		if q.Channel != "" && !packetMatchesChannel(tx, channelFilterValue(q.PacketQuery)) {
 			return false
 		}
 		return true

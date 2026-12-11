@@ -11,6 +11,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/coverage"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 )
 
 // heardKeyResolverFor builds a coverage.Resolver for exactly the distinct heard_keys
@@ -33,72 +34,44 @@ func (s *Server) heardKeyResolverFor(ctx context.Context, rows []coverage.Recept
 	resolved := s.batchResolveHeardKeys(ctx, keys)
 	return func(heardKey string) (string, string) {
 		if v, ok := resolved[heardKey]; ok {
-			return v[0], v[1]
+			return v.Pubkey, v.Name
 		}
 		return heardKey, ""
 	}
 }
 
 // batchResolveHeardKeys resolves many heard_keys (2-3 byte prefixes or full
-// pubkeys) to their canonical (pubkey, name) in a single round-trip per chunk: a
-// UNION ALL of one LIMIT-2 prefix lookup each, so per-key work stays bounded
-// (2 rows) and the whole set costs one query, not N. A unique match returns
-// [pubkey, name]; unknown / ambiguous / blacklisted / hidden-prefix keys (#15,
-// #1181) return [heardKey, ""].
-func (s *Server) batchResolveHeardKeys(ctx context.Context, keys []string) map[string][2]string {
-	res := make(map[string][2]string, len(keys))
-	valid := make([]string, 0, len(keys))
-	seen := map[string]bool{}
-	for _, k := range keys {
-		if k == "" || seen[k] {
-			continue
-		}
-		seen[k] = true
-		if !hexPrefixRe.MatchString(k) {
-			res[k] = [2]string{k, ""}
-			continue
-		}
-		valid = append(valid, strings.ToLower(k)) // LIKE is case-sensitive in Postgres
-	}
-	if len(valid) == 0 {
-		return res
-	}
-
-	matches, err := s.db.MatchNodesByPrefix(ctx, valid)
-	if err != nil {
-		// Don't fail the request, but don't fail silently either: a swallowed
-		// error here presents as "every name is ambiguous" with no signal.
-		log.Printf("WARN batchResolveHeardKeys: %v", err)
-		for _, k := range keys {
-			if k != "" {
-				res[k] = [2]string{k, ""}
-			}
-		}
-		return res
-	}
-	for _, k := range keys {
-		if k == "" || res[k] != ([2]string{}) {
-			continue
-		}
-		m, ok := matches[strings.ToLower(k)]
-		if ok && m.Matches == 1 && !s.cfg.IsBlacklisted(m.Pubkey) && !s.cfg.IsNameHidden(m.Name) {
-			res[k] = [2]string{m.Pubkey, m.Name}
-		} else {
-			res[k] = [2]string{k, ""}
+// pubkeys) to their canonical (pubkey, name) with one prefix lookup for the
+// whole set. A unique match comes back as its pubkey and name; unknown,
+// ambiguous, blacklisted and hidden-prefix keys (#15, #1181) come back as the
+// key itself with no name. When the lookup fails the request still succeeds,
+// with every key unresolved, and the failure is logged.
+func (s *Server) batchResolveHeardKeys(ctx context.Context, keys []string) map[string]nodes.HeardNode {
+	hk := nodes.NewHeardKeys(keys)
+	matches := map[string]nodes.PrefixMatch{}
+	if prefixes := hk.Prefixes(); len(prefixes) > 0 {
+		var err error
+		matches, err = s.db.MatchNodesByPrefix(ctx, prefixes)
+		if err != nil {
+			// A swallowed error presents as "every name is ambiguous" with no signal.
+			log.Printf("WARN batchResolveHeardKeys: %v", err)
+			return hk.Unresolved()
 		}
 	}
-	return res
+	return hk.Resolve(matches, func(m nodes.PrefixMatch) bool {
+		return s.cfg.IsBlacklisted(m.Pubkey) || s.cfg.IsNameHidden(m.Name)
+	})
 }
 
 // resolveHeardKey resolves a single heard_key (2-3 byte prefix or full pubkey)
 // to its canonical (pubkey, name), or (heardKey, "") when unknown / ambiguous /
 // hidden. Thin wrapper over batchResolveHeardKeys so there is one code path.
 func (s *Server) resolveHeardKey(ctx context.Context, heardKey string) (string, string) {
-	v := s.batchResolveHeardKeys(ctx, []string{heardKey})[heardKey]
-	if v[0] == "" && v[1] == "" {
-		return heardKey, "" // empty/unresolved → echo the key
+	v, ok := s.batchResolveHeardKeys(ctx, []string{heardKey})[heardKey]
+	if !ok {
+		return heardKey, "" // empty key: nothing to resolve, echo it
 	}
-	return v[0], v[1]
+	return v.Pubkey, v.Name
 }
 
 // queryCoverageFiltered returns coverage rows within a bbox, optionally filtered
@@ -116,7 +89,7 @@ func (s *Server) queryCoverageFiltered(ctx context.Context, node, rx string, day
 		t := time.Now().UTC().AddDate(0, 0, -days)
 		q.Since = &t
 	}
-	return s.db.ListCoverageRows(ctx, q)
+	return s.db.ListCoverage(ctx, q)
 }
 
 // handleRxCoverage serves global (or per-observer via ?rx=) coverage as GeoJSON

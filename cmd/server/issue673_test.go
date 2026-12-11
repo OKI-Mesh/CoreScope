@@ -89,7 +89,7 @@ func TestFilterPackets_NodeQueryDoesNotMatchChatText(t *testing.T) {
 	defer db.Close()
 
 	yesterday := time.Now().Add(-24 * time.Hour).UTC()
-	result, err := ps.QueryPackets(ctx, transmissions.PacketQuery{Node: issue673NodePK, FirstSeenAfter: &yesterday, Limit: 50})
+	result, err := ps.QueryPackets(ctx, PacketListRequest{PacketQuery: transmissions.PacketQuery{Node: issue673NodePK, FirstSeenAfter: &yesterday, Limit: 50}})
 	if err != nil {
 		t.Fatalf("QueryPackets(): %v", err)
 	}

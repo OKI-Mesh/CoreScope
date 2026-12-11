@@ -44,7 +44,7 @@ func coverageCollection(m coverage.Map) api.CoverageFeatureCollection {
 }
 
 func (s *Server) queryCoverageRows(ctx context.Context, pubkey string, b coverage.BBox) ([]coverage.Reception, error) {
-	return s.db.ListCoverageRows(ctx, coverage.Query{
+	return s.db.ListCoverage(ctx, coverage.Query{
 		HeardKeys: coverage.HeardKeyCandidates(pubkey),
 		MinLat:    b.MinLat, MaxLat: b.MaxLat, MinLon: b.MinLon, MaxLon: b.MaxLon,
 	})

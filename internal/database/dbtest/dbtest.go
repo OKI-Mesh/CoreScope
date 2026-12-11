@@ -1,8 +1,9 @@
 // Package dbtest builds test data for packages that use database.DB.
 //
 // Builders go through the real writers, return ids and fail the test on error.
-// The bulk seeders (SeedTransmissions, SeedAgedPackets) use raw SQL on purpose:
-// per-row writer calls would make 30K-row benchmarks measure the writer.
+// SeedObservationFanout is the one bulk seeder and uses raw SQL on purpose: its
+// 30K-transmission fixture would take minutes through per-row writer calls.
+// It still creates its observers through the real writer.
 //
 // dbtest imports database and types only; it must never import cmd/*.
 package dbtest
@@ -249,4 +250,47 @@ func Advert(tb testing.TB, db *database.DB, observerIdx int64, hash, rawHex stri
 		PayloadType: types.PayloadType(4), // ADVERT
 		DecodedJSON: decodedJSON,
 	}, at, snr, rssi)
+}
+
+// SeedObservationFanout inserts numTx transmissions (hashes h000001..), each
+// heard by 1 to 5 of the observers obs1..obs5 (distinct per transmission, so the
+// dedup index is satisfied) with the two-hop path aa,bb, in one statement.
+// Timestamps ascend one minute apart and end at now, so the fixture does not age
+// out of any retention window. Call it at most once per database.
+func SeedObservationFanout(tb testing.TB, db *database.DB, numTx int) {
+	tb.Helper()
+	ctx := TestCtx(tb)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	for i, name := range []string{"Alpha", "Bravo", "Charlie", "Delta", "Echo"} {
+		Observer(tb, db, "obs"+strconv.Itoa(i+1), name, "", now, now)
+	}
+
+	_, err := db.Conn().Pool().Exec(ctx, `
+		WITH t AS (
+			INSERT INTO transmissions
+				(raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, last_seen)
+			SELECT 'aabb', 'h' || lpad(i::text, 6, '0'),
+			       $1::timestamptz - ($2::int - i) * interval '1 minute', 0, 4, 1,
+			       '{"pubKey":"pk' || lpad(i::text, 6, '0') || '"}',
+			       $1::timestamptz - ($2::int - i) * interval '1 minute'
+			FROM generate_series(1, $2::int) AS i
+			RETURNING id, first_seen
+		)
+		INSERT INTO observations
+			(transmission_id, observer_idx, direction, snr, rssi, score, path_hash, timestamp, hop_prefixes)
+		SELECT t.id, ob.id, 'RX',
+		       -5.0 + j * 2.5,
+		       -90.0 + j * 5.0,
+		       5 - j,
+		       'aa,bb',
+		       t.first_seen,
+		       ARRAY['aa', 'bb']
+		FROM t
+		CROSS JOIN LATERAL generate_series(0, (t.id % 5)::int) AS j
+		JOIN observers ob ON ob.pubkey = 'obs' || (j + 1)`,
+		now, numTx)
+	if err != nil {
+		tb.Fatalf("seed %d transmissions: %v", numTx, err)
+	}
 }

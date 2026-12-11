@@ -395,7 +395,7 @@ func (q *Queries) ListClientRfSamplesWithPrev(ctx context.Context, arg ListClien
 	return items, nil
 }
 
-const listCoverageRows = `-- name: ListCoverageRows :many
+const listCoverage = `-- name: ListCoverage :many
 SELECT lat, lon, snr, rssi, heard_key, rx_at
 FROM client_receptions
 WHERE heard_key = ANY($1::text[])
@@ -405,7 +405,7 @@ WHERE heard_key = ANY($1::text[])
   AND ($7::timestamptz IS NULL OR rx_at >= $7::timestamptz)
 `
 
-type ListCoverageRowsParams struct {
+type ListCoverageParams struct {
 	HeardKeys []string
 	MinLat    float64
 	MaxLat    float64
@@ -415,7 +415,7 @@ type ListCoverageRowsParams struct {
 	Since     pgtype.Timestamptz
 }
 
-type ListCoverageRowsRow struct {
+type ListCoverageRow struct {
 	Lat      float64
 	Lon      float64
 	Snr      pgtype.Float8
@@ -424,8 +424,8 @@ type ListCoverageRowsRow struct {
 	RxAt     time.Time
 }
 
-func (q *Queries) ListCoverageRows(ctx context.Context, arg ListCoverageRowsParams) ([]ListCoverageRowsRow, error) {
-	rows, err := q.db.Query(ctx, listCoverageRows,
+func (q *Queries) ListCoverage(ctx context.Context, arg ListCoverageParams) ([]ListCoverageRow, error) {
+	rows, err := q.db.Query(ctx, listCoverage,
 		arg.HeardKeys,
 		arg.MinLat,
 		arg.MaxLat,
@@ -438,9 +438,9 @@ func (q *Queries) ListCoverageRows(ctx context.Context, arg ListCoverageRowsPara
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListCoverageRowsRow{}
+	items := []ListCoverageRow{}
 	for rows.Next() {
-		var i ListCoverageRowsRow
+		var i ListCoverageRow
 		if err := rows.Scan(
 			&i.Lat,
 			&i.Lon,
@@ -459,7 +459,7 @@ func (q *Queries) ListCoverageRows(ctx context.Context, arg ListCoverageRowsPara
 	return items, nil
 }
 
-const listCoverageRowsAnyNode = `-- name: ListCoverageRowsAnyNode :many
+const listCoverageAnyNode = `-- name: ListCoverageAnyNode :many
 SELECT lat, lon, snr, rssi, heard_key, rx_at
 FROM client_receptions
 WHERE lat BETWEEN $1 AND $2
@@ -468,7 +468,7 @@ WHERE lat BETWEEN $1 AND $2
   AND ($6::timestamptz IS NULL OR rx_at >= $6::timestamptz)
 `
 
-type ListCoverageRowsAnyNodeParams struct {
+type ListCoverageAnyNodeParams struct {
 	MinLat   float64
 	MaxLat   float64
 	MinLon   float64
@@ -477,7 +477,7 @@ type ListCoverageRowsAnyNodeParams struct {
 	Since    pgtype.Timestamptz
 }
 
-type ListCoverageRowsAnyNodeRow struct {
+type ListCoverageAnyNodeRow struct {
 	Lat      float64
 	Lon      float64
 	Snr      pgtype.Float8
@@ -486,8 +486,8 @@ type ListCoverageRowsAnyNodeRow struct {
 	RxAt     time.Time
 }
 
-func (q *Queries) ListCoverageRowsAnyNode(ctx context.Context, arg ListCoverageRowsAnyNodeParams) ([]ListCoverageRowsAnyNodeRow, error) {
-	rows, err := q.db.Query(ctx, listCoverageRowsAnyNode,
+func (q *Queries) ListCoverageAnyNode(ctx context.Context, arg ListCoverageAnyNodeParams) ([]ListCoverageAnyNodeRow, error) {
+	rows, err := q.db.Query(ctx, listCoverageAnyNode,
 		arg.MinLat,
 		arg.MaxLat,
 		arg.MinLon,
@@ -499,9 +499,9 @@ func (q *Queries) ListCoverageRowsAnyNode(ctx context.Context, arg ListCoverageR
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListCoverageRowsAnyNodeRow{}
+	items := []ListCoverageAnyNodeRow{}
 	for rows.Next() {
-		var i ListCoverageRowsAnyNodeRow
+		var i ListCoverageAnyNodeRow
 		if err := rows.Scan(
 			&i.Lat,
 			&i.Lon,
