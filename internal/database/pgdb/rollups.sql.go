@@ -606,7 +606,7 @@ WITH ctl AS (
     WHERE j ->> 'ctrlSubtype' = 'DISCOVER_RESP'
       AND jsonb_typeof(j -> 'ctrlTag') = 'number'
       AND (j ->> 'ctrlTag')::numeric BETWEEN 0 AND 4294967295
-), keys AS (
+), keys AS MATERIALIZED (
     SELECT k.pk,
            CASE WHEN length(k.pk) = 64 THEN k.pk
                 ELSE COALESCE((SELECT CASE WHEN count(*) = 1 THEN min(n.public_key) END
@@ -713,7 +713,7 @@ WITH ctl AS (
            CASE WHEN jsonb_typeof(j -> 'ctrlNodeType') = 'number' THEN round((j ->> 'ctrlNodeType')::numeric)::int END AS node_type,
            CASE WHEN jsonb_typeof(j -> 'ctrlSNR') = 'number' THEN round((j ->> 'ctrlSNR')::numeric)::bigint END AS snr
     FROM ctl
-), keys AS (
+), keys AS MATERIALIZED (
     SELECT k.pk,
            CASE WHEN length(k.pk) = 64 THEN k.pk
                 ELSE COALESCE((SELECT CASE WHEN count(*) = 1 THEN min(n.public_key) END
@@ -850,28 +850,28 @@ WITH src AS (
     FROM src
     WHERE cardinality(hop_prefixes) = 0
       AND ((payload_type = 4 AND route_type IN (0, 1, 2, 3)) OR (payload_type = 7 AND route_type IN (0, 1)))
-      AND originator ~ '^[0-9a-f]{64}$' AND observer ~ '^[0-9a-f]{64}$' AND originator <> observer
+      AND (length(originator) = 64 AND originator ~ '^[0-9a-f]+$') AND (length(observer) = 64 AND observer ~ '^[0-9a-f]+$') AND originator <> observer
     UNION ALL
     SELECT day, 'first_hop', transmission_id, originator, NULL, NULL, hop_prefixes[1],
            NULL::float8, NULL::float8, timestamp, observer
     FROM src
     WHERE cardinality(hop_prefixes) > 0 AND route_type IN (0, 1) AND payload_type IN (4, 7)
-      AND originator ~ '^[0-9a-f]{64}$'
-      AND hop_prefixes[1] ~ '^([0-9a-f]{2}){1,32}$'
+      AND (length(originator) = 64 AND originator ~ '^[0-9a-f]+$')
+      AND (length(hop_prefixes[1]) BETWEEN 2 AND 64 AND length(hop_prefixes[1]) % 2 = 0 AND hop_prefixes[1] ~ '^[0-9a-f]+$')
     UNION ALL
     SELECT s.day, 'mid_hop', s.transmission_id, NULL, NULL, s.hop_prefixes[h.i], s.hop_prefixes[h.i + 1],
            NULL::float8, NULL::float8, s.timestamp, s.observer
     FROM src s
     CROSS JOIN LATERAL generate_series(1, cardinality(s.hop_prefixes) - 1) AS h(i)
     WHERE s.route_type IN (0, 1)
-      AND s.hop_prefixes[h.i] ~ '^([0-9a-f]{2}){1,32}$' AND s.hop_prefixes[h.i + 1] ~ '^([0-9a-f]{2}){1,32}$'
+      AND (length(s.hop_prefixes[h.i]) BETWEEN 2 AND 64 AND length(s.hop_prefixes[h.i]) % 2 = 0 AND s.hop_prefixes[h.i] ~ '^[0-9a-f]+$') AND (length(s.hop_prefixes[h.i + 1]) BETWEEN 2 AND 64 AND length(s.hop_prefixes[h.i + 1]) % 2 = 0 AND s.hop_prefixes[h.i + 1] ~ '^[0-9a-f]+$')
     UNION ALL
     SELECT day, 'last_hop', transmission_id, NULL, observer, hop_prefixes[cardinality(hop_prefixes)], NULL,
            snr, rssi, timestamp, observer
     FROM src
     WHERE cardinality(hop_prefixes) > 0 AND route_type IN (0, 1)
-      AND observer ~ '^[0-9a-f]{64}$'
-      AND hop_prefixes[cardinality(hop_prefixes)] ~ '^([0-9a-f]{2}){1,32}$'
+      AND (length(observer) = 64 AND observer ~ '^[0-9a-f]+$')
+      AND (length(hop_prefixes[cardinality(hop_prefixes)]) BETWEEN 2 AND 64 AND length(hop_prefixes[cardinality(hop_prefixes)]) % 2 = 0 AND hop_prefixes[cardinality(hop_prefixes)] ~ '^[0-9a-f]+$')
     UNION ALL
     SELECT b.day, 'trace_hop', b.id, NULL, NULL,
            substr(b.path, ((s.ord - 2) * 2 * b.hash_bytes + 1)::int, 2 * b.hash_bytes),
@@ -889,7 +889,7 @@ WITH src AS (
            count(snr) AS snr_count, sum(snr) AS snr_sum, min(snr) AS snr_min, max(snr) AS snr_max,
            count(rssi) AS rssi_count, sum(rssi) AS rssi_sum, min(rssi) AS rssi_min, max(rssi) AS rssi_max,
            min(timestamp) AS first_seen, max(timestamp) AS last_seen,
-           COALESCE(array_agg(DISTINCT observer ORDER BY observer) FILTER (WHERE observer ~ '^[0-9a-f]{64}$'), '{}'::text[]) AS observers
+           COALESCE(array_agg(DISTINCT observer ORDER BY observer) FILTER (WHERE (length(observer) = 64 AND observer ~ '^[0-9a-f]+$')), '{}'::text[]) AS observers
     FROM ends
     GROUP BY 1, 2, 3, 4, 5, 6
 ), named AS (
