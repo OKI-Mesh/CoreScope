@@ -68,7 +68,7 @@ func (db *DB) CreateOrUpdateTransmission(ctx context.Context, data transmissions
 			RouteType:        data.RouteType,
 			PayloadType:      data.PayloadType,
 			PayloadVersion:   int32(data.PayloadVersion),
-			DecodedJson:      toPgText(data.DecodedJSON),
+			DecodedJson:      toPgText(data.StoredDecodedJSON()),
 			ChannelHash:      toPgTextIfNotEmpty(data.ChannelHash),
 			ScopeName:        toPgTextIfNotEmpty(scopeName),
 			ScopeMatch:       toPgTextIfNotEmpty(string(scopeMatch)),

@@ -5,6 +5,7 @@
 package coverage
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -23,7 +24,11 @@ type Reception struct {
 // BBox is a latitude/longitude bounding box.
 type BBox struct{ MinLat, MinLon, MaxLat, MaxLon float64 }
 
-// ParseBBox reads "minLat,minLon,maxLat,maxLon".
+// ParseBBox reads "minLat,minLon,maxLat,maxLon". Every bound must be a finite
+// number, and a minimum may not lie above its maximum. A viewport that crosses
+// the antimeridian reaches the server as a minimum longitude above the maximum
+// and is refused: the map asks for plain ranges. Bounds beyond the globe, which a
+// map showing several copies of the world sends, are clamped to it.
 func ParseBBox(s string) (BBox, bool) {
 	p := strings.Split(s, ",")
 	if len(p) != 4 {
@@ -32,12 +37,24 @@ func ParseBBox(s string) (BBox, bool) {
 	v := make([]float64, 4)
 	for i := range p {
 		f, err := strconv.ParseFloat(strings.TrimSpace(p[i]), 64)
-		if err != nil {
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return BBox{}, false
 		}
 		v[i] = f
 	}
-	return BBox{MinLat: v[0], MinLon: v[1], MaxLat: v[2], MaxLon: v[3]}, true
+	b := BBox{MinLat: v[0], MinLon: v[1], MaxLat: v[2], MaxLon: v[3]}.Clamped()
+	if b.MinLat > b.MaxLat || b.MinLon > b.MaxLon {
+		return BBox{}, false
+	}
+	return b, true
+}
+
+// Clamped returns the box limited to latitudes -90 to 90 and longitudes -180 to 180.
+func (b BBox) Clamped() BBox {
+	return BBox{
+		MinLat: max(b.MinLat, -90), MinLon: max(b.MinLon, -180),
+		MaxLat: min(b.MaxLat, 90), MaxLon: min(b.MaxLon, 180),
+	}
 }
 
 // HeardKeyCandidates returns the exact heard_key values that identify a node: its

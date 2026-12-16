@@ -147,11 +147,13 @@ func (p Policy) prune(ctx context.Context, db *database.DB, now time.Time, batch
 		res.ObserversInactive = n
 		if err != nil {
 			errs = append(errs, fmt.Errorf("mark stale observers inactive: %w", err))
-		} else if n > 0 {
-			// Their metrics go with them; the observers rows stay for the joins.
-			if res.ObserverMetrics, err = db.DeleteMetricsForInactiveObservers(ctx); err != nil {
-				errs = append(errs, fmt.Errorf("delete metrics of inactive observers: %w", err))
-			}
+		}
+		// Their metrics go with them; the observers rows stay for the joins. This
+		// runs whether or not this run marked anyone: a run that marked observers
+		// and then failed to delete their metrics leaves nothing to mark next time,
+		// and the delete has to be retried then.
+		if res.ObserverMetrics, err = db.DeleteMetricsForInactiveObservers(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("delete metrics of inactive observers: %w", err))
 		}
 	}
 
