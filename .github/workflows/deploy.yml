@@ -170,6 +170,18 @@ jobs:
           go test ./...
           echo "--- Decrypt CLI tests passed ---"
 
+      - name: Build and test the ETL (its own Go module)
+        # cmd/etl has its own go.mod, so the steps above never build or test it,
+        # and it is the code that moves the production data. The tests that read a
+        # real SQLite snapshot skip themselves without ETL_SNAPSHOT; the loaders
+        # run against a Postgres from internal/database/pgtest, which needs the
+        # Docker daemon this runner provides.
+        run: |
+          set -e -o pipefail
+          cd cmd/etl
+          go vet ./...
+          go build -o /dev/null .
+          go test -timeout 20m ./... 2>&1 | tee etl-test.log
 
       - name: Staging disk-monitor unit tests (issue #1684)
         run: bash scripts/staging/test-disk-monitor.sh
@@ -890,23 +902,11 @@ jobs:
       - name: Pull edge image from GHCR
         run: docker pull ghcr.io/oki-mesh/corescope:edge
 
-      - name: Baseline database before recreate
-        run: |
-          # Since the goose cutover (#131) the ingestor and server both refuse
-          # to start against a database with no goose_db_version, and neither
-          # migrates any more — corescope-migrate does. Nothing else in the
-          # deploy path invokes it, so without this step a deploy onto an
-          # unstamped database fails the healthcheck below (#135).
-          #
-          # --entrypoint is required: entrypoint-go.sh ends in `exec
-          # supervisord` and never `exec "$@"`, so a trailing command is
-          # silently ignored and you get a full stack instead of a migration.
-          docker run --rm \
-            -v /opt/corescope-dev/data:/data \
-            --entrypoint /app/corescope-migrate \
-            ghcr.io/oki-mesh/corescope:edge \
-            -db /data/meshcore.db -baseline-stamp-migrate
-
+      # There is no database step here. The image runs the ingestor, which applies
+      # pending migrations when it starts, and the old "baseline" step stamped a
+      # SQLite file that no longer exists. Staging needs DATABASE_URL in its
+      # compose environment, pointing at a Postgres with PostGIS, before this job
+      # is enabled again.
       - name: Deploy to offband corescope-dev
         working-directory: /opt/corescope-dev
         run: |
