@@ -1,9 +1,10 @@
 package retention
 
 import (
-	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
