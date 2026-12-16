@@ -359,9 +359,7 @@ func decodeAdvert(buf []byte, validateSignatures bool) Payload {
 			// (MAX_ADVERT_DATA_SIZE, firmware/src/MeshCore.h:11). Truncate
 			// here so adversarial on-wire adverts can't pollute Payload.Name
 			// with bytes firmware would never emit.
-			if len(name) > 32 {
-				name = name[:32]
-			}
+			name = truncateOnRune(name, 32)
 			p.Name = name
 			off = nameEnd
 			// Skip null terminator(s)
@@ -1175,6 +1173,21 @@ func sanitizeName(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// truncateOnRune cuts s to at most max bytes without splitting a character. A
+// plain s[:max] can end inside a multi-byte character, and Postgres rejects the
+// invalid UTF-8 that leaves behind, which loses the whole packet. s must already
+// be valid UTF-8, as sanitizeName's output is.
+func truncateOnRune(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // advertRole returns a stable role label for an advert. Follows firmware

@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"log"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
@@ -83,15 +84,15 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)
 		log.Printf("[db] observation+hops insert failed, rolled back: %v", err)
-		return false, fmt.Errorf("observation insert: %w", err)
+		// The transmission is stored, so the caller still learns whether it was new:
+		// the advert count is counted off that, and a lost observation insert must
+		// not make it skip the count for good.
+		return isNew, fmt.Errorf("observation insert: %w", err)
 	}
 	if inserted {
 		s.Stats.ObservationsInserted.Add(1)
 	}
 	s.touchRelayNodes(ctx, resolvedPubkeys(resolved), rxTime)
-	if err := s.db.BumpTransmissionLastSeen(ctx, txID, rxTime); err != nil {
-		log.Printf("[db] tx last_seen bump (non-fatal): %v", err)
-	}
 
 	return isNew, nil
 }
