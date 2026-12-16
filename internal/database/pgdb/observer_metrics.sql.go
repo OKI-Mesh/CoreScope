@@ -32,12 +32,12 @@ type CreateOrUpdateObserverMetricsParams struct {
 	ObserverID  string
 	Timestamp   time.Time
 	NoiseFloor  pgtype.Float8
-	TxAirSecs   pgtype.Int4
-	RxAirSecs   pgtype.Int4
-	RecvErrors  pgtype.Int4
-	BatteryMv   pgtype.Int4
-	PacketsSent pgtype.Int4
-	PacketsRecv pgtype.Int4
+	TxAirSecs   pgtype.Int8
+	RxAirSecs   pgtype.Int8
+	RecvErrors  pgtype.Int8
+	BatteryMv   pgtype.Int8
+	PacketsSent pgtype.Int8
+	PacketsRecv pgtype.Int8
 }
 
 func (q *Queries) CreateOrUpdateObserverMetrics(ctx context.Context, arg CreateOrUpdateObserverMetricsParams) error {
@@ -81,7 +81,7 @@ type ListMetricsSinceRow struct {
 	Name       pgtype.Text
 	Iata       pgtype.Text
 	NoiseFloor pgtype.Float8
-	BatteryMv  pgtype.Int4
+	BatteryMv  pgtype.Int8
 }
 
 func (q *Queries) ListMetricsSince(ctx context.Context, timestamp time.Time) ([]ListMetricsSinceRow, error) {
@@ -128,7 +128,7 @@ type ListMetricsSummarySamplesRow struct {
 	Name       string
 	Iata       string
 	NoiseFloor pgtype.Float8
-	BatteryMv  pgtype.Int4
+	BatteryMv  pgtype.Int8
 }
 
 func (q *Queries) ListMetricsSummarySamples(ctx context.Context, since time.Time) ([]ListMetricsSummarySamplesRow, error) {
@@ -176,12 +176,12 @@ type ListObserverMetricsParams struct {
 type ListObserverMetricsRow struct {
 	Timestamp   time.Time
 	NoiseFloor  pgtype.Float8
-	TxAirSecs   pgtype.Int4
-	RxAirSecs   pgtype.Int4
-	RecvErrors  pgtype.Int4
-	BatteryMv   pgtype.Int4
-	PacketsSent pgtype.Int4
-	PacketsRecv pgtype.Int4
+	TxAirSecs   pgtype.Int8
+	RxAirSecs   pgtype.Int8
+	RecvErrors  pgtype.Int8
+	BatteryMv   pgtype.Int8
+	PacketsSent pgtype.Int8
+	PacketsRecv pgtype.Int8
 }
 
 func (q *Queries) ListObserverMetrics(ctx context.Context, arg ListObserverMetricsParams) ([]ListObserverMetricsRow, error) {
@@ -235,12 +235,12 @@ type ListObserverMetricsBucketedParams struct {
 type ListObserverMetricsBucketedRow struct {
 	Timestamp   time.Time
 	NoiseFloor  pgtype.Float8
-	TxAirSecs   pgtype.Int4
-	RxAirSecs   pgtype.Int4
-	RecvErrors  pgtype.Int4
-	BatteryMv   pgtype.Int4
-	PacketsSent pgtype.Int4
-	PacketsRecv pgtype.Int4
+	TxAirSecs   pgtype.Int8
+	RxAirSecs   pgtype.Int8
+	RecvErrors  pgtype.Int8
+	BatteryMv   pgtype.Int8
+	PacketsSent pgtype.Int8
+	PacketsRecv pgtype.Int8
 }
 
 // Last sample per bucket (not MAX): if a device reboots mid-bucket, the last sample is the

@@ -1,9 +1,10 @@
 package database_test
 
 import (
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 )
@@ -90,24 +91,23 @@ func TestSoftDeleteBlacklistedObservers_AlreadyInactiveNotDoubleCounted(t *testi
 	}
 }
 
-func TestCreateOrUpdateObserver_RejectsBatteryThatDoesNotFitInt4_DB(t *testing.T) {
+func TestCreateOrUpdateObserver_StoresABatteryReadingBeyond32Bits_DB(t *testing.T) {
 	db := newDB(t)
 	ctx := t.Context()
 	seen := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 
-	_, err := db.CreateOrUpdateObserver(ctx, observers.Input{
+	if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
 		ID: "obsbat", Name: ptr("Battery"), IATA: "CVG", LastSeen: seen, IngestNow: seen,
 		Meta: &observers.Meta{BatteryMv: ptr(3_000_000_000)},
-	})
-	if err == nil {
-		t.Fatal("want an error for a battery reading above the 32-bit range")
+	}); err != nil {
+		t.Fatalf("an observer whose battery reading is above 2^31 - 1 was refused: %v", err)
 	}
 
-	var stored int
-	if err := db.Conn().Pool().QueryRow(ctx, `SELECT count(*) FROM observers WHERE pubkey = 'obsbat'`).Scan(&stored); err != nil {
+	var stored int64
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT battery_mv FROM observers WHERE pubkey = 'obsbat'`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored != 0 {
-		t.Errorf("a rejected observer must not be stored, found %d rows", stored)
+	if stored != 3_000_000_000 {
+		t.Errorf("stored battery_mv = %d, want 3000000000", stored)
 	}
 }

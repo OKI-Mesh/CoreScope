@@ -2,10 +2,11 @@ package database_test
 
 import (
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -34,7 +35,7 @@ func TestRollupTablesRejectBadRows(t *testing.T) {
 		{"watermark not on an hour", `INSERT INTO rollup_state (name, rolled_through, updated_at) VALUES ('hourly', '2026-03-01 10:30:00+00', now())`, "rollup_state_hour_utc"},
 		{"packet hash size of four", `INSERT INTO packet_stats_hourly (hour, payload_type, route_type, scope_name, hash_size, payload_version, transmissions, observations, bytes) VALUES ('2026-03-01 10:00:00+00', 4, 1, NULL, 4, 0, 1, 1, 0)`, "packet_stats_hourly_hash_size_check"},
 		{"packet negative bytes", `INSERT INTO packet_stats_hourly (hour, payload_type, route_type, scope_name, payload_version, transmissions, observations, bytes) VALUES ('2026-03-01 10:00:00+00', 4, 1, NULL, 0, 1, 1, -1)`, "packet_stats_hourly_bytes_check"},
-		{"hop count above the path limit", `INSERT INTO hop_stats_hourly (hour, payload_type, hop_count, observations, delay_sum_ms, delay_max_ms) VALUES ('2026-03-01 10:00:00+00', 4, 65, 1, 0, 0)`, "hop_stats_hourly_hop_count_check"},
+		{"hop count above what a path byte can carry", `INSERT INTO hop_stats_hourly (hour, payload_type, hop_count, observations, delay_sum_ms, delay_max_ms) VALUES ('2026-03-01 10:00:00+00', 4, 256, 1, 0, 0)`, "hop_stats_hourly_hop_count_check"},
 		{"hop bucket not on an hour", `INSERT INTO hop_stats_hourly (hour, payload_type, hop_count, observations, delay_sum_ms, delay_max_ms) VALUES ('2026-03-01 10:30:00+00', 4, 1, 1, 0, 0)`, "hop_stats_hourly_hour_utc"},
 		{"scope code on a non-transport route", `INSERT INTO scope_code_stats_hourly (hour, route_type, code1, scope_name, transmissions, observations) VALUES ('2026-03-01 10:00:00+00', 1, 'ABCD', NULL, 1, 1)`, "scope_code_stats_hourly_route_type_check"},
 		{"observer metrics noise sum without a count", `INSERT INTO observer_metrics_hourly (hour, observer_id, samples, noise_floor_count, noise_floor_sum, battery_mv_count) VALUES ('2026-03-01 10:00:00+00', 'aa', 1, 0, -90, 0)`, "observer_metrics_hourly_noise_shape"},

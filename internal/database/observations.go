@@ -83,7 +83,7 @@ func (db *DB) InsertObservationWithHops(ctx context.Context, obs transmissions.O
 // behind UTC.
 func (db *DB) RecordNaiveSkew(ctx context.Context, pubkey string, deltaSec int32, now time.Time) error {
 	return db.q.RecordNaiveSkew(ctx, pgdb.RecordNaiveSkewParams{
-		Pubkey:           pubkey,
+		Pubkey:           normalizeKey(pubkey),
 		ClockSkewSeconds: pgtype.Int4{Int32: deltaSec, Valid: true},
 		ClockLastNaiveAt: pgtype.Timestamptz{Time: now, Valid: true},
 		Cutoff:           pgtype.Timestamptz{Time: now.Add(-24 * time.Hour), Valid: true},

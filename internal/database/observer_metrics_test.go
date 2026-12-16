@@ -1,12 +1,12 @@
 package database_test
 
 import (
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"math"
 	"slices"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
@@ -108,21 +108,6 @@ func TestCreateOrUpdateObserverMetrics_ReplacesSameTimestamp_DB(t *testing.T) {
 	}
 	if *got[0].NoiseFloor != -90.0 || *got[0].BatteryMv != 3600 {
 		t.Errorf("want the second write to win, got %+v", got[0])
-	}
-}
-
-func TestCreateOrUpdateObserverMetrics_RejectsCountersThatDoNotFitInt4_DB(t *testing.T) {
-	db := newDB(t)
-	seedMetricsObservers(t, db)
-
-	err := db.CreateOrUpdateObserverMetrics(t.Context(), observers.MetricsInput{
-		ObserverID: "obs1", Timestamp: metricsBase, PacketsSent: ptr(3_000_000_000),
-	})
-	if err == nil {
-		t.Fatal("want an error for a counter above the 32-bit range")
-	}
-	if got := rawMetrics(t, db, "obs1"); len(got) != 0 {
-		t.Errorf("nothing must be stored for a rejected sample, got %+v", got)
 	}
 }
 
@@ -335,38 +320,52 @@ func TestCreateOrUpdateObserverMetrics_UnknownObserverIsRejected_DB(t *testing.T
 	}
 }
 
-func TestCreateOrUpdateObserverMetrics_EveryCounterIsRangeChecked_DB(t *testing.T) {
+func TestCreateOrUpdateObserverMetrics_CountersBeyond32BitsAreStored_DB(t *testing.T) {
 	db := newDB(t)
 	seedMetricsObservers(t, db)
 
-	tooBig := ptr(math.MaxInt32 + 1)
-	tooSmall := ptr(math.MinInt32 - 1)
-	cases := map[string]observers.MetricsInput{
-		"tx_air_secs":  {TxAirSecs: tooBig},
-		"rx_air_secs":  {RxAirSecs: tooSmall},
-		"recv_errors":  {RecvErrors: tooBig},
-		"battery_mv":   {BatteryMv: tooSmall},
-		"packets_sent": {PacketsSent: tooBig},
-		"packets_recv": {PacketsRecv: tooSmall},
-	}
-	for field, in := range cases {
-		in.ObserverID, in.Timestamp = "obs1", metricsBase
-		err := db.CreateOrUpdateObserverMetrics(t.Context(), in)
-		if err == nil || !strings.Contains(err.Error(), field) {
-			t.Errorf("%s: want an error naming the field, got %v", field, err)
-		}
-	}
-	if got := rawMetrics(t, db, "obs1"); len(got) != 0 {
-		t.Errorf("nothing must be stored for rejected samples, got %+v", got)
-	}
-
+	// A long-running observer's packet and airtime counters pass 2^31 - 1; one
+	// such sample used to be refused whole, and with it the sample's noise floor.
 	storeMetrics(t, db, observers.MetricsInput{
-		ObserverID: "obs1", Timestamp: metricsBase, PacketsRecv: ptr(math.MaxInt32), PacketsSent: ptr(math.MinInt32),
+		ObserverID: "obs1", Timestamp: metricsBase, NoiseFloor: ptr(-101.0),
+		TxAirSecs: ptr(2_200_000_000), RxAirSecs: ptr(3_000_000_000), RecvErrors: ptr(4_000_000_000),
+		BatteryMv: ptr(5_000_000_000), PacketsSent: ptr(6_000_000_000), PacketsRecv: ptr(7_000_000_000),
 	})
 	got := rawMetrics(t, db, "obs1")
-	if len(got) != 1 || got[0].PacketsRecv == nil || *got[0].PacketsRecv != math.MaxInt32 ||
-		got[0].PacketsSent == nil || *got[0].PacketsSent != math.MinInt32 {
-		t.Errorf("the 32-bit limits themselves must round trip, got %+v", got)
+	if len(got) != 1 {
+		t.Fatalf("got %d samples, want 1", len(got))
+	}
+	m := got[0]
+	for _, c := range []struct {
+		field string
+		got   *int64
+		want  int64
+	}{
+		{"tx_air_secs", m.TxAirSecs, 2_200_000_000},
+		{"rx_air_secs", m.RxAirSecs, 3_000_000_000},
+		{"recv_errors", m.RecvErrors, 4_000_000_000},
+		{"packets_sent", m.PacketsSent, 6_000_000_000},
+		{"packets_recv", m.PacketsRecv, 7_000_000_000},
+	} {
+		if c.got == nil || *c.got != c.want {
+			t.Errorf("%s = %v, want %d", c.field, c.got, c.want)
+		}
+	}
+	if m.BatteryMv == nil || *m.BatteryMv != 5_000_000_000 {
+		t.Errorf("battery_mv = %v, want 5000000000", m.BatteryMv)
+	}
+	if m.NoiseFloor == nil || *m.NoiseFloor != -101.0 {
+		t.Errorf("noise_floor = %v, want -101", m.NoiseFloor)
+	}
+
+	// The old 32-bit limits still round trip.
+	storeMetrics(t, db, observers.MetricsInput{
+		ObserverID: "obs1", Timestamp: metricsBase.Add(time.Minute), PacketsRecv: ptr(math.MaxInt32), PacketsSent: ptr(math.MinInt32),
+	})
+	got = rawMetrics(t, db, "obs1")
+	if len(got) != 2 || got[1].PacketsRecv == nil || *got[1].PacketsRecv != math.MaxInt32 ||
+		got[1].PacketsSent == nil || *got[1].PacketsSent != math.MinInt32 {
+		t.Errorf("the 32-bit limits must round trip, got %+v", got)
 	}
 }
 

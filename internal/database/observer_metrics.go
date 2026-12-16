@@ -4,22 +4,15 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
-	"math"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 	"github.com/jackc/pgx/v5/pgtype"
 )
-
-func int4Fits(field string, v *int) error {
-	if v != nil && (*v < math.MinInt32 || *v > math.MaxInt32) {
-		return fmt.Errorf("observer metric %s %d does not fit a 32-bit integer", field, *v)
-	}
-	return nil
-}
 
 // truncUnit is the date_trunc unit of a bucketed resolution, "" for raw.
 func truncUnit(r observers.Resolution) string {
@@ -35,24 +28,16 @@ func truncUnit(r observers.Resolution) string {
 // CreateOrUpdateObserverMetrics stores a sample, replacing the stored one with
 // the same observer and timestamp.
 func (db *DB) CreateOrUpdateObserverMetrics(ctx context.Context, input observers.MetricsInput) error {
-	for field, v := range map[string]*int{
-		"tx_air_secs": input.TxAirSecs, "rx_air_secs": input.RxAirSecs, "recv_errors": input.RecvErrors,
-		"battery_mv": input.BatteryMv, "packets_sent": input.PacketsSent, "packets_recv": input.PacketsRecv,
-	} {
-		if err := int4Fits(field, v); err != nil {
-			return err
-		}
-	}
 	err := db.q.CreateOrUpdateObserverMetrics(ctx, pgdb.CreateOrUpdateObserverMetricsParams{
 		ObserverID:  normalizeKey(input.ObserverID),
 		Timestamp:   input.Timestamp,
 		NoiseFloor:  toPgFloat8Ptr(input.NoiseFloor),
-		TxAirSecs:   toPgInt4Ptr(input.TxAirSecs),
-		RxAirSecs:   toPgInt4Ptr(input.RxAirSecs),
-		RecvErrors:  toPgInt4Ptr(input.RecvErrors),
-		BatteryMv:   toPgInt4Ptr(input.BatteryMv),
-		PacketsSent: toPgInt4Ptr(input.PacketsSent),
-		PacketsRecv: toPgInt4Ptr(input.PacketsRecv),
+		TxAirSecs:   toPgInt8FromInt(input.TxAirSecs),
+		RxAirSecs:   toPgInt8FromInt(input.RxAirSecs),
+		RecvErrors:  toPgInt8FromInt(input.RecvErrors),
+		BatteryMv:   toPgInt8FromInt(input.BatteryMv),
+		PacketsSent: toPgInt8FromInt(input.PacketsSent),
+		PacketsRecv: toPgInt8FromInt(input.PacketsRecv),
 	})
 	if err != nil {
 		return fmt.Errorf("store observer metrics for %s: %w", input.ObserverID, err)
@@ -102,16 +87,13 @@ func (db *DB) GetObserverMetrics(ctx context.Context, pubkey string, since, unti
 	return out, nil
 }
 
-func observerMetric(ts time.Time, noise pgtype.Float8, tx, rx, errs, battery, sent, recv pgtype.Int4) observers.Metric {
+func observerMetric(ts time.Time, noise pgtype.Float8, tx, rx, errs, battery, sent, recv pgtype.Int8) observers.Metric {
 	m := observers.Metric{
 		Timestamp: ts.UTC(), NoiseFloor: fromPgFloat8(noise),
-		TxAirSecs: fromPgInt4To64(tx), RxAirSecs: fromPgInt4To64(rx), RecvErrors: fromPgInt4To64(errs),
-		PacketsSent: fromPgInt4To64(sent), PacketsRecv: fromPgInt4To64(recv),
+		TxAirSecs: fromPgInt8(tx), RxAirSecs: fromPgInt8(rx), RecvErrors: fromPgInt8(errs),
+		PacketsSent: fromPgInt8(sent), PacketsRecv: fromPgInt8(recv),
 	}
-	if battery.Valid {
-		v := int(battery.Int32)
-		m.BatteryMv = &v
-	}
+	m.BatteryMv = fromPgInt8ToInt(battery)
 	return m
 }
 
@@ -158,7 +140,7 @@ func summarizeMetrics(g []pgdb.ListMetricsSummarySamplesRow) observers.MetricsSu
 		ObserverName:  last.Name,
 		IATA:          last.Iata,
 		CurrentNF:     fromPgFloat8(last.NoiseFloor),
-		CurrentBattMv: fromPgInt4(last.BatteryMv),
+		CurrentBattMv: fromPgInt8ToInt(last.BatteryMv),
 		SampleCount:   len(g),
 		Sparkline:     make([]*float64, 0, len(g)),
 	}

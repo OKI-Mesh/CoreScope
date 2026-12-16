@@ -5,10 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/nodes"
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -26,11 +27,18 @@ import (
 // Per-packet rxTime is stored separately on observations/transmissions
 // using envelope time. See #1465.
 func (db *DB) ResolveObserverAndTouch(ctx context.Context, observerID string, ingestNow time.Time) *int64 {
+	// MQTT topics carry the observer's key in upper case; the table stores it in
+	// lower case, so the lookup must normalize like the writer does.
+	observerID = normalizeKey(observerID)
 	if observerID == "" {
 		return nil
 	}
 	id, err := db.q.GetObserverID(ctx, observerID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
+		log.Printf("[db] resolve observer %q (the observation is stored without one): %v", observerID, err)
 		return nil
 	}
 	if err := db.q.TouchObserverLastSeen(ctx, pgdb.TouchObserverLastSeenParams{
@@ -51,9 +59,6 @@ func (db *DB) CreateOrUpdateObserver(ctx context.Context, o observers.Input) (in
 	if o.Meta != nil {
 		meta = *o.Meta
 	}
-	if err := int4Fits("battery_mv", meta.BatteryMv); err != nil {
-		return 0, err
-	}
 	if o.LastSeen.IsZero() {
 		o.LastSeen = o.IngestNow
 	}
@@ -71,7 +76,7 @@ func (db *DB) CreateOrUpdateObserver(ctx context.Context, o observers.Input) (in
 		Firmware:      toPgTextPtr(meta.Firmware),
 		ClientVersion: toPgTextPtr(meta.ClientVersion),
 		Radio:         toPgTextPtr(meta.Radio),
-		BatteryMv:     toPgInt4Ptr(meta.BatteryMv),
+		BatteryMv:     toPgInt8FromInt(meta.BatteryMv),
 		UptimeSecs:    toPgInt8Ptr(meta.UptimeSecs),
 		NoiseFloor:    toPgFloat8Ptr(meta.NoiseFloor),
 		CanRelay:      toPgBoolPtr(meta.CanRelay),
@@ -86,7 +91,7 @@ func (db *DB) CreateOrUpdateObserver(ctx context.Context, o observers.Input) (in
 // previously soft-deleted (e.g. by RemoveStaleObservers). A no-op if the
 // observer is already active or does not exist.
 func (db *DB) ReactivateObserver(ctx context.Context, pubkey string) error {
-	return db.q.ReactivateObserver(ctx, pubkey)
+	return db.q.ReactivateObserver(ctx, normalizeKey(pubkey))
 }
 
 // UpdateObserverMetadataIfRetained applies metadata from a RETAINED status
@@ -98,9 +103,6 @@ func (db *DB) UpdateObserverMetadataIfRetained(ctx context.Context, in observers
 	if in.Meta != nil {
 		meta = *in.Meta
 	}
-	if err := int4Fits("battery_mv", meta.BatteryMv); err != nil {
-		return err
-	}
 
 	return db.q.UpdateObserverMetadataIfRetained(ctx, pgdb.UpdateObserverMetadataIfRetainedParams{
 		Pubkey:        normalizeKey(in.ID),
@@ -110,7 +112,7 @@ func (db *DB) UpdateObserverMetadataIfRetained(ctx context.Context, in observers
 		Firmware:      toPgTextPtr(meta.Firmware),
 		ClientVersion: toPgTextPtr(meta.ClientVersion),
 		Radio:         toPgTextPtr(meta.Radio),
-		BatteryMv:     toPgInt4Ptr(meta.BatteryMv),
+		BatteryMv:     toPgInt8FromInt(meta.BatteryMv),
 		UptimeSecs:    toPgInt8Ptr(meta.UptimeSecs),
 		NoiseFloor:    toPgFloat8Ptr(meta.NoiseFloor),
 		CanRelay:      toPgBoolPtr(meta.CanRelay),
@@ -201,10 +203,7 @@ func observerFromRow(r pgdb.Observer) observers.Observer {
 		CanRelay:          r.CanRelay,
 		CanRelaySeen:      r.CanRelaySeen,
 	}
-	if r.BatteryMv.Valid {
-		v := int(r.BatteryMv.Int32)
-		o.BatteryMv = &v
-	}
+	o.BatteryMv = fromPgInt8ToInt(r.BatteryMv)
 	if r.UptimeSecs.Valid {
 		v := int(r.UptimeSecs.Int64)
 		o.UptimeSecs = &v
@@ -321,5 +320,5 @@ func (db *DB) MarkObserverInactive(ctx context.Context, pubkey string) error {
 // previously soft-deleted (e.g. by RemoveStaleObservers). A no-op if the
 // observer is already active or does not exist.
 func (db *DB) GetObserverLastSeen(ctx context.Context, pubkey string) (time.Time, error) {
-	return db.q.GetObserverLastSeen(ctx, pubkey)
+	return db.q.GetObserverLastSeen(ctx, normalizeKey(pubkey))
 }

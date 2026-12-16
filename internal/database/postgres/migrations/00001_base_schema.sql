@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS observers (
     firmware               TEXT,
     client_version         TEXT,
     radio                  TEXT,
-    battery_mv             INTEGER,
+    battery_mv             BIGINT,
     uptime_secs            BIGINT,
     noise_floor            DOUBLE PRECISION,
     inactive               BOOLEAN NOT NULL DEFAULT false,
@@ -160,6 +160,15 @@ CREATE TABLE IF NOT EXISTS observations (
         CONSTRAINT observations_hop_nodes_length CHECK (cardinality(hop_nodes) IN (0, cardinality(hop_prefixes)))
 );
 
+-- ANALYZE misjudges transmission_id: it estimated 37 thousand distinct values
+-- where the production snapshot has about four million. The planner then priced
+-- every lookup of one day's observations by transmission_id at about 1,400 rows
+-- instead of 13 and chose a scan of the whole table: the rollup took about 100
+-- seconds per day, against 0.5 seconds with the index. A negative n_distinct is
+-- a fraction of the row count; about 13 observations per transmission is 0.077
+-- distinct values per row. The setting survives ANALYZE.
+ALTER TABLE observations ALTER COLUMN transmission_id SET (n_distinct = -0.077);
+
 CREATE TABLE IF NOT EXISTS observation_frames (
     observation_id  BIGINT PRIMARY KEY REFERENCES observations(id) ON DELETE CASCADE,
     frame           BYTEA NOT NULL
@@ -183,12 +192,12 @@ CREATE TABLE IF NOT EXISTS observer_metrics (
     observer_id    TEXT NOT NULL REFERENCES observers (pubkey) ON DELETE CASCADE,
     timestamp      TIMESTAMPTZ NOT NULL,
     noise_floor    DOUBLE PRECISION,
-    tx_air_secs    INTEGER,
-    rx_air_secs    INTEGER,
-    recv_errors    INTEGER,
-    battery_mv     INTEGER,
-    packets_sent   INTEGER,
-    packets_recv   INTEGER,
+    tx_air_secs    BIGINT,
+    rx_air_secs    BIGINT,
+    recv_errors    BIGINT,
+    battery_mv     BIGINT,
+    packets_sent   BIGINT,
+    packets_recv   BIGINT,
     PRIMARY KEY (observer_id, timestamp)
 );
 
@@ -414,11 +423,13 @@ CREATE TABLE IF NOT EXISTS rollup_state (
 -- transmission's first_seen and recompute whole days, so the watermark they
 -- follow is always a UTC midnight. No foreign keys: history outlives the rows.
 
--- Observations by path length, per message type.
+-- Observations by path length, per message type. A TRACE can carry more hops than
+-- the 64 of a packet's header path: the production snapshot has TRACE
+-- observations with 68 to 154. The bound is therefore only what fits in a byte.
 CREATE TABLE IF NOT EXISTS hop_stats_hourly (
     hour          TIMESTAMPTZ NOT NULL CONSTRAINT hop_stats_hourly_hour_utc CHECK (hour = date_trunc('hour', hour, 'UTC')),
     payload_type  INTEGER NOT NULL,
-    hop_count     SMALLINT NOT NULL CHECK (hop_count BETWEEN 0 AND 64),
+    hop_count     SMALLINT NOT NULL CHECK (hop_count BETWEEN 0 AND 255),
     observations  BIGINT NOT NULL CHECK (observations > 0),
     -- Observation time minus the transmission's first_seen, in milliseconds,
     -- floored at 0 (an observer clock behind the first hearing would be negative).
@@ -865,18 +876,18 @@ CREATE TABLE IF NOT EXISTS observer_metrics_hourly (
     noise_floor_max    DOUBLE PRECISION,
     battery_mv_count   INTEGER NOT NULL CHECK (battery_mv_count >= 0),
     battery_mv_sum     BIGINT,
-    battery_mv_min     INTEGER,
-    battery_mv_max     INTEGER,
-    tx_air_first       INTEGER,
-    tx_air_last        INTEGER,
-    rx_air_first       INTEGER,
-    rx_air_last        INTEGER,
-    recv_errors_first  INTEGER,
-    recv_errors_last   INTEGER,
-    packets_sent_first INTEGER,
-    packets_sent_last  INTEGER,
-    packets_recv_first INTEGER,
-    packets_recv_last  INTEGER,
+    battery_mv_min     BIGINT,
+    battery_mv_max     BIGINT,
+    tx_air_first       BIGINT,
+    tx_air_last        BIGINT,
+    rx_air_first       BIGINT,
+    rx_air_last        BIGINT,
+    recv_errors_first  BIGINT,
+    recv_errors_last   BIGINT,
+    packets_sent_first BIGINT,
+    packets_sent_last  BIGINT,
+    packets_recv_first BIGINT,
+    packets_recv_last  BIGINT,
     PRIMARY KEY (hour, observer_id),
     CONSTRAINT observer_metrics_hourly_noise_shape CHECK ((noise_floor_count = 0) = (noise_floor_sum IS NULL AND noise_floor_min IS NULL AND noise_floor_max IS NULL)),
     CONSTRAINT observer_metrics_hourly_battery_shape CHECK ((battery_mv_count = 0) = (battery_mv_sum IS NULL AND battery_mv_min IS NULL AND battery_mv_max IS NULL)),
