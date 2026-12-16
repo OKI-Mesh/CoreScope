@@ -1,11 +1,12 @@
 package database_test
 
 import (
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
-	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
@@ -25,7 +26,13 @@ func TestSchemaColumnTypes(t *testing.T) {
 		"observers.packet_count":          "bigint NOT NULL",
 		"observers.name":                  "text NULL",
 		"observers.iata":                  "text NULL",
-		"observers.battery_mv":            "integer NULL",
+		"observers.battery_mv":            "bigint NULL",
+		"observer_metrics.tx_air_secs":    "bigint NULL",
+		"observer_metrics.rx_air_secs":    "bigint NULL",
+		"observer_metrics.recv_errors":    "bigint NULL",
+		"observer_metrics.battery_mv":     "bigint NULL",
+		"observer_metrics.packets_sent":   "bigint NULL",
+		"observer_metrics.packets_recv":   "bigint NULL",
 		"observers.uptime_secs":           "bigint NULL",
 		"observers.noise_floor":           "double precision NULL",
 		"nodes.last_seen":                 "timestamp with time zone NOT NULL",

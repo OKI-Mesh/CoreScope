@@ -142,7 +142,7 @@ ORDER BY pubkey;
 
 -- name: ListNodeBatteryHistory :many
 -- battery_mv is cast because the IS NOT NULL filter does not narrow the column type for sqlc.
-SELECT timestamp, battery_mv::int AS battery_mv
+SELECT timestamp, battery_mv::bigint AS battery_mv
 FROM observer_metrics
 WHERE observer_id = sqlc.arg(pubkey)::text
   AND battery_mv IS NOT NULL

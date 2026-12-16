@@ -78,7 +78,7 @@ type CreateOrUpdateObserverParams struct {
 	Firmware      pgtype.Text
 	ClientVersion pgtype.Text
 	Radio         pgtype.Text
-	BatteryMv     pgtype.Int4
+	BatteryMv     pgtype.Int8
 	UptimeSecs    pgtype.Int8
 	NoiseFloor    pgtype.Float8
 	CanRelay      pgtype.Bool
@@ -241,7 +241,7 @@ func (q *Queries) ListDistinctObserverIATAs(ctx context.Context) ([]string, erro
 }
 
 const listNodeBatteryHistory = `-- name: ListNodeBatteryHistory :many
-SELECT timestamp, battery_mv::int AS battery_mv
+SELECT timestamp, battery_mv::bigint AS battery_mv
 FROM observer_metrics
 WHERE observer_id = $1::text
   AND battery_mv IS NOT NULL
@@ -256,7 +256,7 @@ type ListNodeBatteryHistoryParams struct {
 
 type ListNodeBatteryHistoryRow struct {
 	Timestamp time.Time
-	BatteryMv int32
+	BatteryMv int64
 }
 
 // battery_mv is cast because the IS NOT NULL filter does not narrow the column type for sqlc.
@@ -533,7 +533,7 @@ type UpdateObserverMetadataIfRetainedParams struct {
 	Firmware      pgtype.Text
 	ClientVersion pgtype.Text
 	Radio         pgtype.Text
-	BatteryMv     pgtype.Int4
+	BatteryMv     pgtype.Int8
 	UptimeSecs    pgtype.Int8
 	NoiseFloor    pgtype.Float8
 	CanRelay      pgtype.Bool

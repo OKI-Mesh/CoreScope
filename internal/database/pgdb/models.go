@@ -380,7 +380,7 @@ type Observer struct {
 	Firmware          pgtype.Text
 	ClientVersion     pgtype.Text
 	Radio             pgtype.Text
-	BatteryMv         pgtype.Int4
+	BatteryMv         pgtype.Int8
 	UptimeSecs        pgtype.Int8
 	NoiseFloor        pgtype.Float8
 	Inactive          bool
@@ -405,12 +405,12 @@ type ObserverMetric struct {
 	ObserverID  string
 	Timestamp   time.Time
 	NoiseFloor  pgtype.Float8
-	TxAirSecs   pgtype.Int4
-	RxAirSecs   pgtype.Int4
-	RecvErrors  pgtype.Int4
-	BatteryMv   pgtype.Int4
-	PacketsSent pgtype.Int4
-	PacketsRecv pgtype.Int4
+	TxAirSecs   pgtype.Int8
+	RxAirSecs   pgtype.Int8
+	RecvErrors  pgtype.Int8
+	BatteryMv   pgtype.Int8
+	PacketsSent pgtype.Int8
+	PacketsRecv pgtype.Int8
 }
 
 type ObserverMetricsHourly struct {
@@ -423,18 +423,18 @@ type ObserverMetricsHourly struct {
 	NoiseFloorMax    pgtype.Float8
 	BatteryMvCount   int32
 	BatteryMvSum     pgtype.Int8
-	BatteryMvMin     pgtype.Int4
-	BatteryMvMax     pgtype.Int4
-	TxAirFirst       pgtype.Int4
-	TxAirLast        pgtype.Int4
-	RxAirFirst       pgtype.Int4
-	RxAirLast        pgtype.Int4
-	RecvErrorsFirst  pgtype.Int4
-	RecvErrorsLast   pgtype.Int4
-	PacketsSentFirst pgtype.Int4
-	PacketsSentLast  pgtype.Int4
-	PacketsRecvFirst pgtype.Int4
-	PacketsRecvLast  pgtype.Int4
+	BatteryMvMin     pgtype.Int8
+	BatteryMvMax     pgtype.Int8
+	TxAirFirst       pgtype.Int8
+	TxAirLast        pgtype.Int8
+	RxAirFirst       pgtype.Int8
+	RxAirLast        pgtype.Int8
+	RecvErrorsFirst  pgtype.Int8
+	RecvErrorsLast   pgtype.Int8
+	PacketsSentFirst pgtype.Int8
+	PacketsSentLast  pgtype.Int8
+	PacketsRecvFirst pgtype.Int8
+	PacketsRecvLast  pgtype.Int8
 }
 
 type ObserverStatsHourly struct {

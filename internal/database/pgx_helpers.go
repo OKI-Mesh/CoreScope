@@ -25,13 +25,20 @@ func toPgFloat8Ptr(v *float64) pgtype.Float8 {
 	return pgtype.Float8{Float64: *v, Valid: true}
 }
 
-// toPgInt4Ptr converts to a 32-bit column. The caller guarantees the value
-// fits; int4Fits checks it where external data enters.
+// toPgInt4Ptr converts to a 32-bit column. The caller guarantees the value fits.
 func toPgInt4Ptr(v *int) pgtype.Int4 {
 	if v == nil {
 		return pgtype.Int4{}
 	}
 	return pgtype.Int4{Int32: int32(*v), Valid: true}
+}
+
+// toPgInt8FromInt converts to a BIGINT column. Every int fits.
+func toPgInt8FromInt(v *int) pgtype.Int8 {
+	if v == nil {
+		return pgtype.Int8{}
+	}
+	return pgtype.Int8{Int64: int64(*v), Valid: true}
 }
 
 func toPgInt8Ptr(v *int64) pgtype.Int8 {
@@ -81,6 +88,15 @@ func fromPgFloat8(v pgtype.Float8) *float64 {
 	return &v.Float64
 }
 
+// fromPgInt8ToInt is nil for NULL.
+func fromPgInt8ToInt(v pgtype.Int8) *int {
+	if !v.Valid {
+		return nil
+	}
+	n := int(v.Int64)
+	return &n
+}
+
 func fromPgInt8(v pgtype.Int8) *int64 {
 	if !v.Valid {
 		return nil
@@ -104,14 +120,6 @@ func fromPgInt4(v pgtype.Int4) *int {
 	}
 	n := int(v.Int32)
 	return &n
-}
-
-func fromPgInt4To64(v pgtype.Int4) *int64 {
-	if !v.Valid {
-		return nil
-	}
-	x := int64(v.Int32)
-	return &x
 }
 
 func utcPtr(v *time.Time) *time.Time {
