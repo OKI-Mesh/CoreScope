@@ -11,8 +11,10 @@ import (
 )
 
 // ResolverRefreshInterval is how often the ingestor reloads the nodes and the
-// stored neighbor links its resolver works from. The links are rebuilt by the
-// analytics service every minute, so a faster pulse would find nothing new.
+// stored neighbor links its resolver works from. The analytics service rebuilds
+// the links every jobs.neighborInterval (15 minutes by default), so a refresh
+// finds new links only once per rebuild; it also picks up nodes the ingestor has
+// added since, which is why it runs more often than the rebuild.
 const ResolverRefreshInterval = 60 * time.Second
 
 // emptyResolver names no hop that is not already unique among no nodes, which is

@@ -40,6 +40,14 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -o /corescope-migrate ./cmd/migrate
 
+# Build the one-time SQLite to Postgres loader. cmd/etl is its own Go module (it
+# pulls in a SQLite driver the other binaries do not need), so it builds from its
+# own directory. It is in the image so the cutover runs from the same image as
+# everything else; remove this step and the COPY below once the last SQLite
+# database has been converted.
+RUN cd cmd/etl && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -ldflags="-s -w" -o /corescope-etl .
+
 # Runtime image
 FROM alpine:3.20
 
@@ -48,7 +56,7 @@ RUN apk add --no-cache mosquitto mosquitto-clients supervisor caddy wget
 WORKDIR /app
 
 # Go binaries
-COPY --from=builder /corescope-server /corescope-ingestor /corescope-analytics /corescope-decrypt /corescope-migrate /app/
+COPY --from=builder /corescope-server /corescope-ingestor /corescope-analytics /corescope-decrypt /corescope-migrate /corescope-etl /app/
 
 # Frontend assets + config
 COPY public/ ./public/
