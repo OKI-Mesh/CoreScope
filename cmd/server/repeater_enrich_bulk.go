@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 // GetRepeaterRelayInfoMap returns a cached pubkey → RepeaterRelayInfo
@@ -87,9 +89,9 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 	type parsedTx struct {
 		t  time.Time
 		ok bool
-		pt int
+		pt types.PayloadType
 	}
-	parseCache := make(map[int]parsedTx, 1<<14)
+	parseCache := make(map[int64]parsedTx, 1<<14)
 	for _, list := range snap {
 		for _, tx := range list {
 			if tx == nil {
@@ -98,11 +100,11 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 			if _, ok := parseCache[tx.ID]; ok {
 				continue
 			}
-			pt := -1
-			if tx.PayloadType != nil {
-				pt = *tx.PayloadType
+			pt := types.PayloadType(1)
+			if tx.PayloadType.Known() {
+				pt = tx.PayloadType
 			}
-			t, ok := parseRelayTS(tx.FirstSeen)
+			t, ok := tx.FirstSeen, true
 			parseCache[tx.ID] = parsedTx{t: t, ok: ok, pt: pt}
 		}
 	}
@@ -128,12 +130,12 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 		// When key looks like a full pubkey (>= 2 hex chars), also fold
 		// in the matching 1-byte raw-prefix bucket to mirror
 		// GetRepeaterRelayInfo's behavior. We dedup by tx ID.
-		var seen map[int]bool
+		var seen map[int64]bool
 		if len(key) >= 2 {
 			prefix := key[:2]
 			if prefix != key {
 				if extra := snap[prefix]; len(extra) > 0 {
-					seen = make(map[int]bool, len(list)+len(extra))
+					seen = make(map[int64]bool, len(list)+len(extra))
 				}
 			}
 		}
@@ -178,14 +180,14 @@ func (s *PacketStore) computeRepeaterRelayInfoMap(windowHours float64) map[strin
 				}
 				if p.t.After(cutoff24h) {
 					info.RelayCount24h++
-					if tx.RouteType != nil && *tx.RouteType == routeTypeFlood {
+					if tx.RouteType == routeTypeFlood {
 						info.UnscopedRelayCount24h++
 					}
 					if p.t.After(cutoff1h) {
 						info.RelayCount1h++
 					}
 				}
-				if info.LastRelayed == "" || tx.FirstSeen > info.LastRelayed {
+				if info.LastRelayed.IsZero() || tx.FirstSeen.After(info.LastRelayed) {
 					info.LastRelayed = tx.FirstSeen
 					if windowHours > 0 && p.t.After(windowCutoff) {
 						info.RelayActive = true
@@ -254,7 +256,7 @@ func (s *PacketStore) computeRepeaterUsefulnessScoreMap() map[string]float64 {
 			if tx == nil {
 				continue
 			}
-			if tx.PayloadType != nil && *tx.PayloadType == payloadTypeAdvert {
+			if tx.PayloadType == payloadTypeAdvert {
 				continue
 			}
 			relayed++

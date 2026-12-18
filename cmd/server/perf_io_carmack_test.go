@@ -2,8 +2,6 @@ package main
 
 import (
 	"bufio"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -56,85 +54,36 @@ cancelled_write_bytes: 1234
 	}
 }
 
-// readIngestorStatsParseCalls is incremented every time
-// readIngestorIOSample performs a full json.Unmarshal of the stats file
-// (i.e. cache miss). Used by the cache test below to assert that
-// repeated calls within the same mtime+size window do NOT re-decode.
-//
-// The hook must be wired up in perf_io.go (Carmack must-fix #2).
-//var readIngestorStatsParseCalls atomic.Int64 — defined in perf_io.go
-
-// TestReadIngestorIOSample_CachesByMtimeSize — Carmack must-fix #2: the
-// underlying file is byte-stable between 1Hz writes; multiple readers
-// (every browser tab on the Perf page) re-decode for nothing. Cache the
-// last decoded sample keyed by (mtime, size); only re-parse when either
-// changes.
-func TestReadIngestorIOSample_CachesByMtimeSize(t *testing.T) {
-	dir := t.TempDir()
-	statsPath := filepath.Join(dir, "ingestor-stats.json")
-	freshAt := time.Now().UTC().Format(time.RFC3339)
-	stub := `{"sampledAt":"` + freshAt + `","tx_inserted":0,"backfillUpdates":{},"procIO":{"readBytesPerSec":1,"writeBytesPerSec":2,"cancelledWriteBytesPerSec":0,"syscallsRead":3,"syscallsWrite":4,"sampledAt":"` + freshAt + `"}}`
-	if err := os.WriteFile(statsPath, []byte(stub), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CORESCOPE_INGESTOR_STATS", statsPath)
-
-	// Reset counter + cache.
-	readIngestorStatsParseCalls.Store(0)
-	resetIngestorIOCache()
+// TestIngestorStats_OneFetchPerTTL: a hot endpoint such as /api/healthz, probed
+// by load balancers many times a second, costs the ingestor one request per TTL.
+func TestIngestorStats_OneFetchPerTTL(t *testing.T) {
+	srv := &Server{}
+	f := serveIngestorStats(t, srv, ioStats(time.Now(), 200))
+	srv.ingestor = f.client(t, time.Minute)
 
 	for i := 0; i < 5; i++ {
-		got := readIngestorIOSample()
-		if got == nil {
-			t.Fatalf("call %d: expected non-nil, got nil", i)
+		if got := srv.ingestorIOSample(t.Context()); got == nil {
+			t.Fatalf("call %d: got nil, want the sample", i)
 		}
 	}
-	got := readIngestorStatsParseCalls.Load()
-	if got != 1 {
-		t.Errorf("expected 1 parse for 5 reads of byte-stable file, got %d", got)
+	if got := f.Requests.Load(); got != 1 {
+		t.Errorf("requests = %d for 5 reads inside the TTL, want 1", got)
 	}
 }
 
-// TestReadIngestorIOSample_CacheInvalidatesOnMtimeChange — companion: as
-// soon as the file changes (writer tick) the cache MUST invalidate.
-func TestReadIngestorIOSample_CacheInvalidatesOnMtimeChange(t *testing.T) {
-	dir := t.TempDir()
-	statsPath := filepath.Join(dir, "ingestor-stats.json")
-	write := func() {
-		freshAt := time.Now().UTC().Format(time.RFC3339)
-		stub := `{"sampledAt":"` + freshAt + `","tx_inserted":0,"backfillUpdates":{},"procIO":{"readBytesPerSec":1,"writeBytesPerSec":2,"cancelledWriteBytesPerSec":0,"syscallsRead":3,"syscallsWrite":4,"sampledAt":"` + freshAt + `"}}`
-		if err := os.WriteFile(statsPath, []byte(stub), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write()
-	t.Setenv("CORESCOPE_INGESTOR_STATS", statsPath)
-	readIngestorStatsParseCalls.Store(0)
-	resetIngestorIOCache()
+// TestIngestorStats_RefetchesAfterTTL: the other half of the contract, once the
+// TTL has passed the next read sees the ingestor's newer sample.
+func TestIngestorStats_RefetchesAfterTTL(t *testing.T) {
+	srv := &Server{}
+	f := serveIngestorStats(t, srv, ioStats(time.Now(), 200))
+	srv.ingestor = f.client(t, 20*time.Millisecond)
 
-	_ = readIngestorIOSample()
-	// Bump mtime by writing again with a new timestamp; sleep ensures
-	// the FS mtime advances (typical 1ns res on Linux but be safe).
-	time.Sleep(10 * time.Millisecond)
-	// Touch with a different size by rewriting fresh content.
-	write()
-	// Force a clearly different mtime by setting it explicitly.
-	future := time.Now().Add(2 * time.Second)
-	if err := os.Chtimes(statsPath, future, future); err != nil {
-		t.Fatal(err)
+	if got := srv.ingestorIOSample(t.Context()); got == nil || got.WriteBytesPerSec != 200 {
+		t.Fatalf("first read = %+v, want writeBytesPerSec 200", got)
 	}
-	_ = readIngestorIOSample()
-	got := readIngestorStatsParseCalls.Load()
-	if got != 2 {
-		t.Errorf("expected 2 parses across an mtime-change, got %d", got)
+	f.Latest.Store(ioStats(time.Now(), 300))
+	time.Sleep(40 * time.Millisecond)
+	if got := srv.ingestorIOSample(t.Context()); got == nil || got.WriteBytesPerSec != 300 {
+		t.Fatalf("read after the TTL = %+v, want writeBytesPerSec 300", got)
 	}
 }
-
-// TestPerfIOEndpoint_IngestorTimestampMatchesSnapshot was removed: it
-// was a hand-flipped-bool tautology. The behaviour it intended to gate
-// (Carmack must-fix #5 — writer captures time.Now() once per tick) is
-// now exercised by TestStatsFileWriter_SampledAtMatchesProcIOSampledAt
-// in cmd/ingestor/stats_file_timestamp_test.go, which drives the real
-// StartStatsFileWriter and asserts byte-equal sampledAt strings on a
-// published stats file. Removed per Kent Beck Gate review
-// pullrequestreview-4254521304.

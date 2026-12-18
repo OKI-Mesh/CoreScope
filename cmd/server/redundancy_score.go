@@ -36,6 +36,8 @@ package main
 import (
 	"math"
 	"strings"
+
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 // redundancyMinWeight is the affinity-weight floor an edge must clear to count
@@ -49,21 +51,21 @@ import (
 // The floor is the weight of exactly one such flimsy edge: a single fresh
 // observation from a single observer, i.e.
 //
-//	Score   = min(1, Count/affinitySaturationCount)·decay = (1/100)·1
-//	Conf    = max(1,|Observers|)/affinityObserverSaturation = 1/3
+//	Score   = min(1, Transmissions/neighbors.SaturationCount)·decay = (1/100)·1
+//	Conf    = max(1,Transmissions)/neighbors.TransmissionSaturation = 1/3
 //	weight  = Score·Conf = (1/100)·(1/3) ≈ 0.00333
 //
-// (see NeighborEdge.Score / .Confidence). Requiring weight to EXCEED this means
-// an edge must carry either more observations or more independent observers
-// than a lone fresh sighting — i.e. real corroboration — before it can mask a
+// (see neighbors.Edge.Score / .Confidence). Requiring weight to EXCEED this means
+// an edge must carry more transmissions than a lone fresh sighting — i.e. real
+// corroboration — before it can mask a
 // cut vertex. Decayed-but-corroborated edges still clear it; lone fresh ones do
 // not. This mirrors the same Score·Confidence signal the Bridge axis weights by.
 //
-// NOTE: this floor is derived from affinitySaturationCount and
-// affinityObserverSaturation — re-evaluate it whenever either affinity-tuning
+// NOTE: this floor is derived from neighbors.SaturationCount and
+// neighbors.TransmissionSaturation — re-evaluate it whenever either affinity-tuning
 // constant changes, or the "one lone fresh sighting" threshold silently shifts
 // (#1762 MINOR-13).
-const redundancyMinWeight = (1.0 / float64(affinitySaturationCount)) / affinityObserverSaturation
+const redundancyMinWeight = (1.0 / float64(neighbors.SaturationCount)) / neighbors.TransmissionSaturation
 
 // ComputeRedundancyScores returns a map pubkey → redundancy (criticality)
 // score in [0, 1] over the undirected graph defined by `edges`. Connectivity

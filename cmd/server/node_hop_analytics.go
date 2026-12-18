@@ -1,8 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/database"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
+	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 // Per-node hop count statistics (issue #1812).
@@ -38,141 +47,8 @@ var (
 	hopTagsScopedAdvert   = []string{"flood", "scoped", "advert"}
 )
 
-// nextPathHop returns the hop string starting after offset pos of a path_json
-// array and the offset after it, or ok=false when no hop is left. path_json
-// is a JSON array of hex hop strings, which carry no escapes, so hops are read
-// between quotes without unmarshalling and without allocating: the scan runs
-// under s.mu.RLock for every observation in the window.
-func nextPathHop(p string, pos int) (hop string, next int, ok bool) {
-	open := strings.IndexByte(p[pos:], '"')
-	if open < 0 {
-		return "", pos, false
-	}
-	start := pos + open + 1
-	n := strings.IndexByte(p[start:], '"')
-	if n < 0 {
-		return "", pos, false
-	}
-	return p[start : start+n], start + n + 1, true
-}
-
-// hopAttributor decides whether a path hop is a given node without using the
-// server resolver's tiebreaks (affinity score, GPS distance, advert count,
-// pubkey order), which always name a winner among colliding prefixes.
-// Candidates are prefixMap.relayCandidates; adjacency is the neighbor graph,
-// which the server loads from the ingestor's neighbor_edges, the same table
-// the ingestor's resolver reads. Caches live for one request.
-type hopAttributor struct {
-	pm    *prefixMap
-	graph *NeighborGraph
-	cands map[string][]string
-	adj   map[string]map[string]struct{}
-	seen  []string
-}
-
-func newHopAttributor(pm *prefixMap, graph *NeighborGraph) *hopAttributor {
-	return &hopAttributor{pm: pm, graph: graph, cands: map[string][]string{}, adj: map[string]map[string]struct{}{}}
-}
-
-// candidates returns the lowercase pubkeys of the relay candidates for a hop.
-// The cache is keyed by the hop as given, so wire-case hops are looked up
-// without lowercasing a copy.
-func (a *hopAttributor) candidates(hop string) []string {
-	c, ok := a.cands[hop]
-	if !ok {
-		for _, n := range a.pm.relayCandidates(hop) {
-			c = append(c, strings.ToLower(n.PublicKey))
-		}
-		a.cands[hop] = c
-	}
-	return c
-}
-
-func (a *hopAttributor) adjacent(anchor, pk string) bool {
-	nbrs, ok := a.adj[anchor]
-	if !ok {
-		nbrs = map[string]struct{}{}
-		if a.graph != nil {
-			for _, e := range a.graph.Neighbors(anchor) {
-				if e.Ambiguous || e.NodeA == "" || e.NodeB == "" {
-					continue
-				}
-				other := e.NodeA
-				if other == anchor {
-					other = e.NodeB
-				}
-				nbrs[other] = struct{}{}
-			}
-		}
-		a.adj[anchor] = nbrs
-	}
-	_, ok = nbrs[pk]
-	return ok
-}
-
-// strictHopAt resolves the hop at index idx of path p the way the ingestor
-// does (cmd/ingestor/path_resolver.go resolvePathWithContext): walking from
-// hop 0, a hop with one candidate resolves to it, a hop with several resolves
-// only when exactly one of them is a graph neighbor of the previous resolved
-// hop (the advert originator for hop 0), and nodes already on the path are
-// excluded. An unresolved hop breaks the chain for the next one.
-//
-// ok is false when p has no hop idx or that hop is not prefix. Otherwise pk is
-// the lowercase pubkey the hop resolves to, or "" when it does not resolve,
-// and end is the offset in p after hop idx.
-func (a *hopAttributor) strictHopAt(p string, idx int, prefix, origin string) (pk string, end int, ok bool) {
-	anchor := origin
-	a.seen = a.seen[:0]
-	if anchor != "" {
-		a.seen = append(a.seen, anchor)
-	}
-	pos := 0
-	for i := 0; i <= idx; i++ {
-		hop, next, found := nextPathHop(p, pos)
-		if !found || (i == idx && !strings.EqualFold(hop, prefix)) {
-			return "", 0, false
-		}
-		pos = next
-		cands := a.candidates(hop)
-		match, survivors := "", 0
-		switch {
-		case len(cands) == 1:
-			if c := cands[0]; !a.onPath(c) {
-				match, survivors = c, 1
-			}
-		case len(cands) > 1 && anchor != "" && a.graph != nil:
-			for _, c := range cands {
-				if !a.onPath(c) && a.adjacent(anchor, c) {
-					match = c
-					survivors++
-				}
-			}
-		}
-		if survivors != 1 {
-			match = ""
-		}
-		if i == idx {
-			return match, pos, true
-		}
-		anchor = match
-		if match != "" {
-			a.seen = append(a.seen, match)
-		}
-	}
-	return "", 0, false
-}
-
-func (a *hopAttributor) onPath(pk string) bool {
-	for _, s := range a.seen {
-		if s == pk {
-			return true
-		}
-	}
-	return false
-}
-
 // computeNodeHopPackets returns one entry per flood packet in txs, first seen
-// after fromISO, that the node forwarded, and how many packets carry the node's
+// after from, that the node forwarded, and how many packets carry the node's
 // prefix at one index without being attributable to it.
 //
 // A packet counts when the node's prefix sits at exactly one index across all
@@ -195,7 +71,7 @@ func (a *hopAttributor) onPath(pk string) bool {
 // packets in the window: a substring test per observation, the hop scan only
 // for observations that contain the node's first prefix byte, and the strict
 // walk only for colliding prefixes.
-func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *prefixMap, graph *NeighborGraph) ([]NodeHopPacket, int) {
+func computeNodeHopPackets(pubkey string, txs []*StoreTx, from time.Time, pm *prefixMap, graph *neighbors.Graph) ([]api.NodeHopPacket, int) {
 	lowerPK := strings.ToLower(pubkey)
 	// Every hop hash of the node, whatever its size, starts with its first
 	// pubkey byte, and path hops are written in upper case
@@ -203,13 +79,13 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *pr
 	// 7 days had a lower-case hex digit), so an observation without that byte
 	// after an opening quote holds no hop of the node.
 	quotedFirstByte := `"` + strings.ToUpper(lowerPK[:2])
-	packets := make([]NodeHopPacket, 0)
+	packets := make([]api.NodeHopPacket, 0)
 	ambiguous := 0
-	attr := newHopAttributor(pm, graph)
+	attr := transmissions.NewHopAttributor(pm.directory, graph)
 	onlyCandidate := map[string]bool{}
 
 	for _, tx := range txs {
-		if tx.RouteType == nil || (*tx.RouteType != RouteFlood && *tx.RouteType != RouteTransportFlood) || tx.FirstSeen <= fromISO {
+		if !tx.RouteType.IsFlood() || (!from.IsZero() && !tx.FirstSeen.After(from)) {
 			continue
 		}
 
@@ -220,7 +96,7 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *pr
 				continue
 			}
 			for i, pos := 0, 0; ; i++ {
-				hop, next, ok := nextPathHop(p, pos)
+				hop, next, ok := packetpath.NextHop(p, pos)
 				if !ok {
 					break
 				}
@@ -250,10 +126,10 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *pr
 			continue
 		}
 
-		advert := tx.PayloadType != nil && *tx.PayloadType == PayloadADVERT
+		advert := tx.PayloadType == types.PayloadADVERT
 		only, known := onlyCandidate[prefix]
 		if !known {
-			cands := attr.candidates(prefix)
+			cands := attr.Candidates(prefix)
 			only = len(cands) == 1 && cands[0] == lowerPK
 			onlyCandidate[prefix] = only
 		}
@@ -264,14 +140,14 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *pr
 
 		tags := hopTagsUnscoped
 		switch {
-		case *tx.RouteType == RouteTransportFlood && advert:
+		case tx.RouteType == types.RouteTransportFlood && advert:
 			tags = hopTagsScopedAdvert
-		case *tx.RouteType == RouteTransportFlood:
+		case tx.RouteType == types.RouteTransportFlood:
 			tags = hopTagsScoped
 		case advert:
 			tags = hopTagsUnscopedAdvert
 		}
-		packets = append(packets, NodeHopPacket{Hash: tx.Hash, Timestamp: tx.FirstSeen, Hops: idx, Tags: tags})
+		packets = append(packets, api.NodeHopPacket{Hash: tx.Hash, Timestamp: types.WireTimeSeconds{Time: tx.FirstSeen}, Hops: idx, Tags: tags})
 	}
 	return packets, ambiguous
 }
@@ -282,7 +158,7 @@ func computeNodeHopPackets(pubkey string, txs []*StoreTx, fromISO string, pm *pr
 // adverts (cmd/ingestor/db.go FromPubkey), and so does this. An observation
 // whose path text equals the previous walked one up to hop idx reuses its
 // result.
-func attributeByNeighbor(attr *hopAttributor, tx *StoreTx, idx int, prefix string, advert bool, origin, lowerPK string) bool {
+func attributeByNeighbor(attr *transmissions.HopAttributor, tx *StoreTx, idx int, prefix string, advert bool, origin, lowerPK string) bool {
 	if !advert {
 		origin = ""
 	}
@@ -290,7 +166,7 @@ func attributeByNeighbor(attr *hopAttributor, tx *StoreTx, idx int, prefix strin
 	walked, pk := "", ""
 	for _, obs := range tx.Observations {
 		if walked == "" || !strings.HasPrefix(obs.PathJSON, walked) {
-			r, end, ok := attr.strictHopAt(obs.PathJSON, idx, prefix, origin)
+			r, end, ok := attr.StrictHopAt(obs.PathJSON, idx, prefix, origin)
 			if !ok {
 				continue
 			}
@@ -309,22 +185,29 @@ func attributeByNeighbor(attr *hopAttributor, tx *StoreTx, idx int, prefix strin
 
 // GetNodeHopAnalytics returns the hop count at this node for every flood packet
 // it forwarded in the last days. Returns nil for an unknown node.
-func (s *PacketStore) GetNodeHopAnalytics(pubkey string, days int) (*NodeHopAnalyticsResponse, error) {
-	node, err := s.db.GetNodeByPubkey(pubkey)
+func (s *PacketStore) GetNodeHopAnalytics(ctx context.Context, pubkey string, days int) (*api.NodeHopAnalyticsResponse, error) {
+	node, err := s.db.GetNodeByPubkey(ctx, pubkey)
+	if errors.Is(err, database.ErrNotFound) {
+		return nil, nil
+	}
 	if err != nil || node == nil {
 		return nil, err
 	}
 
 	now := time.Now()
-	fromISO := now.Add(-time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
+	from := now.Add(-time.Duration(days) * 24 * time.Hour).UTC()
 
 	s.mu.RLock()
 	_, pm := s.getCachedNodesAndPM()
-	packets, ambiguous := computeNodeHopPackets(pubkey, s.packets, fromISO, pm, s.graph.Load())
+	packets, ambiguous := computeNodeHopPackets(pubkey, s.packets, from, pm, s.graph.Load())
 	s.mu.RUnlock()
 
-	return &NodeHopAnalyticsResponse{
-		TimeRange: TimeRangeResp{From: fromISO, To: now.Format(time.RFC3339), Days: days},
+	return &api.NodeHopAnalyticsResponse{
+		TimeRange: api.NodeTimeRange{
+			From: types.WireTimeSeconds{Time: from},
+			To:   types.WireTimeSeconds{Time: now.UTC()},
+			Days: days,
+		},
 		Packets:   packets,
 		Ambiguous: ambiguous,
 	}, nil

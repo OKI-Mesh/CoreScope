@@ -9,12 +9,12 @@ import (
 // TestPacketStoreGraph_ConcurrentReadWrite_NoRace (PR #1208 kent #1)
 // asserts that concurrent readers of s.graph racing with a writer that
 // replaces the pointer don't trip the Go race detector. The PR #1203
-// migration from plain `*NeighborGraph` to `atomic.Pointer[NeighborGraph]`
+// migration from plain `*neighbors.Graph` to `atomic.Pointer[neighbors.Graph]`
 // is what makes this safe — without it, the reader/writer race is a real
 // data race the runtime will flag under `go test -race`.
 //
 // Anti-tautology / mutation verification: revert s.graph to a plain
-// `*NeighborGraph` field (drop atomic.Pointer, use direct assignment
+// `*neighbors.Graph` field (drop atomic.Pointer, use direct assignment
 // `s.graph = g` in ensureNeighborGraph and direct read `s.graph` at the
 // callsites) and this test FAILS under `-race` with a "WARNING: DATA
 // RACE" report on s.graph. Confirmed on a manually-reverted local branch.
@@ -25,8 +25,7 @@ func TestPacketStoreGraph_ConcurrentReadWrite_NoRace(t *testing.T) {
 	store := &PacketStore{}
 
 	// Prime with an initial graph so readers don't all bail on nil.
-	initial := NewNeighborGraph()
-	initial.builtAt = time.Now()
+	initial := graphBuiltAt(time.Now())
 	store.graph.Store(initial)
 
 	var wg sync.WaitGroup
@@ -47,7 +46,7 @@ func TestPacketStoreGraph_ConcurrentReadWrite_NoRace(t *testing.T) {
 					g := store.graph.Load()
 					// Touch a field so the optimizer doesn't elide the load.
 					if g != nil {
-						_ = g.builtAt
+						_ = g.BuiltAt()
 					}
 				}
 			}
@@ -62,8 +61,7 @@ func TestPacketStoreGraph_ConcurrentReadWrite_NoRace(t *testing.T) {
 		defer wg.Done()
 		deadline := time.Now().Add(200 * time.Millisecond)
 		for time.Now().Before(deadline) {
-			g := NewNeighborGraph()
-			g.builtAt = time.Now()
+			g := graphBuiltAt(time.Now())
 			store.graph.Store(g)
 		}
 	}()
