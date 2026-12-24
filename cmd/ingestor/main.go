@@ -466,12 +466,19 @@ func main() {
 		log.Printf("[regions] auto-derived region keys enabled: refreshing every %v, cap %d", interval, cfg.AutoRegionKeysMaxDerived())
 	}
 
-	// Hourly WAL checkpoint to prevent unbounded WAL growth.
+	// Periodic WAL checkpoint to prevent unbounded WAL growth.
 	// TRUNCATE resets the WAL file to zero bytes when all frames are flushed;
 	// if the server's read connection holds frames, remaining pages stay in the
 	// WAL until the next tick. Staggered 30s after startup to avoid competing
 	// with the initial burst of ingest writes.
-	walCheckpointTicker := time.NewTicker(1 * time.Hour)
+	//
+	// Every 5 minutes, not hourly (#257): a TRUNCATE only completes in a moment
+	// with no open read, and the server's background rebuilds hold reads for
+	// minutes at a time. One attempt an hour let the WAL lock in and grow to
+	// 17 GB on prod (incident #256). Each attempt waits at most the 5 s
+	// busy_timeout, so the cost is a short write pause, not a stall.
+	const walCheckpointInterval = 5 * time.Minute
+	walCheckpointTicker := time.NewTicker(walCheckpointInterval)
 	go func() {
 		time.Sleep(30 * time.Second)
 		store.Checkpoint()
@@ -479,7 +486,7 @@ func main() {
 			store.Checkpoint()
 		}
 	}()
-	log.Printf("[db] WAL checkpoint scheduled every 1h")
+	log.Printf("[db] WAL checkpoint scheduled every %v", walCheckpointInterval)
 
 	// Daily planner statistics refresh (#2058), in two parts.
 	//
