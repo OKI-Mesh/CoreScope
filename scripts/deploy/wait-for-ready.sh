@@ -49,6 +49,8 @@ fail() {
 restarts0="$(docker inspect "$container" --format '{{.RestartCount}}' 2>/dev/null)" ||
   fail "container not found"
 started_at="$(docker inspect "$container" --format '{{.State.StartedAt}}' 2>/dev/null)"
+# Never started yet (or unreadable): read the container's whole log.
+[ -n "$started_at" ] || started_at="0001-01-01T00:00:00Z"
 
 start=$(date +%s)
 last_progress=-1
