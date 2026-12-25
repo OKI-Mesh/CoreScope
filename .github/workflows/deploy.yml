@@ -164,6 +164,9 @@ jobs:
       - name: Staging disk-monitor unit tests (issue #1684)
         run: bash scripts/staging/test-disk-monitor.sh
 
+      - name: Deploy readiness-wait unit tests (#127)
+        run: bash scripts/deploy/test-wait-for-ready.sh
+
       - name: QA SQL parameter-binding unit tests (issue #1977)
         run: bash qa/scripts/test-blacklist-sql.sh
 
@@ -941,6 +944,12 @@ jobs:
     # pointing its corescope:dev tag at the CI-built :edge image.
     runs-on: [self-hosted, corescope-dev-offband]
     steps:
+      - name: Check out the readiness wait script
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/deploy
+          sparse-checkout-cone-mode: false
+
       - name: Pull edge image from GHCR
         run: docker pull ghcr.io/oki-mesh/corescope:edge
 
@@ -970,24 +979,13 @@ jobs:
 
       - name: Wait for corescope-dev to be ready
         env:
-          TIMEOUT: ${{ vars.HEALTH_TIMEOUT || '300' }}
+          # Hang guard only, not a startup deadline (#127, #261): see
+          # scripts/deploy/wait-for-ready.sh. The fixed 300 s window failed a
+          # healthy start once the dev DB reached 5.2 GB.
+          MAX_WAIT: ${{ vars.READY_MAX_WAIT || '3600' }}
         run: |
-          start=$(date +%s)
-          while :; do
-            elapsed=$(( $(date +%s) - start ))
-            state=$(docker inspect corescope-dev --format '{{.State.Status}} restarts={{.RestartCount}} health={{if .State.Health}}{{.State.Health.Status}}{{end}}' 2>/dev/null || echo "missing")
-            body=$(docker exec corescope-dev wget -qO- http://localhost:3000/api/healthz 2>/dev/null || true)
-            case "$body" in *'"ready":true'*) echo "ready after ${elapsed}s"; exit 0;; esac
-            case "$state" in exited*|dead*|missing*) echo "container is $state"; docker logs corescope-dev --tail 100; exit 1;; esac
-            [ $((elapsed % 15)) -lt 2 ] && echo "${elapsed}s: $state ${body:-no response}"
-            if [ "$elapsed" -ge "$TIMEOUT" ]; then
-              echo "not ready after ${elapsed}s: $state"
-              docker inspect corescope-dev --format '{{json .State.Health}}'
-              docker logs corescope-dev --tail 100
-              exit 1
-            fi
-            sleep 2
-          done
+          bash "$GITHUB_WORKSPACE/scripts/deploy/wait-for-ready.sh" corescope-dev \
+            "docker exec corescope-dev wget -qO- http://localhost:3000/api/healthz | grep -q '\"ready\":true'"
 
       - name: Smoke test API
         run: |

@@ -27,7 +27,16 @@ jobs:
       LOCAL_TAG: "corescope:prod"     # prod compose references this local tag
       ROLLBACK_KEEP: "3"
       VERSION: ${{ inputs.version }}
+      # Hang guard for the readiness wait (#127). Not a startup deadline: see
+      # scripts/deploy/wait-for-ready.sh.
+      READY_MAX_WAIT: ${{ vars.READY_MAX_WAIT || '3600' }}
     steps:
+      - name: Check out the readiness wait script
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/deploy
+          sparse-checkout-cone-mode: false
+
       - name: Resolve version + pull tagged image
         run: |
           VER="$VERSION"
@@ -76,31 +85,27 @@ jobs:
       - name: Healthcheck (auto-rollback on failure)
         working-directory: /opt/corescope
         run: |
+          # #127: no fixed startup window. Prod's cold start grows with the DB
+          # (~3 min at 8 GB, ~9 min at 50.9 GB); the 120 s, then 300 s/240 s
+          # windows each went stale and rolled back healthy releases (v0.1.2,
+          # v0.3.9). The wait runs until the container's own healthcheck says
+          # healthy and fails only on evidence: container exit, Docker restart,
+          # or a crashed CoreScope process inside it. READY_MAX_WAIT is a hang
+          # guard, not an estimate.
           healthy() {
-            for i in $(seq 1 "$1"); do
-              H="$(docker inspect "$PROD_CONTAINER" --format '{{.State.Health.Status}}' 2>/dev/null || echo starting)"
-              [ "$H" = healthy ] && return 0
-              sleep 1
-            done
-            return 1
+            MAX_WAIT="$READY_MAX_WAIT" bash "$GITHUB_WORKSPACE/scripts/deploy/wait-for-ready.sh" \
+              "$PROD_CONTAINER" \
+              "[ \"\$(docker inspect $PROD_CONTAINER --format '{{.State.Health.Status}}')\" = healthy ]"
           }
-          # #127: prod's ~8 GB meshcore.db cold-start (neighbor-graph load +
-          # hash migration + cache rebuild) takes ~3 min before the container's
-          # own healthcheck flips to "healthy". 120s/90s marked a healthy
-          # release as failed and rolled back (v0.1.2). Windows sized to prod's
-          # real cold-start with margin — do NOT tune down without measuring a
-          # prod-scale boot. (Dev/offband boots in seconds only because its DB
-          # is ~25 MB and unseeded; it is not representative of prod startup.)
-          if healthy 300; then
+          if healthy; then
             echo "✅ Prod healthy on $VER"
           else
-            echo "❌ Prod unhealthy on $VER after 300s"
-            docker logs "$PROD_CONTAINER" --tail 50 || true
+            echo "❌ Prod failed to start on $VER"
             if [ "${HAVE_ROLLBACK:-false}" = "true" ]; then
               echo "↩️ ROLLING BACK to corescope:rollback-$STAMP"
               docker tag "corescope:rollback-$STAMP" "$LOCAL_TAG"
               docker compose up -d "$PROD_CONTAINER"
-              if healthy 240; then
+              if healthy; then
                 echo "↩️ Rolled back to previous image (healthy). Failing the job so the bad release is visible."
               else
                 echo "🚨 Rollback ALSO unhealthy — manual intervention required on deadbeef."
