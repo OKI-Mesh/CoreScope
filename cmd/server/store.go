@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"math"
 	"runtime"
@@ -19,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/analyticsapi"
@@ -4317,9 +4318,22 @@ func (s *PacketStore) evictStaleInternal(rpBatch map[int64][]string) int {
 	}
 	s.distPaths = newDistPaths
 
+	// s.packets is sorted by FirstSeen, so everything left in memory is at or
+	// after the newest packet evicted. Read it before the copy below
+	// overwrites the evicted slots.
+	evictedThrough := s.packets[cutoffIdx-1].FirstSeen
+
 	// Trim packets slice
 	n := copy(s.packets, s.packets[cutoffIdx:])
 	s.packets = s.packets[:n]
+
+	// Memory no longer holds the window back to oldestLoaded: move the
+	// boundary up so QueryPackets sends queries reaching before it to the
+	// database instead of silently answering from a truncated set. While the
+	// background loader is still filling older chunks it owns the boundary.
+	if (s.hotStartupHours <= 0 || s.backgroundLoadDone.Load()) && evictedThrough.After(s.oldestLoaded) {
+		s.oldestLoaded = evictedThrough
+	}
 	s.totalObs -= evictedObs
 
 	evictCount := cutoffIdx

@@ -366,11 +366,19 @@ func (s *PacketStore) LoadChunked(ctx context.Context, chunkSize int) error {
 	// fixture seeds the grouped-packet row with id=0).
 	var cursorID int64 = firstChunkCursor
 
+	// windowCapped is true when the memory cap, not the retention window,
+	// decided where the walk starts; firstLoadedFirstSeen is then the
+	// first_seen of the lowest-id packet loaded, which bounds the complete
+	// part of the window (see the oldestLoaded assignment below).
+	windowCapped := false
+	var firstLoadedFirstSeen time.Time
+
 	if maxPackets > 0 {
 		nthID, err := s.db.NthNewestTransmissionID(ctx, since, maxPackets)
 		switch {
 		case err == nil:
 			cursorID = nthID - 1
+			windowCapped = true
 		case errors.Is(err, database.ErrNotFound):
 		default:
 			return fmt.Errorf("find newest-window start: %w", err)
@@ -401,6 +409,9 @@ func (s *PacketStore) LoadChunked(ctx context.Context, chunkSize int) error {
 		}
 		if len(txs) == 0 {
 			break
+		}
+		if chunkIdx == 0 {
+			firstLoadedFirstSeen = txs[0].FirstSeen
 		}
 		ids := make([]int64, len(txs))
 		for i, t := range txs {
@@ -456,7 +467,24 @@ func (s *PacketStore) LoadChunked(ctx context.Context, chunkSize int) error {
 	if s.hotStartupHours > 0 && since != nil {
 		s.oldestLoaded = *since
 	} else if len(s.packets) > 0 {
-		s.oldestLoaded = s.packets[0].FirstSeen
+		// oldestLoaded is the start of the window memory holds COMPLETELY,
+		// because QueryPackets sends any query reaching before it to the
+		// database. The smallest first_seen alone is not that: the load
+		// admits packets by last_seen, so a packet first heard months ago
+		// and heard again today is loaded with its old first_seen and would
+		// push the boundary back to when it was first heard, claiming a
+		// window memory does not have. Every packet with first_seen at or
+		// after the retention cutoff has last_seen at or after it too, so
+		// the cutoff is the true start. When the memory cap cut the walk
+		// short, the oldest packet it kept is the start if that is later.
+		oldest := s.packets[0].FirstSeen
+		if since != nil && since.After(oldest) {
+			oldest = *since
+		}
+		if windowCapped && firstLoadedFirstSeen.After(oldest) {
+			oldest = firstLoadedFirstSeen
+		}
+		s.oldestLoaded = oldest
 	}
 	s.loaded = true
 	s.mu.Unlock()
