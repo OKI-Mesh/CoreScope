@@ -488,39 +488,29 @@ func main() {
 	}()
 	log.Printf("[db] WAL checkpoint scheduled every %v", walCheckpointInterval)
 
-	// Daily planner statistics refresh (#2058), in two parts.
+	// Planner statistics (#2058), in two parts.
 	//
-	// The routine refresh is staggered 2 minutes past startup for the same reason
-	// as the checkpoint above: it takes the write lock, and by then the initial
-	// ingest burst has passed, so it also sees the rows that burst added.
+	// At start, statistics are built only on a database that has never been
+	// analyzed (Store.EnsurePlannerStats, which also carries what that costs). A
+	// restart finds sqlite_stat1 already in the file and skips it.
 	//
-	// The build in front of it deliberately does compete with that burst, because
-	// a database with no statistics at all has nothing better to offer the queries
-	// arriving in those 2 minutes. It only runs once per database; see
-	// Store.EnsurePlannerStats, which also carries what that costs.
-	//
-	// Bounded by analysis_limit either way, so neither grows with the file the way
-	// an unbounded ANALYZE does: 2.0s against 242.9s on a 9.4 GB database, both
-	// timed warm. Cold, on a first start, it is 3m43.9s.
+	// The routine refresh runs every 24h and NOT at start (#265). It used to also
+	// run 2 minutes after every start; ANALYZE holds the single write connection
+	// for its whole run, and on prod's 50.9 GB database with a cold cache that
+	// stalled all ingest writes for over 13 minutes on every deploy (Incident
+	// #264). Bounded by analysis_limit: 2.0s warm, 3m43.9s cold on 9.4 GB.
 	{
 		analysisLimit := cfg.AnalysisLimit()
 		if analysisLimit < 0 {
 			log.Printf("[analyze] planner statistics refresh disabled (db.analysisLimit=%d)", analysisLimit)
 		} else {
 			analyzeTicker := time.NewTicker(24 * time.Hour)
-			go func() {
-				// Before the stagger, and only on a database that has never been
-				// analyzed: the stagger is a 2 minute window in which the first
-				// query would otherwise run on no statistics at all. A restart
-				// finds sqlite_stat1 already in the file and skips this.
-				store.EnsurePlannerStats(analysisLimit)
-				time.Sleep(2 * time.Minute)
-				store.RefreshPlannerStats(analysisLimit)
-				for range analyzeTicker.C {
-					store.RefreshPlannerStats(analysisLimit)
-				}
-			}()
-			log.Printf("[analyze] planner statistics refresh scheduled every 24h (analysis_limit=%d)", analysisLimit)
+			go runPlannerStatsSchedule(
+				func() bool { return store.EnsurePlannerStats(analysisLimit) },
+				func() bool { return store.RefreshPlannerStats(analysisLimit) },
+				analyzeTicker.C,
+			)
+			log.Printf("[analyze] planner statistics refresh scheduled every 24h, first in 24h; none at start (analysis_limit=%d)", analysisLimit)
 		}
 	}
 
