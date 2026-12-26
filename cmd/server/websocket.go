@@ -296,28 +296,57 @@ type Poller struct {
 	store    *PacketStore // optional: if set, new transmissions are ingested into memory
 	interval time.Duration
 	stop     chan struct{}
+
+	// cursorsSet says SetCursors was called; startTxID and startObsID are then
+	// the ids Start follows the database from.
+	cursorsSet bool
+	startTxID  int64
+	startObsID int64
 }
 
 func NewPoller(db *database.DB, store *PacketStore, hub *Hub, interval time.Duration) *Poller {
 	return &Poller{db: db, hub: hub, store: store, interval: interval, stop: make(chan struct{})}
 }
 
-func (p *Poller) Start(ctx context.Context) {
-	lastID := p.store.MaxTransmissionID()
-	lastObsID := p.store.MaxObservationID()
+// SetCursors makes Start follow the database from the given transmission and
+// observation ids. Call it before Start, with the database's newest ids as read
+// before the startup load began: the load brings in everything up to them and
+// the poller everything after.
+//
+// Without it Start follows from the newest ids the store holds when it runs,
+// and Start runs as soon as the first chunk of the load is merged, while the
+// store holds only part of the window. The poller then replays every
+// transmission between that partial maximum and the database tip, 100 a tick,
+// reading rows from the database that the load already read or that fall
+// outside the retention window, and appending those to the end of the packet
+// slice, which eviction expects to be sorted oldest first.
+func (p *Poller) SetCursors(txID, obsID int64) {
+	p.cursorsSet = true
+	p.startTxID = txID
+	p.startObsID = obsID
+}
 
-	if lastID == 0 {
-		if id, err := p.db.GetMaxTransmissionID(ctx); err != nil {
-			log.Printf("[poller] max transmission id: %v", err)
-		} else {
-			lastID = id
+func (p *Poller) Start(ctx context.Context) {
+	var lastID, lastObsID int64
+	if p.cursorsSet {
+		lastID, lastObsID = p.startTxID, p.startObsID
+	} else {
+		lastID = p.store.MaxTransmissionID()
+		lastObsID = p.store.MaxObservationID()
+
+		if lastID == 0 {
+			if id, err := p.db.GetMaxTransmissionID(ctx); err != nil {
+				log.Printf("[poller] max transmission id: %v", err)
+			} else {
+				lastID = id
+			}
 		}
-	}
-	if lastObsID == 0 {
-		if id, err := p.db.GetMaxObservationID(ctx); err != nil {
-			log.Printf("[poller] max observation id: %v", err)
-		} else {
-			lastObsID = id
+		if lastObsID == 0 {
+			if id, err := p.db.GetMaxObservationID(ctx); err != nil {
+				log.Printf("[poller] max observation id: %v", err)
+			} else {
+				lastObsID = id
+			}
 		}
 	}
 	log.Printf("[poller] starting from transmission ID %d, obs ID %d, interval %v", lastID, lastObsID, p.interval)

@@ -248,6 +248,19 @@ func main() {
 	// The pre-#1811 code spawned a late-reader unconditionally, which
 	// leaked a goroutine forever after the select had already drained
 	// the channel. See PR #1811 adv #1.
+
+	// The poller follows the database from its newest ids as they stand before
+	// the load starts: the load brings in everything up to them, the poller
+	// everything after. Starting it from the ids the store holds once the first
+	// chunk is merged would replay the rest of the window through the poller.
+	// When the ids cannot be read the poller falls back to that behaviour.
+	pollTxID, txErr := db.GetMaxTransmissionID(ctx)
+	pollObsID, obsErr := db.GetMaxObservationID(ctx)
+	pollCursorsKnown := txErr == nil && obsErr == nil
+	if !pollCursorsKnown {
+		log.Printf("[poller] cannot read the database tip before the load (tx: %v, obs: %v); following from the store's ids", txErr, obsErr)
+	}
+
 	loadErrCh := make(chan error, 1)
 	go func() {
 		loadErrCh <- store.RunStartupLoad(ctx, chunkSize)
@@ -376,6 +389,9 @@ func main() {
 	// Start the database poller for WebSocket broadcast
 	poller := NewPoller(db, store, hub, time.Duration(pollMs)*time.Millisecond)
 	poller.store = store
+	if pollCursorsKnown {
+		poller.SetCursors(pollTxID, pollObsID)
+	}
 	go poller.Start(ctx)
 
 	// Start periodic eviction
