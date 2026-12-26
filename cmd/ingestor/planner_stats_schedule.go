@@ -31,17 +31,39 @@ func nextPlannerStatsRefresh(now time.Time) time.Time {
 	return slot
 }
 
+// plannerStatsMaxSleep bounds each sleep so the wall clock is re-read at least
+// hourly. time.Sleep runs on the monotonic clock, which stops during a VM
+// suspend and ignores NTP steps; one 7-day sleep could wake far from the slot.
+const plannerStatsMaxSleep = time.Hour
+
 // plannerStatsTicks sends on the returned channel at each refresh slot. It
 // never closes; the receiver runs for the life of the process.
 func plannerStatsTicks() <-chan time.Time {
 	ch := make(chan time.Time)
-	go func() {
-		for {
-			time.Sleep(time.Until(nextPlannerStatsRefresh(time.Now())))
-			ch <- time.Now()
-		}
-	}()
+	go plannerStatsTickLoop(time.Now, time.Sleep, ch)
 	return ch
+}
+
+// plannerStatsTickLoop fires each slot at most once. It holds the slot it is
+// waiting for and advances it only after firing, so a wall clock stepped
+// backward (by NTP, mid-sleep or mid-refresh) cannot make it recompute and
+// re-fire the slot it just ran: that would be a second 15 minute ANALYZE
+// back to back.
+func plannerStatsTickLoop(now func() time.Time, sleep func(time.Duration), ch chan<- time.Time) {
+	slot := nextPlannerStatsRefresh(now())
+	for {
+		t := now()
+		if t.Before(slot) {
+			d := slot.Sub(t)
+			if d > plannerStatsMaxSleep {
+				d = plannerStatsMaxSleep
+			}
+			sleep(d)
+			continue
+		}
+		ch <- t
+		slot = nextPlannerStatsRefresh(slot)
+	}
 }
 
 // runPlannerStatsSchedule drives planner statistics (#2058, #265).
