@@ -612,39 +612,50 @@ func (q *Queries) ListNodeLocationsByKeys(ctx context.Context, keys []string) ([
 }
 
 const listNodes = `-- name: ListNodes :many
-SELECT n.id, n.public_key, n.name, n.role, n.lat, n.lon, n.last_seen, n.first_seen, n.advert_count, n.foreign_advert, n.default_scope, n.multibyte_sup, n.multibyte_evidence, n.configured_scope, n.configured_scope_at, n.battery_mv, n.temperature_c
-FROM nodes_with_telemetry n
-WHERE ($1::text IS NULL OR n.role = $1::text)
-  AND ($2::text IS NULL
-       OR strpos(lower(n.name), lower($2::text)) > 0)
-  AND ($3::timestamptz IS NULL OR n.first_seen <= $3::timestamptz)
-  AND ($4::timestamptz IS NULL OR n.last_seen > $4::timestamptz)
-  AND (COALESCE(cardinality($5::text[]), 0) = 0
-       OR EXISTS (
-            -- #1143: from_pubkey is the indexed column set at ingest for ADVERT rows
+WITH page AS (
+    SELECT n.id
+    FROM nodes n
+    WHERE ($2::text IS NULL OR n.role = $2::text)
+      AND ($3::text IS NULL
+           OR strpos(lower(n.name), lower($3::text)) > 0)
+      AND ($4::timestamptz IS NULL OR n.first_seen <= $4::timestamptz)
+      AND ($5::timestamptz IS NULL OR n.last_seen > $5::timestamptz)
+      AND (COALESCE(cardinality($6::text[]), 0) = 0
+           OR EXISTS (
+                -- #1143: from_pubkey is the indexed column set at ingest for ADVERT rows
+                SELECT 1
+                FROM transmissions t
+                JOIN observations o ON o.transmission_id = t.id
+                JOIN observers obs ON obs.id = o.observer_idx
+                WHERE t.from_pubkey = n.public_key
+                  AND t.payload_type = 4
+                  AND obs.iata = ANY($6::text[])
+           ))
+      AND n.public_key <> ALL(COALESCE($7::text[], '{}'))
+      AND NOT EXISTS (
             SELECT 1
-            FROM transmissions t
-            JOIN observations o ON o.transmission_id = t.id
-            JOIN observers obs ON obs.id = o.observer_idx
-            WHERE t.from_pubkey = n.public_key
-              AND t.payload_type = 4
-              AND obs.iata = ANY($5::text[])
-       ))
-  AND n.public_key <> ALL(COALESCE($6::text[], '{}'))
-  AND NOT EXISTS (
-        SELECT 1
-        FROM unnest(COALESCE($7::text[], '{}')) AS hp(prefix)
-        WHERE starts_with(lower(COALESCE(n.name, '')), lower(hp.prefix))
-  )
+            FROM unnest(COALESCE($8::text[], '{}')) AS hp(prefix)
+            WHERE starts_with(lower(COALESCE(n.name, '')), lower(hp.prefix))
+      )
+    ORDER BY
+        CASE WHEN $1::text = 'name' THEN n.name END ASC NULLS FIRST,
+        CASE WHEN $1::text = 'packetCount' THEN n.advert_count END DESC NULLS LAST,
+        CASE WHEN $1::text NOT IN ('name', 'packetCount') THEN n.last_seen END DESC,
+        n.public_key ASC
+    LIMIT $10 OFFSET $9
+)
+SELECT v.id, v.public_key, v.name, v.role, v.lat, v.lon, v.last_seen, v.first_seen, v.advert_count, v.foreign_advert, v.default_scope, v.multibyte_sup, v.multibyte_evidence, v.configured_scope, v.configured_scope_at, v.battery_mv, v.temperature_c
+FROM nodes_with_telemetry v
+WHERE v.id = ANY(ARRAY(SELECT page.id FROM page))
 ORDER BY
-    CASE WHEN $8::text = 'name' THEN n.name END ASC NULLS FIRST,
-    CASE WHEN $8::text = 'packetCount' THEN n.advert_count END DESC NULLS LAST,
-    CASE WHEN $8::text NOT IN ('name', 'packetCount') THEN n.last_seen END DESC,
-    n.public_key ASC
-LIMIT $10 OFFSET $9
+    CASE WHEN $1::text = 'name' THEN v.name END ASC NULLS FIRST,
+    CASE WHEN $1::text = 'packetCount' THEN v.advert_count END DESC NULLS LAST,
+    CASE WHEN $1::text NOT IN ('name', 'packetCount') THEN v.last_seen END DESC,
+    v.public_key ASC
 `
 
 type ListNodesParams struct {
+	Sort           string
 	Role           pgtype.Text
 	Search         pgtype.Text
 	Before         pgtype.Timestamptz
@@ -652,7 +663,6 @@ type ListNodesParams struct {
 	Regions        []string
 	ExcludeKeys    []string
 	HiddenPrefixes []string
-	Sort           string
 	RowOffset      int32
 	RowLimit       int32
 }
@@ -660,8 +670,13 @@ type ListNodesParams struct {
 // Filtered, sorted, paged node list. NULL filter = not applied.
 // sort: 'name', 'packetCount', anything else = last_seen.
 // NULLS clauses keep the long-standing ordering (NULLs smallest).
+// The page is chosen from the plain nodes table first; only those rows are then
+// read through nodes_with_telemetry. Selecting the view directly computed its
+// battery, temperature and declared-region lookups for every row up to
+// offset + limit, so each page cost more than the one before it.
 func (q *Queries) ListNodes(ctx context.Context, arg ListNodesParams) ([]NodesWithTelemetry, error) {
 	rows, err := q.db.Query(ctx, listNodes,
+		arg.Sort,
 		arg.Role,
 		arg.Search,
 		arg.Before,
@@ -669,7 +684,6 @@ func (q *Queries) ListNodes(ctx context.Context, arg ListNodesParams) ([]NodesWi
 		arg.Regions,
 		arg.ExcludeKeys,
 		arg.HiddenPrefixes,
-		arg.Sort,
 		arg.RowOffset,
 		arg.RowLimit,
 	)

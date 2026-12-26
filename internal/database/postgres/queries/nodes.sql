@@ -109,36 +109,50 @@ LIMIT 1;
 -- Filtered, sorted, paged node list. NULL filter = not applied.
 -- sort: 'name', 'packetCount', anything else = last_seen.
 -- NULLS clauses keep the long-standing ordering (NULLs smallest).
-SELECT n.*
-FROM nodes_with_telemetry n
-WHERE (sqlc.narg(role)::text IS NULL OR n.role = sqlc.narg(role)::text)
-  AND (sqlc.narg(search)::text IS NULL
-       OR strpos(lower(n.name), lower(sqlc.narg(search)::text)) > 0)
-  AND (sqlc.narg(before)::timestamptz IS NULL OR n.first_seen <= sqlc.narg(before)::timestamptz)
-  AND (sqlc.narg(heard_since)::timestamptz IS NULL OR n.last_seen > sqlc.narg(heard_since)::timestamptz)
-  AND (COALESCE(cardinality(sqlc.narg(regions)::text[]), 0) = 0
-       OR EXISTS (
-            -- #1143: from_pubkey is the indexed column set at ingest for ADVERT rows
+-- The page is chosen from the plain nodes table first; only those rows are then
+-- read through nodes_with_telemetry. Selecting the view directly computed its
+-- battery, temperature and declared-region lookups for every row up to
+-- offset + limit, so each page cost more than the one before it.
+WITH page AS (
+    SELECT n.id
+    FROM nodes n
+    WHERE (sqlc.narg(role)::text IS NULL OR n.role = sqlc.narg(role)::text)
+      AND (sqlc.narg(search)::text IS NULL
+           OR strpos(lower(n.name), lower(sqlc.narg(search)::text)) > 0)
+      AND (sqlc.narg(before)::timestamptz IS NULL OR n.first_seen <= sqlc.narg(before)::timestamptz)
+      AND (sqlc.narg(heard_since)::timestamptz IS NULL OR n.last_seen > sqlc.narg(heard_since)::timestamptz)
+      AND (COALESCE(cardinality(sqlc.narg(regions)::text[]), 0) = 0
+           OR EXISTS (
+                -- #1143: from_pubkey is the indexed column set at ingest for ADVERT rows
+                SELECT 1
+                FROM transmissions t
+                JOIN observations o ON o.transmission_id = t.id
+                JOIN observers obs ON obs.id = o.observer_idx
+                WHERE t.from_pubkey = n.public_key
+                  AND t.payload_type = 4
+                  AND obs.iata = ANY(sqlc.narg(regions)::text[])
+           ))
+      AND n.public_key <> ALL(COALESCE(sqlc.narg(exclude_keys)::text[], '{}'))
+      AND NOT EXISTS (
             SELECT 1
-            FROM transmissions t
-            JOIN observations o ON o.transmission_id = t.id
-            JOIN observers obs ON obs.id = o.observer_idx
-            WHERE t.from_pubkey = n.public_key
-              AND t.payload_type = 4
-              AND obs.iata = ANY(sqlc.narg(regions)::text[])
-       ))
-  AND n.public_key <> ALL(COALESCE(sqlc.narg(exclude_keys)::text[], '{}'))
-  AND NOT EXISTS (
-        SELECT 1
-        FROM unnest(COALESCE(sqlc.narg(hidden_prefixes)::text[], '{}')) AS hp(prefix)
-        WHERE starts_with(lower(COALESCE(n.name, '')), lower(hp.prefix))
-  )
+            FROM unnest(COALESCE(sqlc.narg(hidden_prefixes)::text[], '{}')) AS hp(prefix)
+            WHERE starts_with(lower(COALESCE(n.name, '')), lower(hp.prefix))
+      )
+    ORDER BY
+        CASE WHEN @sort::text = 'name' THEN n.name END ASC NULLS FIRST,
+        CASE WHEN @sort::text = 'packetCount' THEN n.advert_count END DESC NULLS LAST,
+        CASE WHEN @sort::text NOT IN ('name', 'packetCount') THEN n.last_seen END DESC,
+        n.public_key ASC
+    LIMIT @row_limit OFFSET @row_offset
+)
+SELECT v.*
+FROM nodes_with_telemetry v
+WHERE v.id = ANY(ARRAY(SELECT page.id FROM page))
 ORDER BY
-    CASE WHEN @sort::text = 'name' THEN n.name END ASC NULLS FIRST,
-    CASE WHEN @sort::text = 'packetCount' THEN n.advert_count END DESC NULLS LAST,
-    CASE WHEN @sort::text NOT IN ('name', 'packetCount') THEN n.last_seen END DESC,
-    n.public_key ASC
-LIMIT @row_limit OFFSET @row_offset;
+    CASE WHEN @sort::text = 'name' THEN v.name END ASC NULLS FIRST,
+    CASE WHEN @sort::text = 'packetCount' THEN v.advert_count END DESC NULLS LAST,
+    CASE WHEN @sort::text NOT IN ('name', 'packetCount') THEN v.last_seen END DESC,
+    v.public_key ASC;
 
 -- name: CountNodes :one
 -- Same filters as ListNodes. Keep the two WHERE clauses in sync.
