@@ -80,6 +80,13 @@ GROUP BY 1
 ORDER BY count(*) DESC, 1;
 
 -- name: ListScopeAuditHops :many
+-- The prefixes are joined as a set. Testing them with `hop_prefixes && array` and
+-- `hop = ANY(array)` is not equivalent in cost: `&&` compares the two arrays element
+-- by element, and the planner prices it as one cheap call, so with thousands of
+-- prefixes it picks a plan that runs that comparison on every observation of the
+-- window (seven days took over half an hour on 8.8 million observations). A join
+-- against unnest() is hashed whatever the plan type, and returns the same rows: a
+-- hop equal to one of the prefixes is exactly an overlap.
 SELECT DISTINCT t.id AS transmission_id,
        h.hop::text AS hop,
        t.scope_name,
@@ -88,9 +95,8 @@ SELECT DISTINCT t.id AS transmission_id,
 FROM transmissions t
 JOIN observations o ON o.transmission_id = t.id
 CROSS JOIN LATERAL unnest(o.hop_prefixes) AS h(hop)
+JOIN unnest(sqlc.arg(prefixes)::text[]) AS p(prefix) ON p.prefix = h.hop
 WHERE t.first_seen >= sqlc.arg(since)
   AND t.route_type = ANY(sqlc.arg(route_types)::int[])
-  AND o.hop_prefixes && sqlc.arg(prefixes)::text[]
   AND length(h.hop) >= sqlc.arg(min_hop_len)::int
-  AND h.hop = ANY(sqlc.arg(prefixes)::text[])
-  ORDER BY transmission_id, hop;
+ORDER BY transmission_id, hop;

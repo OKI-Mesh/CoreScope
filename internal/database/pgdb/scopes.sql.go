@@ -156,18 +156,17 @@ SELECT DISTINCT t.id AS transmission_id,
 FROM transmissions t
 JOIN observations o ON o.transmission_id = t.id
 CROSS JOIN LATERAL unnest(o.hop_prefixes) AS h(hop)
-WHERE t.first_seen >= $1
-  AND t.route_type = ANY($2::int[])
-  AND o.hop_prefixes && $3::text[]
+JOIN unnest($1::text[]) AS p(prefix) ON p.prefix = h.hop
+WHERE t.first_seen >= $2
+  AND t.route_type = ANY($3::int[])
   AND length(h.hop) >= $4::int
-  AND h.hop = ANY($3::text[])
-  ORDER BY transmission_id, hop
+ORDER BY transmission_id, hop
 `
 
 type ListScopeAuditHopsParams struct {
+	Prefixes   []string
 	Since      time.Time
 	RouteTypes []int32
-	Prefixes   []string
 	MinHopLen  int32
 }
 
@@ -179,11 +178,18 @@ type ListScopeAuditHopsRow struct {
 	FirstSeen      time.Time
 }
 
+// The prefixes are joined as a set. Testing them with `hop_prefixes && array` and
+// `hop = ANY(array)` is not equivalent in cost: `&&` compares the two arrays element
+// by element, and the planner prices it as one cheap call, so with thousands of
+// prefixes it picks a plan that runs that comparison on every observation of the
+// window (seven days took over half an hour on 8.8 million observations). A join
+// against unnest() is hashed whatever the plan type, and returns the same rows: a
+// hop equal to one of the prefixes is exactly an overlap.
 func (q *Queries) ListScopeAuditHops(ctx context.Context, arg ListScopeAuditHopsParams) ([]ListScopeAuditHopsRow, error) {
 	rows, err := q.db.Query(ctx, listScopeAuditHops,
+		arg.Prefixes,
 		arg.Since,
 		arg.RouteTypes,
-		arg.Prefixes,
 		arg.MinHopLen,
 	)
 	if err != nil {
