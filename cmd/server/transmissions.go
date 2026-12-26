@@ -2,8 +2,9 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -31,7 +32,7 @@ type LivePacket struct {
 	PathJSON         *string            `json:"path_json"`
 	Direction        *string            `json:"direction"`
 	ScopeName        *string            `json:"scope_name"`
-	ParsedPath       []string           `json:"_parsedPath"`
+	ParsedPath       []string           `json:"_parsedPath,omitempty"`
 	ResolvedPath     []*string          `json:"resolved_path,omitzero"`
 }
 
