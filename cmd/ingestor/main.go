@@ -494,23 +494,25 @@ func main() {
 	// analyzed (Store.EnsurePlannerStats, which also carries what that costs). A
 	// restart finds sqlite_stat1 already in the file and skips it.
 	//
-	// The routine refresh runs every 24h and NOT at start (#265). It used to also
-	// run 2 minutes after every start; ANALYZE holds the single write connection
-	// for its whole run, and on prod's 50.9 GB database with a cold cache that
-	// stalled all ingest writes for over 13 minutes on every deploy (Incident
-	// #264). Bounded by analysis_limit: 2.0s warm, 3m43.9s cold on 9.4 GB.
+	// The routine refresh runs weekly at a fixed UTC slot and NOT at start
+	// (#265). It used to run 2 minutes after every start and then every 24h;
+	// ANALYZE holds the single write connection for its whole run, and on prod's
+	// 50.9 GB database with a cold cache that stalled all ingest writes for 13 to
+	// 16 minutes on every deploy and every day (Incident #264). See
+	// planner_stats_schedule.go for the slot. Bounded by analysis_limit.
 	{
 		analysisLimit := cfg.AnalysisLimit()
 		if analysisLimit < 0 {
 			log.Printf("[analyze] planner statistics refresh disabled (db.analysisLimit=%d)", analysisLimit)
 		} else {
-			analyzeTicker := time.NewTicker(24 * time.Hour)
 			go runPlannerStatsSchedule(
 				func() bool { return store.EnsurePlannerStats(analysisLimit) },
 				func() bool { return store.RefreshPlannerStats(analysisLimit) },
-				analyzeTicker.C,
+				plannerStatsTicks(),
 			)
-			log.Printf("[analyze] planner statistics refresh scheduled every 24h, first in 24h; none at start (analysis_limit=%d)", analysisLimit)
+			log.Printf("[analyze] planner statistics refresh weekly, %s %02d:00 UTC, next %s; none at start (analysis_limit=%d)",
+				plannerStatsRefreshWeekday, plannerStatsRefreshHourUTC,
+				nextPlannerStatsRefresh(time.Now()).Format(time.RFC3339), analysisLimit)
 		}
 	}
 
