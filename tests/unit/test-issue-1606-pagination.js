@@ -39,6 +39,19 @@ function loadInCtx(ctx, file) {
   for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
 }
 
+// nodes.js now pages through the shared app.js fetchAllNodes() helper (parallel
+// paging lives there). app.js drags in the whole SPA shell, so only that one
+// function is evaluated; it resolves `api` from the sandbox at call time, so
+// the per-test api() stubs below still drive it.
+function loadFetchAllNodes(ctx) {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'public/app.js'), 'utf8');
+  const start = src.indexOf('async function fetchAllNodes(');
+  assert.ok(start >= 0, 'fetchAllNodes not found in public/app.js');
+  const end = src.indexOf('\n}\n', start);
+  assert.ok(end > start, 'end of fetchAllNodes not found');
+  vm.runInContext(src.slice(start, end + 3), ctx);
+}
+
 function makeSandbox() {
   const ctx = {
     window: { addEventListener: () => {}, dispatchEvent: () => {} },
@@ -145,6 +158,7 @@ function makeNodesEnv(totalNodes, serverCap) {
   ctx.registerPage = (name, handlers) => { pageMod = handlers; };
 
   const repoRoot = path.resolve(REPO_ROOT);
+  loadFetchAllNodes(ctx);
   loadInCtx(ctx, path.join(repoRoot, 'public/nodes.js'));
 
   return { ctx, pageMod: () => pageMod, apiCalls, fixtureTotal: fixture.length };
@@ -233,6 +247,7 @@ test('B1: after api() throws mid-pagination, _allNodes resets so next call refet
   ctx.debouncedOnWS = () => () => {};
   let pageMod = null;
   ctx.registerPage = (name, handlers) => { pageMod = handlers; };
+  loadFetchAllNodes(ctx);
   loadInCtx(ctx, path.join(REPO_ROOT, 'public/nodes.js'));
 
   // First call — will fail on page 2
@@ -301,6 +316,7 @@ test('M1: pagination fetches all pages even when total is understated (filter in
   ctx.debouncedOnWS = () => () => {};
   let pageMod = null;
   ctx.registerPage = (name, handlers) => { pageMod = handlers; };
+  loadFetchAllNodes(ctx);
   loadInCtx(ctx, path.join(REPO_ROOT, 'public/nodes.js'));
 
   pageMod.init(ctx.document.getElementById('page'));
@@ -378,6 +394,7 @@ test('M2: progress feedback is shown between page fetches', async () => {
   ctx.debouncedOnWS = () => () => {};
   let pageMod = null;
   ctx.registerPage = (name, handlers) => { pageMod = handlers; };
+  loadFetchAllNodes(ctx);
   loadInCtx(ctx, path.join(REPO_ROOT, 'public/nodes.js'));
 
   pageMod.init(ctx.document.getElementById('page'));

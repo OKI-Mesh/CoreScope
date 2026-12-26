@@ -102,6 +102,7 @@
       "tests/e2e/test-node-reach-coverage-e2e.js",
       "tests/e2e/test-node-reach-e2e.js",
       "tests/e2e/test-nodes-export-e2e.js",
+      "tests/e2e/test-nodes-virtual-scroll-e2e.js",
       "tests/e2e/test-observer-iata-1188-e2e.js",
       "tests/e2e/test-packets-scope-column.js",
       "tests/e2e/test-path-inspector-coverage-e2e.js",

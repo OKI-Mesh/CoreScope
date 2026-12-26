@@ -600,6 +600,9 @@
     wsHandler = debouncedOnWS(function (msgs) {
       const advertMsgs = msgs.filter(isAdvertMessage);
       if (!advertMsgs.length) return;
+      // A hidden tab has nothing to repaint; the next advert after it becomes
+      // visible again refreshes the list (and a fresh visit reloads anyway).
+      if (typeof document !== 'undefined' && document.hidden && _allNodes) return;
 
       if (!_allNodes) {
         invalidateApiCache('/nodes');
@@ -615,7 +618,7 @@
 
         const existing = _allNodes.find(n => n.public_key === pubKey);
         if (existing) {
-          if (payload.name) existing.name = payload.name;
+          if (payload.name) { if (existing.name !== payload.name) _dupCache = null; existing.name = payload.name; }
           if (payload.lat != null) existing.lat = payload.lat;
           if (payload.lon != null) existing.lon = payload.lon;
           const ts = m.data.packet && (m.data.packet.timestamp || m.data.packet.first_seen);
@@ -1093,6 +1096,7 @@
     removeDetailMap();
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
     regionChangeHandler = null;
+    vsTeardown();
     nodes = [];
     selectedKey = null;
   }
@@ -1252,53 +1256,34 @@
       // len(filtered)), and so is the page length, since the same filters drop
       // rows from the page. See #1606 and the has_more note in app.js.
       if (!_allNodes) {
-        const PAGE_SIZE = 500;
-        const SAFETY_CAP = 10000; // hard ceiling to bound runaway loops
-        const baseParams = new URLSearchParams({ limit: String(PAGE_SIZE) });
+        // Region / area are the same filters the old loop put in the query.
+        let extra = '';
         const rp = RegionFilter.getRegionParam();
-        if (rp) baseParams.set('region', rp);
+        if (rp) extra += '&region=' + encodeURIComponent(rp);
         const ap = AreaFilter.getAreaParam();
-        if (ap) baseParams.set('area', ap);
+        if (ap) extra += '&area=' + encodeURIComponent(ap);
 
-        // B1 fix: use local accumulator; only assign _allNodes on full success.
-        const accumulated = [];
-        let offset = 0;
-        let firstTotal = null; // informational only (M1: not used as loop bound)
-        // Kick off fleet skew in parallel with the first page only.
+        // Kick off fleet skew in parallel with the node pages.
         const skewPromise = getFleetSkew();
         const nodesBody = document.getElementById('nodesBody');
-        while (offset < SAFETY_CAP) {
-          baseParams.set('offset', String(offset));
-          const data = await api('/nodes?' + baseParams, { ttl: CLIENT_TTL.nodeList });
-          if (!data || !Array.isArray(data.nodes)) break;
-          accumulated.push.apply(accumulated, data.nodes);
-          counts = data.counts || counts || {};
-          if (firstTotal === null && typeof data.total === 'number') firstTotal = data.total;
-          // M2: progress feedback between pages
-          if (nodesBody && offset > 0) {
-            const estTotal = firstTotal || '?';
-            nodesBody.innerHTML = '<tr><td colspan="99" style="text-align:center;padding:2em">Loading nodes\u2026 ' + accumulated.length + '/' + estTotal + '</td></tr>';
+        // B1: fetchAllNodes throws if any page fails, so _allNodes is only
+        // assigned after a COMPLETE load and the next call refetches.
+        // M1: the server `total` is only a hint inside fetchAllNodes; has_more
+        // and an empty page end the load, so an understated total still loads
+        // every node. Pages are fetched concurrently (see app.js).
+        const result = await fetchAllNodes(extra, {
+          ttl: CLIENT_TTL.nodeList,
+          pageSize: 500,
+          safetyCap: 10000,
+          onProgress: function (loaded, total) {
+            // M2: progress feedback while the pages arrive
+            if (nodesBody && loaded > 0) {
+              nodesBody.innerHTML = '<tr><td colspan="99" style="text-align:center;padding:2em">Loading nodes\u2026 ' + loaded + '/' + (total || '?') + '</td></tr>';
+            }
           }
-          // Exit on has_more; fall back to a zero-length page against a server
-          // that predates it. A short page is NOT the end: handleNodes drops
-          // blacklisted / hidden / out-of-geofilter rows after the SQL LIMIT,
-          // so one filtered node in page 1 used to strand the whole rest of
-          // the list — including nodes that are actively relaying right now.
-          // Empty page ends it unconditionally (nothing here, nothing behind
-          // it); otherwise has_more decides, falling back to empty-page on a
-          // server that predates the flag.
-          if (data.nodes.length === 0) break;
-          if (typeof data.has_more === 'boolean' && !data.has_more) break;
-          offset += PAGE_SIZE;
-        }
-        // TODO(m2): per-page cache invalidation — currently each page uses
-        // the same CLIENT_TTL.nodeList; fine for now but could be smarter.
-        // Dedup by public_key (m1: handles overlapping pages)
-        const seen = new Map();
-        for (let i = 0; i < accumulated.length; i++) {
-          seen.set(accumulated[i].public_key, accumulated[i]);
-        }
-        _allNodes = Array.from(seen.values());
+        });
+        counts = result.counts && Object.keys(result.counts).length ? result.counts : (counts || {});
+        _allNodes = result.nodes;
         // m3: counts from first response only (subsequent pages may differ)
         await skewPromise;
       }
@@ -1510,7 +1495,7 @@
           panel.innerHTML = '<span>Select a node to view details</span>';
           selectedKey = null;
           history.replaceState(null, '', '#/nodes');
-          renderRows();
+          refreshRows();
         }
       }
     });
@@ -1537,58 +1522,75 @@
         panel.innerHTML = '<span>Select a node to view details</span>';
         selectedKey = null;
         history.replaceState(null, '', '#/nodes');
-        renderRows();
+        refreshRows();
       }
     });
 
     renderRows();
   }
 
-  function renderRows() {
-    const tbody = document.getElementById('nodesBody');
-    if (!tbody) return;
+  // ---- Virtual scrolling for the node table ----------------------------------
+  // A mesh with ~9,000 nodes used to be turned into ~9,000 <tr> in one
+  // innerHTML assignment (about 2.7 s of frozen page, repeated every 5 s on a
+  // busy mesh by the live-update path). Only the rows near the viewport are
+  // built now; two invisible spacer rows stand in for the rest so the scrollbar
+  // and scroll position behave as if every row were there.
+  //
+  // renderRows()      sort + build the full ordered list, then draw the window.
+  //                   Call it when the DATA or SORT changes.
+  // refreshRows()     redraw the current window from the existing order. Call it
+  //                   when only selection / theme changes (no re-sort).
+  // renderWindow()    internal; draws the rows for the current scroll position.
+  //
+  // Rows are a single line (.data-table td is nowrap + ellipsis), so every row
+  // has the same height; it is measured from the first rendered row rather than
+  // hard-coded so theme / font changes cannot desync the spacers.
+  const VS_MIN_ROWS = 150;     // at or below this, render everything: no spacers
+  const VS_BUFFER = 30;        // extra rows above and below the viewport
+  const VS_QUANTUM = 10;       // window edges snap to multiples of this, so a
+                               // slow scroll rebuilds once per 10 rows, not per row
+  const VS_DEFAULT_ROW_H = 37;
+  let _vsSorted = [];
+  let _vsCtx = null;           // { myKeys: Set, dupMap }
+  let _vsBuilt = false;
+  let _vsRowH = VS_DEFAULT_ROW_H;
+  let _vsRange = { start: -1, end: -1 };
+  let _vsScroller = null;
+  let _vsRaf = 0;
+  let _dupCache = null;        // { src, map } keyed by the _allNodes array identity
 
-    if (!nodes.length) {
-      tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted" style="padding:24px">No nodes found</td></tr>';
-      return;
+  function getDupNameMap() {
+    if (!_dupCache || _dupCache.src !== _allNodes) {
+      _dupCache = { src: _allNodes, map: buildDupNameMap(_allNodes) };
     }
+    return _dupCache.map;
+  }
 
-    // Claimed ("My Mesh") nodes always on top, then favorites, then sort
-    const myNodes = JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]');
-    const myKeys = new Set(myNodes.map(n => n.pubkey));
-    const favs = getFavorites();
-    const sorted = sortNodes([...nodes]);
-    // Stable re-sort: claimed first, then favorites, preserving sort within each group
-    sorted.sort((a, b) => {
-      const aMy = myKeys.has(a.public_key) ? 0 : 1;
-      const bMy = myKeys.has(b.public_key) ? 0 : 1;
-      if (aMy !== bMy) return aMy - bMy;
-      const aFav = favs.includes(a.public_key) ? 0 : 1;
-      const bFav = favs.includes(b.public_key) ? 0 : 1;
-      return aFav - bFav;
-    });
+  // Pure: which rows [start, end) to build for a scroll position. `rel` is how
+  // far the table body's first row is above the top of the scroll viewport
+  // (<= 0 while the table has not reached the top yet).
+  function calcVisibleRange(total, rowH, rel, viewH) {
+    if (total <= VS_MIN_ROWS) return { start: 0, end: total };
+    const h = rowH > 0 ? rowH : VS_DEFAULT_ROW_H;
+    const view = Math.max(0, viewH);
+    // Never look past the end of the table (an over-scrolled or stale offset).
+    const r = Math.min(Math.max(0, rel), Math.max(0, total * h - view));
+    const first = Math.floor(r / h) - VS_BUFFER;
+    const last = Math.ceil((r + view) / h) + VS_BUFFER;
+    const start = Math.max(0, Math.floor(first / VS_QUANTUM) * VS_QUANTUM);
+    const end = Math.min(total, Math.ceil(last / VS_QUANTUM) * VS_QUANTUM);
+    return { start: start, end: Math.max(start, end) };
+  }
 
-    const dupMap = buildDupNameMap(_allNodes);
-    // #1616 followup: capture the focused row's data-key BEFORE we replace
-    // the tbody — async events (`theme-refresh`, ws node updates, etc.)
-    // can fire renderRows() while the user is keyboard-navigating. Without
-    // restoration, focus drops to <body> on every re-render and the
-    // slide-over close-path focus-restore loses the race.
-    const tbodyHadFocus = tbody.contains(document.activeElement);
-    const focusedKey = tbodyHadFocus
-      ? (document.activeElement.closest('tr[data-key]') || {}).getAttribute &&
-        document.activeElement.closest('tr[data-key]').getAttribute('data-key')
-      : null;
-    tbody.innerHTML = sorted.map(n => {
-      const roleColor = ROLE_COLORS[n.role] || '#6b7280';
-      const isClaimed = myKeys.has(n.public_key);
-      const lastSeenTime = n.last_heard || n.last_seen;
-      const status = getNodeStatus(n); // #1598: relay-aware for infra
-      const lastSeenClass = status === 'active' ? 'last-seen-active' : 'last-seen-stale';
-      const cs = _fleetSkew && _fleetSkew[n.public_key];
-      const skewBadgeHtml = cs && cs.severity && cs.severity !== 'ok' ? renderSkewBadge(cs.severity, window.currentSkewValue(cs), cs) : '';
-      return `<tr data-key="${n.public_key}" data-action="select" data-value="${n.public_key}" tabindex="0" role="row" class="${selectedKey === n.public_key ? 'selected' : ''}${isClaimed ? ' claimed-row' : ''}">
-        <td>${favStar(n.public_key, 'node-fav')}${isClaimed ? '<span class="claimed-badge" title="My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg></span> ' : ''}<strong>${escapeHtml(n.name || '(unnamed)')}</strong>${dupNameBadge(n.name, n.public_key, dupMap)}${skewBadgeHtml}</td>
+  function nodeRowHtml(n, ctx) {
+    const roleColor = ROLE_COLORS[n.role] || '#6b7280';
+    const isClaimed = ctx.myKeys.has(n.public_key);
+    const status = getNodeStatus(n); // #1598: relay-aware for infra
+    const lastSeenClass = status === 'active' ? 'last-seen-active' : 'last-seen-stale';
+    const cs = _fleetSkew && _fleetSkew[n.public_key];
+    const skewBadgeHtml = cs && cs.severity && cs.severity !== 'ok' ? renderSkewBadge(cs.severity, window.currentSkewValue(cs), cs) : '';
+    return `<tr data-key="${n.public_key}" data-action="select" data-value="${n.public_key}" tabindex="0" role="row" class="${selectedKey === n.public_key ? 'selected' : ''}${isClaimed ? ' claimed-row' : ''}">
+        <td>${favStar(n.public_key, 'node-fav')}${isClaimed ? '<span class="claimed-badge" title="My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg></span> ' : ''}<strong>${escapeHtml(n.name || '(unnamed)')}</strong>${dupNameBadge(n.name, n.public_key, ctx.dupMap)}${skewBadgeHtml}</td>
         <td class="mono col-pubkey">${truncate(n.public_key, 16)}</td>
         <td><span class="badge" style="${(window.aaBadgeStyle && window.aaBadgeStyle(roleColor)) || ('background:'+roleColor+';color:#fff')}">${n.role}</span></td>
         <td style="font-family:var(--mono);font-size:12px">${n.default_scope ? escapeHtml(n.default_scope) : ''}</td>
@@ -1596,24 +1598,158 @@
         <td>${n.first_seen ? renderNodeTimestampHtml(n.first_seen) : '<span class="text-muted">—</span>'}</td>
         <td>${n.advert_count || 0}</td>
       </tr>`;
-    }).join('');
-    bindFavStars(tbody);
-    makeColumnsResizable('#nodesTable', 'meshcore-nodes-col-widths');
-    // #1056: fluid columns + +N hidden pill
-    if (window.TableResponsive) {
-      var _ndTbl = document.getElementById('nodesTable');
-      if (_ndTbl) window.TableResponsive.register(_ndTbl);
+  }
+
+  function vsSpacerHtml(id, px) {
+    if (px <= 0) return '';
+    return '<tr id="' + id + '" aria-hidden="true" style="visibility:hidden;height:' + px + 'px"><td colspan="99" style="padding:0;border:0;height:' + px + 'px"></td></tr>';
+  }
+
+  function vsViewport(tbody) {
+    const scroller = document.getElementById('nodesLeft');
+    let rel = 0;
+    let viewH = (typeof window !== 'undefined' && window.innerHeight) || 800;
+    if (scroller) {
+      if (scroller.clientHeight) viewH = scroller.clientHeight;
+      // The tabs bar and table header sit above the first row inside the same
+      // scroller, so the offset of the tbody inside the scroll content is
+      // measured, not assumed. The top spacer is INSIDE the tbody, so this
+      // offset does not move while scrolling.
+      if (typeof tbody.getBoundingClientRect === 'function' && typeof scroller.getBoundingClientRect === 'function') {
+        const tTop = tbody.getBoundingClientRect().top;
+        const sTop = scroller.getBoundingClientRect().top;
+        rel = sTop - tTop; // > 0 once the first row has scrolled above the viewport
+      } else {
+        rel = scroller.scrollTop || 0;
+      }
     }
-    // #1616 followup: re-land focus on the replacement <tr> with the
-    // same data-key, if the prior tbody had focus. Without this, an
-    // async re-render (theme-refresh, ws node update) blurs the row
-    // the user just keyboard-navigated to.
+    return { rel: rel, viewH: viewH };
+  }
+
+  function renderWindow(force) {
+    const tbody = document.getElementById('nodesBody');
+    if (!tbody) return;
+    const total = _vsSorted.length;
+    if (!total) {
+      tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted" style="padding:24px">No nodes found</td></tr>';
+      _vsRange = { start: -1, end: -1 };
+      return;
+    }
+
+    const vp = vsViewport(tbody);
+    const range = calcVisibleRange(total, _vsRowH, vp.rel, vp.viewH);
+    if (!force && range.start === _vsRange.start && range.end === _vsRange.end) return;
+    _vsRange = range;
+
+    // #1616 followup: capture the focused row's data-key BEFORE we replace
+    // the tbody — async events (`theme-refresh`, ws node updates, scrolling)
+    // can rebuild the rows while the user is keyboard-navigating. Without
+    // restoration, focus drops to <body> on every re-render and the
+    // slide-over close-path focus-restore loses the race.
+    const tbodyHadFocus = typeof tbody.contains === 'function' && tbody.contains(document.activeElement);
+    const focusedKey = tbodyHadFocus
+      ? (document.activeElement.closest('tr[data-key]') || {}).getAttribute &&
+        document.activeElement.closest('tr[data-key]').getAttribute('data-key')
+      : null;
+
+    const parts = [];
+    for (let i = range.start; i < range.end; i++) parts.push(nodeRowHtml(_vsSorted[i], _vsCtx));
+    tbody.innerHTML =
+      vsSpacerHtml('nodes-vs-top', range.start * _vsRowH) +
+      parts.join('') +
+      vsSpacerHtml('nodes-vs-bottom', (total - range.end) * _vsRowH);
+    bindFavStars(tbody);
+
+    // Measure the real row height once rows exist. If it differs from the
+    // estimate, redraw so the spacers (and so the scroll extent) are exact.
+    const sample = tbody.querySelector('tr[data-key]');
+    if (sample && sample.offsetHeight > 0 && Math.abs(sample.offsetHeight - _vsRowH) >= 1 && total > VS_MIN_ROWS) {
+      _vsRowH = sample.offsetHeight;
+      renderWindow(true);
+      return;
+    }
+
+    // #1616 followup: re-land focus on the replacement <tr> with the same
+    // data-key, if the prior tbody had focus and that row is still in the window.
     if (focusedKey) {
       try {
         const sel = (window.CSS && CSS.escape) ? CSS.escape(focusedKey) : focusedKey;
         const fresh = tbody.querySelector('tr[data-key="' + sel + '"]');
         if (fresh) fresh.focus({ preventScroll: true });
       } catch (_) {}
+    }
+  }
+
+  function onNodesScroll() {
+    if (_vsRaf) return;
+    const raf = (typeof requestAnimationFrame === 'function') ? requestAnimationFrame : function (fn) { return setTimeout(fn, 16); };
+    _vsRaf = raf(function () {
+      _vsRaf = 0;
+      if (_vsBuilt) renderWindow(false);
+    });
+  }
+
+  function ensureScrollHandler() {
+    const el = document.getElementById('nodesLeft');
+    if (_vsScroller === el) return;
+    if (_vsScroller && _vsScroller.removeEventListener) _vsScroller.removeEventListener('scroll', onNodesScroll);
+    _vsScroller = el;
+    if (el && el.addEventListener) el.addEventListener('scroll', onNodesScroll, { passive: true });
+  }
+
+  function vsTeardown() {
+    if (_vsScroller && _vsScroller.removeEventListener) _vsScroller.removeEventListener('scroll', onNodesScroll);
+    _vsScroller = null;
+    _vsBuilt = false;
+    _vsSorted = [];
+    _vsCtx = null;
+    _vsRange = { start: -1, end: -1 };
+    _vsRaf = 0;
+  }
+
+  // Selection / theme changes: same rows, same order, so no re-sort.
+  function refreshRows() {
+    if (_vsBuilt) renderWindow(true);
+    else renderRows();
+  }
+
+  function renderRows() {
+    const tbody = document.getElementById('nodesBody');
+    if (!tbody) return;
+
+    if (!nodes.length) {
+      _vsBuilt = false;
+      _vsSorted = [];
+      tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted" style="padding:24px">No nodes found</td></tr>';
+      return;
+    }
+
+    // Claimed ("My Mesh") nodes always on top, then favorites, then sort
+    const myNodes = JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]');
+    const myKeys = new Set(myNodes.map(n => n.pubkey));
+    const favs = new Set(getFavorites());
+    const sorted = sortNodes([...nodes]);
+    // Stable re-sort: claimed first, then favorites, preserving sort within each group
+    sorted.sort((a, b) => {
+      const aMy = myKeys.has(a.public_key) ? 0 : 1;
+      const bMy = myKeys.has(b.public_key) ? 0 : 1;
+      if (aMy !== bMy) return aMy - bMy;
+      const aFav = favs.has(a.public_key) ? 0 : 1;
+      const bFav = favs.has(b.public_key) ? 0 : 1;
+      return aFav - bFav;
+    });
+
+    _vsSorted = sorted;
+    _vsCtx = { myKeys: myKeys, dupMap: getDupNameMap() };
+    _vsBuilt = true;
+    ensureScrollHandler();
+    renderWindow(true);
+
+    makeColumnsResizable('#nodesTable', 'meshcore-nodes-col-widths');
+    // #1056: fluid columns + +N hidden pill
+    if (window.TableResponsive) {
+      var _ndTbl = document.getElementById('nodesTable');
+      if (_ndTbl) window.TableResponsive.register(_ndTbl);
     }
   }
 
@@ -1640,7 +1776,7 @@
     if (window.SlideOver && window.SlideOver.shouldUse()) {
       selectedKey = pubkey;
       history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
-      renderRows();
+      refreshRows();
       const so = window.SlideOver.open({
         title: 'Node detail',
         // Resolver runs after onClose re-renders rows, so look the row up
@@ -1653,7 +1789,7 @@
         onClose: function () {
           selectedKey = null;
           history.replaceState(null, '', '#/nodes');
-          renderRows();
+          refreshRows();
         }
       });
       so.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
@@ -1681,7 +1817,7 @@
     }
     selectedKey = pubkey;
     history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
-    renderRows();
+    refreshRows();
     const panel = document.getElementById('nodesRight');
     panel.classList.remove('empty');
     removeDetailMap();
@@ -1920,7 +2056,7 @@
       _themeRefreshHandler = () => {
         if (directNode) loadFullNode(directNode);
         else {
-          renderRows();
+          refreshRows();
           if (selectedKey) selectNode(selectedKey);
         }
       };
@@ -1936,6 +2072,7 @@
   // Test hooks
   window._nodesIsAdvertMessage = isAdvertMessage;
   window._nodesGetAllNodes = function() { return _allNodes; };
+  window._nodesCalcVisibleRange = calcVisibleRange;
   window._nodesSetAllNodes = function(n) { _allNodes = n; };
   window._nodesToggleSort = function(col) {
     if (_nodesTableSortCtrl) { _nodesTableSortCtrl.sort(col); return; }
