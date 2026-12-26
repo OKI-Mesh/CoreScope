@@ -226,17 +226,44 @@ function _warmupNotify_1659(active) {
 //   (e.g. '&lastHeard=30d&area=x', '&sortBy=lastSeen&region=y'); pass '' for none.
 // safetyCap: hard ceiling on BOTH pages fetched and nodes returned — the result
 //   is sliced to it (callers like live.js pass their render ceiling here).
+// concurrency: how many pages may be in flight at once during the parallel
+//   phase (default 6, the per-host connection limit of HTTP/1.1 browsers).
+// onProgress(loaded, totalHint): called as pages land. totalHint is the first
+//   page's `total` (0 when the server did not send one) and is only a hint.
 // Returns { nodes, counts, total }: counts is from the first page; total is the
 //   real deduped/capped node count (NOT the server's per-query `total`).
-async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyCap = 10000 } = {}) {
+//
+// How the pages are fetched. Page 1 always goes first and on its own: it
+// carries `counts`, `has_more` and `total`. When the server says there is more
+// (has_more === true) and reports a `total` larger than one page, the pages
+// that total implies are requested together, `concurrency` at a time, instead
+// of one after another. That turns ~18 dependent round trips into ~3 batches.
+// `total` is only a hint, never an exit condition: the area / geo-filter passes
+// rewrite it (see the has_more note in the loop below), so the pages are still
+// read in order, the first has_more:false or empty page ends the result and
+// anything fetched past it is discarded, and if the hint fell short the loop
+// carries on sequentially from where the hinted pages stopped. A server that
+// predates has_more never takes the parallel path.
+async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyCap = 10000, concurrency = 6, onProgress = null } = {}) {
+  const pageUrl = (offset) => `/nodes?limit=${pageSize}&offset=${offset}${extraQuery}`;
+  const rowsOf = (data) => (data && Array.isArray(data.nodes)) ? data.nodes
+    : (Array.isArray(data) ? data : []);
+  const maxPages = Math.max(1, Math.ceil(safetyCap / pageSize));
   const accumulated = [];
   let counts = {};
-  for (let offset = 0; offset < safetyCap; offset += pageSize) {
-    const data = await api(`/nodes?limit=${pageSize}&offset=${offset}${extraQuery}`, { ttl });
-    const page = data && Array.isArray(data.nodes) ? data.nodes
-      : (Array.isArray(data) ? data : []);
+  let totalHint = 0;
+  let landedRows = 0; // rows of parallel pages fetched but not yet appended in order
+
+  const report = () => {
+    if (typeof onProgress === 'function') onProgress(accumulated.length + landedRows, totalHint);
+  };
+
+  // Append one page. Returns true when it was the last page.
+  const take = (data, offset) => {
+    const page = rowsOf(data);
     accumulated.push.apply(accumulated, page);
     if (offset === 0) counts = (data && data.counts) || {};
+    report();
     // Canonical stop: the server's `has_more`. Neither of the other two signals
     // can be trusted — the handler rewrites `total` to the filtered length, AND
     // the same filters (blacklist / hidden prefix / geo-filter / area) drop rows
@@ -248,15 +275,65 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // An empty page always ends it: there is nothing here, and OFFSET means
     // nothing behind it either. Checked first so a server reporting has_more
     // against a concurrently-shrinking table cannot spin us to safetyCap.
-    if (page.length === 0) break;
-    if (data && typeof data.has_more === 'boolean') {
-      if (!data.has_more) break;
-      continue;
-    }
+    if (page.length === 0) return true;
+    if (data && typeof data.has_more === 'boolean') return !data.has_more;
     // Server predates `has_more`: fall back to a zero-length page, the only
     // remaining end-of-data signal that filtering cannot fake. Costs one extra
     // request per load against an old server; a short page no longer stops us.
+    return false;
+  };
+
+  // Fetch `offsets` with at most `concurrency` requests in flight. Results come
+  // back in the order of `offsets`. If any request fails, no new ones start, the
+  // ones already running are allowed to settle, and the first error is thrown.
+  const fetchPool = async (offsets) => {
+    const results = new Array(offsets.length);
+    let next = 0;
+    let failed = false;
+    let firstError;
+    const worker = async () => {
+      while (!failed) {
+        const i = next++;
+        if (i >= offsets.length) return;
+        try {
+          const data = await api(pageUrl(offsets[i]), { ttl });
+          results[i] = data;
+          landedRows += rowsOf(data).length;
+          report();
+        } catch (e) {
+          if (!failed) { failed = true; firstError = e; }
+        }
+      }
+    };
+    const workers = Math.min(Math.max(1, concurrency | 0), offsets.length);
+    await Promise.all(Array.from({ length: workers }, worker));
+    if (failed) throw firstError;
+    return results;
+  };
+
+  const first = await api(pageUrl(0), { ttl });
+  if (first && typeof first.total === 'number') totalHint = first.total;
+  let done = take(first, 0);
+  let nextOffset = pageSize;
+
+  if (!done && first && first.has_more === true && totalHint > pageSize) {
+    const hintedPages = Math.min(Math.ceil(totalHint / pageSize), maxPages);
+    const offsets = [];
+    for (let p = 1; p < hintedPages; p++) offsets.push(p * pageSize);
+    if (offsets.length > 0) {
+      const fetched = await fetchPool(offsets);
+      landedRows = 0;
+      for (let i = 0; i < offsets.length && !done; i++) {
+        done = take(fetched[i], offsets[i]);
+        nextOffset = offsets[i] + pageSize;
+      }
+    }
   }
+
+  for (let offset = nextOffset; !done && offset < safetyCap; offset += pageSize) {
+    done = take(await api(pageUrl(offset), { ttl }), offset);
+  }
+
   // Dedup by public_key: the sort window (last_seen DESC by default) can shift
   // under concurrent ingest, repeating a row across a page boundary. Rows
   // missing a public_key get a unique synthetic key so they are NOT collapsed.

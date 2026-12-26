@@ -1,72 +1,45 @@
 package main
 
 import (
-	"database/sql"
-	"path/filepath"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"testing"
 	"time"
-
-	"github.com/OKI-Mesh/CoreScope/internal/database"
-	_ "modernc.org/sqlite"
 )
 
-// TestLoad_PanicsWhenGraphNotLoadedAndEdgesExist pins the startup-ordering
-// invariant (munger R1 #2). Graph-load-before-packet-load is the entire
-// premise of PR #1643's fix: without an in-memory neighbor graph, the
-// path_json relay-hop fallback cannot resolve hops, so relay-node analytics
-// history collapses. main.go currently does the right thing — but nothing
-// asserts the ordering, so a future refactor could silently regress.
-//
-// Load() must panic when neighbor_edges has rows but s.graph.Load() returns
-// nil. Fast-fail at startup beats silently-wrong attribution.
-func TestLoad_PanicsWhenGraphNotLoadedAndEdgesExist(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "test.db")
+// TestLoadChunked_LoadsTheNeighborGraphWhenNoneIsLoaded pins the startup-ordering
+// invariant (munger R1 #2). Graph-load-before-packet-load is the entire premise
+// of PR #1643's fix: without an in-memory neighbor graph, the path_json relay-hop
+// fallback cannot resolve hops, so relay-node analytics history collapses.
+// main.go loads the graph first; a caller that did not gets it loaded by
+// LoadChunked rather than a history built without relays.
+func TestLoadChunked_LoadsTheNeighborGraphWhenNoneIsLoaded(t *testing.T) {
+	ctx := t.Context()
+	db := setupTestDB(t)
 
-	// Bring the database fully under goose's control before inserting
-	// data — OpenDB now asserts readiness via database.AssertReady.
-	migrateConn, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
+	nodeA, nodeB := paddedKey("aaaa0001"), paddedKey("bbbb0002")
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{PublicKey: nodeA, Name: "A", Role: "repeater", RxTime: at, IngestNow: at}); err != nil {
+		t.Fatalf("seed node: %v", err)
 	}
-	if _, err := database.BaselineStampMigrate(migrateConn, nil); err != nil {
-		t.Fatalf("migrating test db: %v", err)
-	}
-	migrateConn.Close()
-
-	rw, err := sql.Open("sqlite", "file:"+dbPath+"?_journal_mode=WAL")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rw.Close()
-
-	exec := func(s string, args ...interface{}) {
-		if _, err := rw.Exec(s, args...); err != nil {
-			t.Fatalf("setup exec failed: %v\nSQL: %s", err, s)
-		}
+	observer := mustCreateTestObserver(t, ctx, db, nodeB, "B", "", at)
+	seedZeroHopAdverts(t, db, nodeA, observer, 4, at)
+	if _, err := db.RunNeighborRollup(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("rollup: %v", err)
 	}
 
-	// neighbor_edges already exists via migration 26 — just seed a row so
-	// the panic condition (rows exist, graph not loaded) is triggered.
-	now := time.Now().UTC().Format(time.RFC3339)
-	exec(`INSERT INTO neighbor_edges (node_a, node_b, count, last_seen) VALUES (?, ?, ?, ?)`,
-		"aaa", "bbb", 5, now)
-
-	d, err := OpenDB(dbPath)
-	if err != nil {
-		t.Fatalf("OpenDB: %v", err)
+	// Deliberately DO NOT call store.graph.Store(...).
+	store := NewPacketStore(db, &PacketStoreConfig{RetentionHours: 72})
+	if store.graph.Load() != nil {
+		t.Fatal("a new store already has a graph")
 	}
-	defer d.conn.Close()
-
-	// Deliberately DO NOT call store.graph.Store(...). s.graph.Load() returns
-	// nil → the bug condition the invariant guard must catch.
-	store := NewPacketStore(d, &PacketStoreConfig{RetentionHours: 72})
-
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatalf("Load() must panic when neighbor_edges has rows but graph is nil; got no panic")
-		}
-	}()
-	_ = store.Load()
+	if err := store.LoadChunked(ctx, 1000); err != nil {
+		t.Fatalf("LoadChunked(): %v", err)
+	}
+	g := store.graph.Load()
+	if g == nil {
+		t.Fatal("LoadChunked left the store without a neighbor graph")
+	}
+	if edges := g.Edges(); len(edges) != 1 || edges[0].Transmissions != 4 {
+		t.Fatalf("edges = %+v, want the one stored link with 4 transmissions", edges)
+	}
 }

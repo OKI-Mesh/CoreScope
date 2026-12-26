@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 )
 
@@ -32,14 +33,14 @@ func BenchmarkBuildHopContextPubkeys(b *testing.B) {
 	pathJSON, _ := json.Marshal(hops)
 	decoded, _ := json.Marshal(map[string]interface{}{"pubKey": "cc4444444444"})
 	tx := &StoreTx{
-		PathJSON:    string(pathJSON),
-		DecodedJSON: string(decoded),
-		ObserverID:  "dd5555555555",
+		PathJSON:     string(pathJSON),
+		Transmission: transmissions.Transmission{DecodedJSON: string(decoded)},
+		ObserverID:   "dd5555555555",
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+
+	for b.Loop() {
 		_ = buildHopContextPubkeys(tx, pm)
 	}
 }
@@ -83,15 +84,15 @@ func BenchmarkBuildAggregateHopContextPubkeys(b *testing.B) {
 			"pubKey": fmt.Sprintf("cc%010x", i),
 		})
 		txs = append(txs, &StoreTx{
-			PathJSON:    string(pathJSON),
-			DecodedJSON: string(decoded),
-			ObserverID:  fmt.Sprintf("dd%010x", i%32),
+			PathJSON:     string(pathJSON),
+			Transmission: transmissions.Transmission{DecodedJSON: string(decoded)},
+			ObserverID:   fmt.Sprintf("dd%010x", i%32),
 		})
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+
+	for b.Loop() {
 		_ = buildAggregateHopContextPubkeys(txs, pm)
 	}
 }
@@ -106,9 +107,9 @@ func TestBuildAggregateHopContextPubkeysSmoke(t *testing.T) {
 	d2, _ := json.Marshal(map[string]interface{}{"pubKey": "2222222222"})
 	d3, _ := json.Marshal(map[string]interface{}{"pubKey": "1111111111"}) // dup
 	txs := []*StoreTx{
-		{DecodedJSON: string(d1)},
-		{DecodedJSON: string(d2)},
-		{DecodedJSON: string(d3)},
+		{Transmission: transmissions.Transmission{DecodedJSON: string(d1)}},
+		{Transmission: transmissions.Transmission{DecodedJSON: string(d2)}},
+		{Transmission: transmissions.Transmission{DecodedJSON: string(d3)}},
 	}
 	got := buildAggregateHopContextPubkeys(txs, pm)
 	if len(got) != 2 {

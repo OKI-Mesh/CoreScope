@@ -41,3 +41,28 @@ func TestResolveWithContext_ExcludesNonRelayObservers_Issue1290(t *testing.T) {
 		t.Fatalf("case legacy — expected ListenerOnly (back-compat), got %+v", ni3)
 	}
 }
+
+// A prefix typed into /api/resolve-hops can end half-way through a byte. It is
+// resolved among the nodes it fits like any other hop: a listener is left out,
+// and the node with a position wins when nothing else decides.
+func TestResolveWithContext_HalfByteHopResolvesAmongTheNodesItFits(t *testing.T) {
+	nodes := []nodeInfo{
+		{Role: "repeater", PublicKey: "ee1aaaaa", Name: "Listener", HasGPS: true, Lat: 37, Lon: -122},
+		{Role: "repeater", PublicKey: "ee1bbbbb", Name: "Placed", HasGPS: true, Lat: 38, Lon: -121},
+		{Role: "repeater", PublicKey: "ee1ccccc", Name: "Unplaced"},
+	}
+	pm := buildPrefixMap(nodes)
+	pm.markNonRelay([]string{"ee1aaaaa"})
+
+	ni, method, _ := pm.resolveWithContext("ee1", nil, nil)
+	if ni == nil || ni.Name == "Listener" {
+		t.Fatalf("ee1 resolved to %+v (%s), want a node other than the listener", ni, method)
+	}
+	if method == "no_match" {
+		t.Errorf("ee1 method = %s, want a resolution", method)
+	}
+
+	if ni, method, _ := pm.resolveWithContext("ee9", nil, nil); ni != nil || method != "no_match" {
+		t.Errorf("ee9 = %+v (%s), want no_match", ni, method)
+	}
+}

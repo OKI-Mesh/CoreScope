@@ -87,7 +87,7 @@ Payload — meshcoretomqtt-compatible packet, plus a `gps` object:
 CoreDrive RX can also ask a repeater it hears directly which regions it is configured to flood, and
 publishes the answer here. It is accepted under the same `clientRxCoverage.enabled` switch and lands
 in `node_declared_regions`, which the Scope Audit page and the `autoRegionKeys` tier read alongside
-the observer `/neighbors` source (`nodes.configured_scope`). Newest answer per repeater wins across
+the observer `/neighbors` source (`node_declared_regions` rows with `source = 'neighbors_report'`). Newest answer per repeater wins across
 both, by the answer's own `timestamp`, so a buffered upload arriving late cannot overwrite a fresher
 one.
 
@@ -117,7 +117,7 @@ relayers:
 
 - **FLOOD** packet **with a path** (≥1 hop) → record `path[len-1]` (the last forwarder = the
   immediate RF transmitter). Confirmed against firmware `Mesh.cpp` (`routeRecvPacket` appends the
-  forwarder's hash to the END of the path) and CoreScope's `neighbor_builder.go:226-228`.
+  forwarder's hash to the END of the path) and CoreScope's neighbor rollup (`RecomputeNeighborLinksDays`).
 - **DIRECT** packet **with a path** → **NOT attributable, discarded.** Direct forwarders consume the
   next hop from the FRONT (`Mesh.cpp removeSelfFromPath`), so `path[len-1]` is the route's
   destination-side end, NOT the node we heard. Attributing it credits the SNR to the wrong (often
@@ -147,7 +147,7 @@ Indexes: a composite `(heard_key, heard_keylen, lat, lon)` and a `(lat, lon)` in
 queries; the per-node query matches a sargable `heard_key IN (pubkey, prefix6, prefix4)` list so the
 composite is used instead of a table scan (see the benchmark in `cmd/ingestor`).
 
-Retention: the table grows on every submission, so set `retention.clientRxDays` (ingestor) to delete
+Retention: the table grows on every submission, so set `retention.clientRxDays` (applied by the analytics service) to delete
 rows older than N days (and stale `client_observers`); `0` disables it. Without it the table is
 unbounded.
 
@@ -231,8 +231,8 @@ server-side (read-only). Each feature:
 ```
 
 - Hex binning is a pure-Go pointy-top grid over Web Mercator (`cmd/server/hexgrid.go`). We do **not**
-  use `uber/h3-go`, which would add a C dependency for no benefit (the SQLite driver
-  is cgo since the mattn/go-sqlite3 move, but that is a library we need). Latitude is only
+  use `uber/h3-go`, which would add a C dependency for no benefit (every binary is pure Go).
+  Latitude is only
   defined within ±85.05° (Web Mercator limit) and is clamped to that range.
 - `z` (Leaflet zoom) selects the hex resolution (zoom-adaptive). Raw points never leave the server
   (privacy: contributors' tracks are not exposed).

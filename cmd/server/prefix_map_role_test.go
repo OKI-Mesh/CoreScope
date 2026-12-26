@@ -2,39 +2,20 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
-)
+	"time"
 
-func TestCanAppearInPath(t *testing.T) {
-	cases := []struct {
-		role string
-		want bool
-	}{
-		{"repeater", true},
-		{"Repeater", true},
-		{"REPEATER", true},
-		{"room_server", true},
-		{"Room_Server", true},
-		{"room", true},
-		{"companion", false},
-		{"sensor", false},
-		{"", false},
-		{"unknown", false},
-	}
-	for _, tc := range cases {
-		if got := canAppearInPath(tc.role); got != tc.want {
-			t.Errorf("canAppearInPath(%q) = %v, want %v", tc.role, got, tc.want)
-		}
-	}
-}
+	"github.com/OKI-Mesh/CoreScope/internal/types"
+)
 
 func TestBuildPrefixMap_ExcludesCompanions(t *testing.T) {
 	nodes := []nodeInfo{
 		{PublicKey: "7a1234abcdef", Role: "companion", Name: "MyCompanion"},
 	}
 	pm := buildPrefixMap(nodes)
-	if len(pm.m) != 0 {
-		t.Fatalf("expected empty prefix map, got %d entries", len(pm.m))
+	if got := pm.matching("7a"); len(got) != 0 {
+		t.Fatalf("expected no match for a companion, got %+v", got)
 	}
 }
 
@@ -43,8 +24,8 @@ func TestBuildPrefixMap_ExcludesSensors(t *testing.T) {
 		{PublicKey: "7a1234abcdef", Role: "sensor", Name: "MySensor"},
 	}
 	pm := buildPrefixMap(nodes)
-	if len(pm.m) != 0 {
-		t.Fatalf("expected empty prefix map, got %d entries", len(pm.m))
+	if got := pm.matching("7a"); len(got) != 0 {
+		t.Fatalf("expected no match for a companion, got %+v", got)
 	}
 }
 
@@ -87,8 +68,8 @@ func TestResolveWithContext_PrefersRepeaterOverCompanionAtSamePrefix(t *testing.
 
 func TestResolveWithContext_PrefersRoomServerOverCompanionAtSamePrefix(t *testing.T) {
 	nodes := []nodeInfo{
-		{PublicKey: "ab1234abcdef", Role: "companion", Name: "MyCompanion"},
-		{PublicKey: "ab5678901234", Role: "room_server", Name: "MyRoom"},
+		{PublicKey: "ab1234abcdef", Role: types.RoleCompanion, Name: "MyCompanion"},
+		{PublicKey: "ab5678901234", Role: types.RoleRoom, Name: "MyRoom"},
 	}
 	pm := buildPrefixMap(nodes)
 	r, _, _ := pm.resolveWithContext("ab", nil, nil)
@@ -168,9 +149,8 @@ func TestComputeDistancesForTx_CompanionNeverInResolvedChain(t *testing.T) {
 	decoded, _ := json.Marshal(map[string]interface{}{"pubKey": senderPK})
 
 	tx := &StoreTx{
-		PathJSON:    string(pathJSON),
-		DecodedJSON: string(decoded),
-		FirstSeen:   "2026-04-30T12:00",
+		PathJSON:     string(pathJSON),
+		Transmission: transmissions.Transmission{DecodedJSON: string(decoded), FirstSeen: time.Date(2026, 4, 30, 12, 0, 0, 0, time.UTC)},
 	}
 
 	resolveHop := func(hop string) *nodeInfo {
@@ -244,9 +224,9 @@ func TestBuildHopContextPubkeys_IncludesSenderAndUnambiguousAnchors(t *testing.T
 	pathJSON, _ := json.Marshal([]string{"ab", "bb"})
 	decoded, _ := json.Marshal(map[string]interface{}{"pubKey": senderPK})
 	tx := &StoreTx{
-		PathJSON:    string(pathJSON),
-		DecodedJSON: string(decoded),
-		ObserverID:  observerPK,
+		PathJSON:     string(pathJSON),
+		Transmission: transmissions.Transmission{DecodedJSON: string(decoded)},
+		ObserverID:   observerPK,
 	}
 
 	got := buildHopContextPubkeys(tx, pm)

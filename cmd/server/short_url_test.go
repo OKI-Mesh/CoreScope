@@ -2,9 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/OKI-Mesh/CoreScope/api"
 )
 
 // Issue #772 — shortened URL for easier sending over the mesh.
@@ -13,62 +16,6 @@ import (
 // mesh radio link where every byte counts. We allow truncating the pubkey
 // in the URL down to a minimum 8-hex-char prefix; the server resolves the
 // prefix back to the full pubkey when (and only when) it is unambiguous.
-
-func TestResolveNodePrefix_Unique(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	seedTestData(t, db)
-
-	// "aabbccdd" uniquely identifies the seeded TestRepeater (pubkey aabbccdd11223344).
-	node, ambiguous, err := db.GetNodeByPrefix("aabbccdd")
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if ambiguous {
-		t.Fatalf("expected unambiguous match, got ambiguous=true")
-	}
-	if node == nil {
-		t.Fatalf("expected node, got nil")
-	}
-	if got, _ := node["public_key"].(string); got != "aabbccdd11223344" {
-		t.Errorf("expected public_key aabbccdd11223344, got %q", got)
-	}
-}
-
-func TestResolveNodePrefix_Ambiguous(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	seedTestData(t, db)
-
-	// Insert a second node sharing the 8-char prefix "aabbccdd".
-	if _, err := db.conn.Exec(`INSERT INTO nodes (public_key, name, role, advert_count)
-		VALUES ('aabbccdd99887766', 'OtherNode', 'companion', 1)`); err != nil {
-		t.Fatal(err)
-	}
-
-	node, ambiguous, err := db.GetNodeByPrefix("aabbccdd")
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if !ambiguous {
-		t.Fatalf("expected ambiguous=true for shared prefix, got false (node=%v)", node)
-	}
-	if node != nil {
-		t.Errorf("expected nil node when ambiguous, got %v", node["public_key"])
-	}
-}
-
-func TestResolveNodePrefix_TooShort(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	seedTestData(t, db)
-
-	// <8 hex chars must NOT resolve, even if it would be unique.
-	node, _, err := db.GetNodeByPrefix("aabbccd")
-	if err == nil && node != nil {
-		t.Errorf("expected nil/error for 7-char prefix, got node %v", node["public_key"])
-	}
-}
 
 // Route-level: GET /api/nodes/<8-char-prefix> resolves to the full node.
 func TestNodeDetailRoute_PrefixResolves(t *testing.T) {
@@ -81,11 +28,11 @@ func TestNodeDetailRoute_PrefixResolves(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 for unique 8-char prefix, got %d body=%s", w.Code, w.Body.String())
 	}
-	var body NodeDetailResponse
+	var body api.NodeDetailResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	pk, _ := body.Node["public_key"].(string)
+	pk := body.Node.PublicKey
 	if pk != "aabbccdd11223344" {
 		t.Errorf("expected resolved pubkey aabbccdd11223344, got %q", pk)
 	}
@@ -94,10 +41,11 @@ func TestNodeDetailRoute_PrefixResolves(t *testing.T) {
 // Route-level: GET /api/nodes/<ambiguous-prefix> returns 409 with a hint.
 func TestNodeDetailRoute_PrefixAmbiguous(t *testing.T) {
 	srv, router := setupTestServer(t)
-	if _, err := srv.db.conn.Exec(`INSERT INTO nodes (public_key, name, role, advert_count)
-		VALUES ('aabbccdd99887766', 'OtherNode', 'companion', 1)`); err != nil {
-		t.Fatal(err)
-	}
+	mustCreateTestNode(t, t.Context(), srv.db, nodes.Input{
+		PublicKey: "aabbccdd99887766",
+		Name:      "OtherNode",
+		Role:      "companion",
+	})
 
 	req := httptest.NewRequest("GET", "/api/nodes/aabbccdd", nil)
 	w := httptest.NewRecorder()

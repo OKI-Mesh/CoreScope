@@ -5,8 +5,22 @@ name: Deploy Prod (reusable)
 # Called by:
 #   • release-fast-path.yml — fast path, after :edge is re-tagged :vX.Y.Z
 #   • deploy.yml            — fallback dispatch (SHA mismatch), after build
-# PREREQ (one-time): /opt/corescope/docker-compose.yml image must be the
-# local tag `corescope:prod` (NOT :edge), seeded to the current image.
+#
+# What this workflow assumes of the host (one-time, set up by hand or by the
+# Ansible role that owns the compose file):
+#   • /opt/corescope holds a compose file whose ingestor, analytics and prod
+#     services all run the local tag `corescope:prod` (NOT :edge), and a postgres
+#     service that is already running with the migrated production database.
+#   • This workflow never creates that database. The one-time move from SQLite
+#     is the manual cutover in docs/user-guide/database.md; do not run a prod
+#     deploy before it is done.
+#
+# The ingestor applies pending migrations when it starts, but a migration must
+# not be able to leave the stack half replaced, so the schema is migrated first,
+# by corescope-migrate in a throwaway container, while the old containers still
+# run. The old binaries therefore see the new schema for a few seconds: write
+# migrations that an older release can still run against (add, do not drop or
+# rename) and drop in a later release.
 
 on:
   workflow_call:
@@ -20,11 +34,23 @@ jobs:
   deploy-prod:
     name: "🛡️ Deploy Prod (deadbeef)"
     runs-on: [self-hosted, corescope-prod]
+    # A pg_dump of a production-size database runs for minutes. The healthcheck
+    # below has its own limits; this only stops a hung job holding the runner.
+    timeout-minutes: 120
     env:
-      PROD_CONTAINER: corescope
-      PROD_DATA: /opt/corescope/data  # bind-mounted to /app/data in the container
+      # Services that run the corescope image, in start order. All three move
+      # together: they share one schema and one internal API.
+      APP_SERVICES: "ingestor analytics prod"
+      # The service the healthcheck waits for, and the one whose environment
+      # (DATABASE_URL) the migration step borrows.
+      WEB_SERVICE: prod
+      DB_SERVICE: postgres
+      DB_USER: corescope
+      DB_NAME: corescope
+      BACKUP_DIR: /opt/corescope/backups
+      BACKUP_KEEP: "5"
       IMAGE: ghcr.io/oki-mesh/corescope
-      LOCAL_TAG: "corescope:prod"     # prod compose references this local tag
+      LOCAL_TAG: "corescope:prod"     # the compose file references this local tag
       ROLLBACK_KEEP: "3"
       VERSION: ${{ inputs.version }}
       # Hang guard for the readiness wait (#127). Not a startup deadline: see
@@ -44,42 +70,62 @@ jobs:
           docker pull "$IMAGE:$VER"
 
       - name: Tag-before-replace (create rollback point)
+        working-directory: /opt/corescope
         run: |
           STAMP="$(date -u +%Y%m%d-%H%M%S)"
           echo "STAMP=$STAMP" >> "$GITHUB_ENV"
-          # First deploy (or a manually-removed container) has nothing to
-          # snapshot — tolerate a missing container instead of aborting.
-          if CUR="$(docker inspect "$PROD_CONTAINER" --format '{{.Image}}' 2>/dev/null)"; then
+          # The web container's image is the one that is serving traffic. A host
+          # with no container yet (first deploy after the manual cutover has
+          # not started it) has nothing to snapshot, so tolerate that.
+          WEB_ID="$(docker compose ps -q "$WEB_SERVICE" 2>/dev/null || true)"
+          if [ -n "$WEB_ID" ] && CUR="$(docker inspect "$WEB_ID" --format '{{.Image}}' 2>/dev/null)"; then
             docker tag "$CUR" "corescope:rollback-$STAMP"
             echo "HAVE_ROLLBACK=true" >> "$GITHUB_ENV"
             echo "🔒 Rollback point: corescope:rollback-$STAMP -> $CUR"
           else
             echo "HAVE_ROLLBACK=false" >> "$GITHUB_ENV"
-            echo "ℹ️ No existing $PROD_CONTAINER container (first deploy) — no rollback point created."
+            echo "ℹ️ No running $WEB_SERVICE container — no rollback point created."
           fi
 
-      - name: Baseline database before promote
-        run: |
-          # Since the goose cutover (#131) the ingestor and server both refuse
-          # to start against a database with no goose_db_version, and neither
-          # migrates any more — corescope-migrate does. Nothing else in the
-          # deploy path invokes it, so without this step a deploy onto an
-          # unstamped database fails the healthcheck below (#135).
-          #
-          # --entrypoint is required: entrypoint-go.sh ends in `exec
-          # supervisord` and never `exec "$@"`, so a trailing command is
-          # silently ignored and you get a full stack instead of a migration.
-          docker run --rm \
-            -v "${PROD_DATA}:/data" \
-            --entrypoint /app/corescope-migrate \
-            "$IMAGE:$VER" \
-            -db /data/meshcore.db -baseline-stamp-migrate
-
-      - name: Promote + recreate corescope
+      - name: Back up the database before migrating
         working-directory: /opt/corescope
         run: |
-          docker tag "$IMAGE:$VER" "$LOCAL_TAG"
-          docker compose up -d "$PROD_CONTAINER"
+          # Rolling the images back does not roll the schema back. If a release
+          # migrates and then fails its healthcheck, this dump is how the data
+          # returns to where it was: pg_restore it by hand (DEPLOY.md).
+          set -euo pipefail
+          mkdir -p "$BACKUP_DIR"
+          DUMP="$BACKUP_DIR/corescope-before-$VER-$STAMP.dump"
+          if ! docker compose exec -T "$DB_SERVICE" pg_dump -U "$DB_USER" -d "$DB_NAME" -Fc > "$DUMP.partial"; then
+            rm -f "$DUMP.partial"
+            echo "❌ pg_dump failed; nothing has been changed on the host" >&2
+            exit 1
+          fi
+          mv "$DUMP.partial" "$DUMP"
+          echo "BACKUP_FILE=$DUMP" >> "$GITHUB_ENV"
+          echo "💾 $(du -h "$DUMP" | cut -f1) → $DUMP"
+          # Keep the newest BACKUP_KEEP dumps.
+          ls -1t "$BACKUP_DIR"/corescope-before-*.dump 2>/dev/null \
+            | tail -n +"$(( BACKUP_KEEP + 1 ))" | xargs -r rm -f
+
+      - name: Point the compose file's image tag at the new release
+        run: docker tag "$IMAGE:$VER" "$LOCAL_TAG"
+
+      - name: Migrate the schema (old containers still running)
+        working-directory: /opt/corescope
+        run: |
+          # --entrypoint is required: the image's entrypoint starts supervisord
+          # and ignores a trailing command. DATABASE_URL comes from the service's
+          # own environment, so the password never appears in this workflow.
+          # --no-deps: postgres is already up; do not start anything else.
+          docker compose run --rm --no-deps --entrypoint /app/corescope-migrate "$WEB_SERVICE"
+
+      - name: Recreate the corescope services
+        working-directory: /opt/corescope
+        run: |
+          # Compose recreates a service whose image changed, in dependency order.
+          # shellcheck disable=SC2086
+          docker compose up -d $APP_SERVICES
 
       - name: Healthcheck (auto-rollback on failure)
         working-directory: /opt/corescope
@@ -91,33 +137,58 @@ jobs:
           # healthy and fails only on evidence: container exit, Docker restart,
           # or a crashed CoreScope process inside it. READY_MAX_WAIT is a hang
           # guard, not an estimate.
-          healthy() {
+                    healthy() {
+            # Re-resolve on every call: `compose up` recreates the container,
+            # so the ID changes between the deploy and the rollback.
+            WEB_ID="$(docker compose ps -q "$WEB_SERVICE" 2>/dev/null || true)"
+            if [ -z "$WEB_ID" ]; then echo "❌ no $WEB_SERVICE container"; return 1; fi
             MAX_WAIT="$READY_MAX_WAIT" bash "$GITHUB_WORKSPACE/scripts/deploy/wait-for-ready.sh" \
-              "$PROD_CONTAINER" \
-              "[ \"\$(docker inspect $PROD_CONTAINER --format '{{.State.Health.Status}}')\" = healthy ]"
+              "$WEB_ID" \
+              "[ \"\$(docker inspect $WEB_ID --format '{{.State.Health.Status}}')\" = healthy ]"
           }
-          if healthy; then
+          # Every app service must be up, not only the web one: a crash-looping
+          # ingestor or analytics would leave a green web page and no new data.
+          all_running() {
+            for svc in $APP_SERVICES; do
+              ID="$(docker compose ps -q "$svc" 2>/dev/null || true)"
+              [ -n "$ID" ] || return 1
+              [ "$(docker inspect "$ID" --format '{{.State.Status}}')" = running ] || return 1
+              [ "$(docker inspect "$ID" --format '{{.RestartCount}}')" = 0 ] || return 1
+            done
+          }
+          if healthy && all_running; then
             echo "✅ Prod healthy on $VER"
           else
-            echo "❌ Prod failed to start on $VER"
+            echo "❌ Prod unhealthy on $VER"
+            for svc in $APP_SERVICES; do
+              echo "--- $svc"
+              docker compose logs --tail 50 "$svc" || true
+            done
             if [ "${HAVE_ROLLBACK:-false}" = "true" ]; then
-              echo "↩️ ROLLING BACK to corescope:rollback-$STAMP"
+              echo "↩️ ROLLING BACK images to corescope:rollback-$STAMP"
+              echo "   The schema was migrated forward and is not rolled back here."
+              echo "   If the old release will not start against it, restore: ${BACKUP_FILE:-<none>}"
               docker tag "corescope:rollback-$STAMP" "$LOCAL_TAG"
-              docker compose up -d "$PROD_CONTAINER"
-              if healthy; then
-                echo "↩️ Rolled back to previous image (healthy). Failing the job so the bad release is visible."
+              # shellcheck disable=SC2086
+              docker compose up -d $APP_SERVICES
+              if healthy && all_running; then
+                echo "↩️ Rolled back to the previous image (healthy). Failing the job so the bad release is visible."
               else
                 echo "🚨 Rollback ALSO unhealthy — manual intervention required on deadbeef."
+                echo "🚨 Restore the pre-deploy dump if the schema is the cause: ${BACKUP_FILE:-<none>}"
               fi
             else
-              echo "🚨 No rollback point (first deploy) — leaving the new image up for inspection. Manual intervention required."
+              echo "🚨 No rollback point — leaving the new release up for inspection. Manual intervention required."
             fi
             exit 1
           fi
 
       - name: Smoke test prod API
+        working-directory: /opt/corescope
         run: |
-          if curl -sf http://localhost:3000/api/stats | grep -q engine; then
+          # Through the container, not the host's published port: that port is
+          # whatever the host's compose file maps, and may be bound to a tunnel.
+          if docker compose exec -T "$WEB_SERVICE" wget -qO- http://localhost:3000/api/stats | grep -q engine; then
             echo "✅ Prod /api/stats verified (engine field present)"
           else
             echo "❌ Prod smoke test failed"

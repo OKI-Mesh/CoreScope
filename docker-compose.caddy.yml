@@ -1,0 +1,19 @@
+# Serves TLS on 80/443 from the proxy container, for a deployment that is not
+# behind cloudflared. It replaces the proxy's Caddyfile with yours, so your
+# caddy-config/Caddyfile must proxy to the server by service name
+# (reverse_proxy prod:3000) and should keep the log, metrics and :9180 blocks from
+# docker/Caddyfile.compose if you want them. "localhost:3000" only worked when
+# Caddy ran inside the app container. Also drop the base file's port mapping for
+# the app port if it collides with 80.
+services:
+  proxy:
+    ports:
+      - "${PROD_HTTP_PORT:-80}:80"
+      - "${PROD_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./caddy-config/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  # Caddy's TLS certificates; managed by Caddy internally, not user data.
+  caddy-data:
