@@ -14,6 +14,7 @@ package main
 import (
 	"container/heap"
 	"math"
+	"sort"
 	"strings"
 )
 
@@ -81,4 +82,63 @@ func dijkstraFrom(adj map[string]map[string]float64, src string) map[string]floa
 		}
 	}
 	return dist
+}
+
+// indexedDistanceGraph is the weightedDistanceAdjacency graph in
+// compressed-sparse-row form: nodes are numbered 0..n-1 in name order, and
+// the neighbors of node i are neighbors[offsets[i]:offsets[i+1]] (sorted by
+// index) with the matching edge distances in dist. Algorithms that run one
+// shortest-path search per node (Brandes) use it so their inner loops index
+// slices instead of hashing pubkey strings.
+type indexedDistanceGraph struct {
+	names     []string
+	offsets   []int32
+	neighbors []int32
+	dist      []float64
+}
+
+// newIndexedDistanceGraph builds the indexed form from the same
+// weightedDistanceAdjacency the other structural axes use, so the structure
+// (lowercasing, self-loop and non-finite-weight filtering, cheapest edge per
+// pair) is identical by construction. Node order and neighbor order are
+// sorted, which makes every algorithm over it deterministic.
+func newIndexedDistanceGraph(edges []BridgeEdge) indexedDistanceGraph {
+	adj := weightedDistanceAdjacency(edges)
+
+	names := make([]string, 0, len(adj))
+	for name := range adj {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	index := make(map[string]int32, len(names))
+	for i, name := range names {
+		index[name] = int32(i)
+	}
+
+	total := 0
+	for _, nbrs := range adj {
+		total += len(nbrs)
+	}
+
+	g := indexedDistanceGraph{
+		names:     names,
+		offsets:   make([]int32, len(names)+1),
+		neighbors: make([]int32, 0, total),
+		dist:      make([]float64, 0, total),
+	}
+	for i, name := range names {
+		g.offsets[i] = int32(len(g.neighbors))
+		start := len(g.neighbors)
+		for nbr := range adj[name] {
+			g.neighbors = append(g.neighbors, index[nbr])
+		}
+		row := g.neighbors[start:]
+		sort.Slice(row, func(a, b int) bool { return row[a] < row[b] })
+		for _, j := range row {
+			g.dist = append(g.dist, adj[name][names[j]])
+		}
+	}
+	g.offsets[len(names)] = int32(len(g.neighbors))
+	return g
 }

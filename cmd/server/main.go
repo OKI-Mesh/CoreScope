@@ -4,8 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
-	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
 	"log"
 	"net/http"
 	_ "net/http/pprof"
@@ -17,6 +15,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
+	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
 
 	"github.com/gorilla/mux"
 )
@@ -425,42 +426,60 @@ func main() {
 		log.Printf("[known-channels] disabled (knownChannelsUrl unset in config)")
 	}
 
+	// Startup prewarms of the steady-state recomputers. Each one computes over
+	// the whole store or the whole neighbor graph before it returns, and on a
+	// production-size dataset that takes from tens of seconds to minutes. They
+	// used to run here in sequence, ahead of the HTTP listener opened below, so
+	// the server stayed unreachable and failed its healthcheck until the slowest
+	// one finished. They now run in the background and the listener opens first.
+	// Readers already handle the unwarmed state: bridge, coverage and redundancy
+	// scores read as zero until the first pass installs a snapshot, and the
+	// repeater enrichment falls back to its on-thread rebuild. Each recomputer
+	// is stopped when the process context ends.
+	startPrewarmed := func(name string, detail string, start func() func()) {
+		go func() {
+			began := time.Now()
+			stop := start()
+			defer stop()
+			log.Printf("[%s] background recompute enabled (%s), first compute took %s",
+				name, detail, time.Since(began).Round(time.Millisecond))
+			<-ctx.Done()
+		}()
+	}
+	analyticsInterval := cfg.AnalyticsDefaultRecomputeInterval()
+
 	// Steady-state repeater-enrichment recomputer (issue #1262).
-	// Prewarms the bulk caches feeding handleNodes so the very first
-	// /api/nodes?limit=2000 from live.js's SPA bootstrap hits a
+	// Prewarms the bulk caches feeding handleNodes so the first
+	// /api/nodes?limit=2000 from live.js's SPA bootstrap finds a
 	// populated cache instead of paying a 15.7s on-thread rebuild.
 	// Uses the configured RelayActiveHours window and the same
 	// default recompute interval as the other analytics caches.
 	relayWindowHours := cfg.GetHealthThresholds().RelayActiveHours
-	stopRepeaterEnrichRecomp := store.StartRepeaterEnrichmentRecomputer(
-		relayWindowHours,
-		cfg.AnalyticsDefaultRecomputeInterval(),
-	)
-	defer stopRepeaterEnrichRecomp()
-	log.Printf("[repeater-enrich-recompute] background recompute enabled (window=%.1fh, interval=%s)",
-		relayWindowHours, cfg.AnalyticsDefaultRecomputeInterval())
+	startPrewarmed("repeater-enrich-recompute",
+		fmt.Sprintf("window=%.1fh, interval=%s", relayWindowHours, analyticsInterval),
+		func() func() {
+			return store.StartRepeaterEnrichmentRecomputer(relayWindowHours, analyticsInterval)
+		})
 
 	// Steady-state bridge-centrality recomputer (issue #672 axis 2).
 	// Computes betweenness centrality over the in-memory neighbor
 	// graph and stores the per-pubkey score map atomically. Read by
 	// handleNodes via a single atomic load.
-	stopBridgeRecomp := store.StartBridgeScoreRecomputer(
-		cfg.AnalyticsDefaultRecomputeInterval(),
-	)
-	defer stopBridgeRecomp()
-	log.Printf("[bridge-recompute] background recompute enabled (interval=%s)",
-		cfg.AnalyticsDefaultRecomputeInterval())
+	startPrewarmed("bridge-recompute",
+		fmt.Sprintf("interval=%s", analyticsInterval),
+		func() func() {
+			return store.StartBridgeScoreRecomputer(analyticsInterval)
+		})
 
 	// Steady-state coverage + redundancy recomputer (issue #672 axes 3 & 4).
 	// Computes harmonic-reach coverage and articulation-point redundancy over
 	// the same neighbor graph as the bridge axis, storing both per-pubkey
 	// maps atomically. Read by handleNodes via single atomic loads.
-	stopUsefulnessAxesRecomp := store.StartUsefulnessAxesRecomputer(
-		cfg.AnalyticsDefaultRecomputeInterval(),
-	)
-	defer stopUsefulnessAxesRecomp()
-	log.Printf("[usefulness-axes-recompute] background recompute enabled (interval=%s)",
-		cfg.AnalyticsDefaultRecomputeInterval())
+	startPrewarmed("usefulness-axes-recompute",
+		fmt.Sprintf("interval=%s", analyticsInterval),
+		func() func() {
+			return store.StartUsefulnessAxesRecomputer(analyticsInterval)
+		})
 
 	// Steady-state neighbor-graph reloader (issue #1287). The rollup stores the
 	// neighbor links; the server READS the links of the window every 60s,
