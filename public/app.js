@@ -1,2115 +1,2188 @@
-/* === CoreScope — nodes.js === */
+/* === CoreScope — app.js === */
 'use strict';
 
-(function () {
-  let nodes = [];
-  const PAYLOAD_TYPES = {0:'Request',1:'Response',2:'Direct Msg',3:'ACK',4:'Advert',5:'Channel Msg',7:'Anon Req',8:'Path',9:'Trace'};
+// --- Route/Payload name maps ---
+const ROUTE_TYPES = { 0: 'TRANSPORT_FLOOD', 1: 'FLOOD', 2: 'DIRECT', 3: 'TRANSPORT_DIRECT' };
+const PAYLOAD_TYPES = { 0: 'Request', 1: 'Response', 2: 'Direct Msg', 3: 'ACK', 4: 'Advert', 5: 'Channel Msg', 6: 'Group Data', 7: 'Anon Req', 8: 'Path', 9: 'Trace', 10: 'Multipart', 11: 'Control', 15: 'Raw Custom' };
+const PAYLOAD_COLORS = { 0: 'req', 1: 'response', 2: 'txt-msg', 3: 'ack', 4: 'advert', 5: 'grp-txt', 6: 'grp-data', 7: 'anon-req', 8: 'path', 9: 'trace', 10: 'multipart', 11: 'control', 15: 'raw-custom' };
 
-  // #170 / #173: the node-detail "Observer →" link is OFF.
-  //
-  // It was rendered unconditionally for every node, but an observer record
-  // exists for only 71 of 1,436 nodes on prod, so it 404'd on 95% of node
-  // pages. The markup is kept rather than deleted so restoring it is a flag
-  // flip, not archaeology.
-  //
-  // DO NOT re-enable this by simply flipping the flag. The link needs a
-  // condition — "does an observer exist for this pubkey" — and that condition
-  // must be written against whatever the Postgres migration settles for node
-  // identity (#19, Feature #14), NOT against today's nodes/inactive_nodes
-  // split, which that work removes. `role` cannot answer it either: the
-  // observer NR8O Observer has role "companion".
-  const OBSERVER_LINK_ENABLED = false;
+function routeTypeName(n) { return ROUTE_TYPES[n] || 'UNKNOWN'; }
+function payloadTypeName(n) { return PAYLOAD_TYPES[n] || 'UNKNOWN'; }
+function payloadTypeColor(n) { return PAYLOAD_COLORS[n] || 'unknown'; }
+function isTransportRoute(rt) { return rt === 0 || rt === 3; }
+/** Byte offset of path_len in raw_hex: 5 for transport routes (4 bytes of next/last hop codes precede it), 1 otherwise. */
+function getPathLenOffset(routeType) { return isTransportRoute(routeType) ? 5 : 1; }
+function transportBadge(rt) { return isTransportRoute(rt) ? ' <span class="badge badge-transport" title="' + routeTypeName(rt) + '">T</span>' : ''; }
 
-  function syncClaimedToFavorites() {
-    const myNodes = JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]');
-    const favs = getFavorites();
-    let changed = false;
-    myNodes.forEach(mn => {
-      if (!favs.includes(mn.pubkey)) { favs.push(mn.pubkey); changed = true; }
-    });
-    if (changed) localStorage.setItem('meshcore-favorites', JSON.stringify(favs));
+/**
+ * Render a packet's transport region scope (transmissions.scope_name) for the
+ * Scope column and the detail pane. Three states, matching what the DB stores:
+ *   null/undefined — not transport-scoped; FLOOD and DIRECT carry no
+ *                    transport_code_1 at all, so there is nothing to show.
+ *   ""             — transport-scoped, but the code matched no configured
+ *                    hashRegions entry.
+ *   "#be"          — the matched region name.
+ */
+function scopeCellHtml(scopeName) {
+  if (scopeName == null) return '—';
+  if (scopeName === '') return '<span style="color:var(--text-muted)">unknown</span>';
+  return escapeHtml(scopeName);
+}
+
+/**
+ * Compute breakdown byte ranges from raw_hex on the client.
+ * Mirrors cmd/server/decoder.go BuildBreakdown(). Used so per-observation raw_hex
+ * (which can differ in path length from the top-level packet) gets accurate
+ * highlighted byte ranges, instead of using the server-supplied breakdown
+ * computed once from the top-level raw_hex.
+ */
+function computeBreakdownRanges(hexString, routeType, payloadType) {
+  if (!hexString) return [];
+  const clean = hexString.replace(/\s+/g, '');
+  const bytes = clean.length / 2;
+  if (bytes < 2) return [];
+  const ranges = [];
+  // Header
+  ranges.push({ start: 0, end: 0, label: 'Header' });
+  let offset = 1;
+  if (isTransportRoute(routeType)) {
+    if (bytes < offset + 4) return ranges;
+    ranges.push({ start: offset, end: offset + 3, label: 'Transport Codes' });
+    offset += 4;
   }
+  if (offset >= bytes) return ranges;
+  // Path Length byte
+  ranges.push({ start: offset, end: offset, label: 'Path Length' });
+  const pathByte = parseInt(clean.slice(offset * 2, offset * 2 + 2), 16);
+  offset += 1;
+  if (isNaN(pathByte)) return ranges;
+  const hashSize = (pathByte >> 6) + 1;
+  const hashCount = pathByte & 0x3F;
+  const pathBytes = hashSize * hashCount;
+  if (hashCount > 0 && offset + pathBytes <= bytes) {
+    ranges.push({ start: offset, end: offset + pathBytes - 1, label: 'Path' });
+  }
+  offset += pathBytes;
+  if (offset >= bytes) return ranges;
+  const payloadStart = offset;
+  // ADVERT (payload_type 4) gets sub-fields when full record present
+  if (payloadType === 4 && bytes - payloadStart >= 100) {
+    ranges.push({ start: payloadStart,      end: payloadStart + 31, label: 'PubKey' });
+    ranges.push({ start: payloadStart + 32, end: payloadStart + 35, label: 'Timestamp' });
+    ranges.push({ start: payloadStart + 36, end: payloadStart + 99, label: 'Signature' });
+    const appStart = payloadStart + 100;
+    if (appStart < bytes) {
+      ranges.push({ start: appStart, end: appStart, label: 'Flags' });
+      const appFlags = parseInt(clean.slice(appStart * 2, appStart * 2 + 2), 16);
+      let fOff = appStart + 1;
+      if (!isNaN(appFlags)) {
+        if ((appFlags & 0x10) && fOff + 8 <= bytes) {
+          ranges.push({ start: fOff,     end: fOff + 3, label: 'Latitude' });
+          ranges.push({ start: fOff + 4, end: fOff + 7, label: 'Longitude' });
+          fOff += 8;
+        }
+        if ((appFlags & 0x20) && fOff + 2 <= bytes) fOff += 2;
+        if ((appFlags & 0x40) && fOff + 2 <= bytes) fOff += 2;
+        if ((appFlags & 0x80) && fOff < bytes) {
+          ranges.push({ start: fOff, end: bytes - 1, label: 'Name' });
+        }
+      }
+    }
+  } else {
+    ranges.push({ start: payloadStart, end: bytes - 1, label: 'Payload' });
+  }
+  return ranges;
+}
 
-  let counts = {};
-  let selectedKey = null;
-  let activeTab = 'all';
-  let search = '';
-  // Sort state: column + direction, persisted to localStorage
-  // Managed by TableSort utility (public/table-sort.js) when DOM is available,
-  // falls back to simple object for unit testing
-  var _nodesTableSortCtrl = null;
-  // TODO(M5): remove fallback when tests use DOM sandbox
-  var _fallbackSortState = null; // used when TableSort controller not initialized (tests)
-
-  function _getSortState() {
-    if (_nodesTableSortCtrl) return _nodesTableSortCtrl.getState();
-    if (_fallbackSortState) return _fallbackSortState;
+// --- Utilities ---
+const _apiPerf = { calls: 0, totalMs: 0, log: [], cacheHits: 0 };
+const _apiCache = new Map();
+const _inflight = new Map();
+// Client-side TTLs (ms) — loaded from server config, with defaults
+const CLIENT_TTL = {
+  stats: 10000, nodeDetail: 240000, nodeHealth: 240000, nodeList: 90000,
+  bulkHealth: 300000, networkStatus: 300000, observers: 120000,
+  channels: 15000, channelMessages: 10000, analyticsRF: 300000,
+  analyticsTopology: 300000, analyticsChannels: 300000, analyticsHashSizes: 300000,
+  analyticsSubpaths: 300000, analyticsSubpathDetail: 300000,
+  nodeAnalytics: 60000, nodeSearch: 10000
+};
+// Fetch server cache config and use as client TTLs (server values are in seconds)
+fetch('/api/config/cache').then(r => r.json()).then(cfg => {
+  for (const [k, v] of Object.entries(cfg)) {
+    if (k in CLIENT_TTL && typeof v === 'number') CLIENT_TTL[k] = v * 1000;
+  }
+}).catch(() => {});
+async function api(path, { ttl = 0, bust = false } = {}) {
+  const t0 = performance.now();
+  if (!bust && ttl > 0) {
+    const cached = _apiCache.get(path);
+    if (cached && Date.now() < cached.expires) {
+      _apiPerf.calls++;
+      _apiPerf.cacheHits++;
+      _apiPerf.log.push({ path, ms: 0, time: Date.now(), cached: true });
+      if (_apiPerf.log.length > 200) _apiPerf.log.shift();
+      return cached.data;
+    }
+  }
+  // Deduplicate in-flight requests
+  if (_inflight.has(path)) return _inflight.get(path);
+  const promise = (async () => {
+    // Issue #1659: 503 with Retry-After indicates server-side warm-up
+    // (analytics recomputer first-pass, index build, etc.). Retry with
+    // exponential backoff capped at 30s, up to 6 attempts (~63s total),
+    // so the analytics cards never display the stale post-restart slice.
+    //
+    // PR #1688 r1 (adv #1 + munger #4): use a single `notified` flag
+    // per outer call + `try / finally` so the in-flight banner counter
+    // is decremented exactly once regardless of retry count or
+    // exception path (success, retry-exhausted throw, network throw).
+    // Previously, multi-attempt retries leaked the counter (incremented
+    // per attempt, decremented at most once) and exhausted-retries
+    // threw without decrementing at all — banner stuck across three
+    // analytics endpoints, multiplied.
+    let attempt = 0;
+    let delay = 1000;
+    const maxAttempts = 6;
+    let notified = false;
     try {
-      var saved = JSON.parse(localStorage.getItem('meshcore-nodes-sort'));
-      if (saved && saved.column && saved.direction) return saved;
-    } catch (e) { /* ignore */ }
-    return { column: 'last_seen', direction: 'desc' };
-  }
-
-  function sortNodes(arr) {
-    var sortState = _getSortState();
-    const col = sortState.column;
-    const dir = sortState.direction === 'asc' ? 1 : -1;
-    return arr.sort(function (a, b) {
-      let va, vb;
-      if (col === 'name') {
-        va = (a.name || '').toLowerCase(); vb = (b.name || '').toLowerCase();
-        if (!a.name && b.name) return 1;
-        if (a.name && !b.name) return -1;
-        return va < vb ? -dir : va > vb ? dir : 0;
-      } else if (col === 'public_key') {
-        va = a.public_key || ''; vb = b.public_key || '';
-        return va < vb ? -dir : va > vb ? dir : 0;
-      } else if (col === 'role') {
-        va = (a.role || '').toLowerCase(); vb = (b.role || '').toLowerCase();
-        return va < vb ? -dir : va > vb ? dir : 0;
-      } else if (col === 'default_scope') {
-        va = (a.default_scope || '').toLowerCase(); vb = (b.default_scope || '').toLowerCase();
-        if (!a.default_scope && b.default_scope) return 1;
-        if (a.default_scope && !b.default_scope) return -1;
-        return va < vb ? -dir : va > vb ? dir : 0;
-      } else if (col === 'last_seen') {
-        va = a.last_heard ? new Date(a.last_heard).getTime() : a.last_seen ? new Date(a.last_seen).getTime() : 0;
-        vb = b.last_heard ? new Date(b.last_heard).getTime() : b.last_seen ? new Date(b.last_seen).getTime() : 0;
-        return (va - vb) * dir;
-      } else if (col === 'advert_count') {
-        va = a.advert_count || 0; vb = b.advert_count || 0;
-        return (va - vb) * dir;
-      } else if (col === 'first_seen') {
-        // Issue #1166: sort by node first_seen. Empty cells always sort
-        // LAST (regardless of direction) so unknown timestamps don't
-        // clutter the top of the table.
-        var aHas = a.first_seen ? 1 : 0;
-        var bHas = b.first_seen ? 1 : 0;
-        if (aHas !== bHas) return bHas - aHas; // dated rows before empties
-        if (!aHas) return 0;
-        va = new Date(a.first_seen).getTime();
-        vb = new Date(b.first_seen).getTime();
-        return (va - vb) * dir;
-      }
-      return 0;
-    });
-  }
-  let lastHeard = localStorage.getItem('meshcore-nodes-last-heard') || '';
-  let statusFilter = localStorage.getItem('meshcore-nodes-status-filter') || 'all';
-  // #1845: "silent longer than N", the inverse of the Last Heard filter. Empty
-  // means off. Ages are relay-aware (getEffectiveHeardMs), so a repeater that
-  // forwards traffic is never counted as silent just because its ADVERT is old.
-  let silentFor = localStorage.getItem('meshcore-nodes-silent-for') || '';
-  const SILENT_MS = { '1d': 86400000, '3d': 259200000, '7d': 604800000, '14d': 1209600000, '30d': 2592000000 };
-  let _silentCounts = null;
-  let wsHandler = null;
-  let detailMap = null;
-  let detailMapResizeTimer = null;
-
-  function removeDetailMap(owner) {
-    // Async responses may still hold a detached view while another map is active.
-    if (owner && detailMap && !owner.contains(detailMap.getContainer())) return;
-    clearTimeout(detailMapResizeTimer);
-    detailMapResizeTimer = null;
-    if (detailMap) { detailMap.remove(); detailMap = null; }
-  }
-
-  function resizeDetailMapAfterLayout() {
-    const map = detailMap;
-    detailMapResizeTimer = setTimeout(() => {
-      detailMapResizeTimer = null;
-      map.invalidateSize();
-    }, 100);
-  }
-
-  // #1461 followup: node-detail inset map tile layer that honors the
-  // customizer dark-tile-provider pick (#1420/#1430). Falls back to
-  // window.getTileUrl() output if the registry isn't loaded. Also applies
-  // the provider's invert CSS filter to the tile pane when needed.
-  function _applyTilesToNodeMap(map) {
-    if (!map) return;
-    var tileUrl = (window.getTileUrl && window.getTileUrl()) || 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-    var provider = window.getActiveTileProvider && window.getActiveTileProvider();
-    var attribution = (provider && provider.attribution) || '© OpenStreetMap contributors';
-    var layer = L.tileLayer(tileUrl, { maxZoom: 18, attribution: attribution }).addTo(map);
-    // Esri 2-layer provider: add the labels reference overlay too
-    if (provider && provider.refUrl) {
-      try { L.tileLayer(provider.refUrl, { maxZoom: 18 }).addTo(map); } catch (_e) {}
-    }
-    // Apply invert CSS filter to the tile pane if the provider needs it
-    try {
-      var pane = map.getPane && map.getPane('tilePane');
-      if (pane) pane.style.filter = (provider && provider.invertFilter) ? provider.invertFilter : '';
-    } catch (_e) {}
-    return layer;
-  }
-  // Exposed so the node-reach link-map (node-reach-map.js) reuses the user's
-  // configured tile provider instead of hardcoding OSM.
-  window._applyTilesToNodeMap = _applyTilesToNodeMap;
-
-
-  // ROLE_COLORS loaded from shared roles.js
-  const TABS = [
-    { key: 'all', label: 'All' },
-    { key: 'repeater', label: 'Repeaters' },
-    { key: 'room', label: 'Rooms' },
-    { key: 'companion', label: 'Companions' },
-    { key: 'sensor', label: 'Sensors' },
-  ];
-
-  function buildNodesQuery(tab, searchStr) {
-    var parts = [];
-    if (tab && tab !== 'all') parts.push('tab=' + encodeURIComponent(tab));
-    if (searchStr) parts.push('search=' + encodeURIComponent(searchStr));
-    // #749 — encode current sort state (default 'last_seen:desc' is omitted).
-    if (window.URLState) {
-      var st = _getSortState();
-      var isDefault = st.column === 'last_seen' && st.direction === 'desc';
-      if (!isDefault) {
-        var token = URLState.serializeSort(st.column, st.direction);
-        if (token) parts.push('sort=' + encodeURIComponent(token));
-      }
-    }
-    return parts.length ? '?' + parts.join('&') : '';
-  }
-  window.buildNodesQuery = buildNodesQuery;
-
-  function updateNodesUrl() {
-    // Preserve subpath (e.g. #/nodes/<pubkey>) so this doesn't break detail deep-links.
-    var cur = String(location.hash || '');
-    var subpath = '';
-    var m = cur.match(/^#\/nodes(\/[^?]*)?/);
-    if (m && m[1]) subpath = m[1];
-    history.replaceState(null, '', '#/nodes' + subpath + buildNodesQuery(activeTab, search));
-  }
-
-  function renderNodeTimestampHtml(isoString) {
-    if (typeof formatTimestampWithTooltip !== 'function' || typeof getTimestampMode !== 'function') {
-      return escapeHtml(typeof timeAgo === 'function' ? timeAgo(isoString) : '—');
-    }
-    const f = formatTimestampWithTooltip(isoString, getTimestampMode());
-    const warn = f.isFuture
-      ? ' <span class="timestamp-future-icon" title="Timestamp is in the future — node clock may be skewed"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg></span>'
-      : '';
-    return `<span class="timestamp-text" title="${escapeHtml(f.tooltip)}">${escapeHtml(f.text)}</span>${warn}`;
-  }
-
-  function renderNodeTimestampText(isoString) {
-    if (typeof formatTimestamp !== 'function' || typeof getTimestampMode !== 'function') {
-      return typeof timeAgo === 'function' ? timeAgo(isoString) : '—';
-    }
-    return formatTimestamp(isoString, getTimestampMode());
-  }
-
-  /* === Shared helper functions for node detail rendering === */
-
-  function getStatusTooltip(role, status) {
-    const isInfra = role === 'repeater' || role === 'room';
-    const threshMs = isInfra ? HEALTH_THRESHOLDS.infraSilentMs : HEALTH_THRESHOLDS.nodeSilentMs;
-    const threshold = threshMs >= 3600000 ? Math.round(threshMs / 3600000) + 'h' : Math.round(threshMs / 60000) + 'm';
-    if (status === 'active') {
-      return 'Active \u2014 heard within the last ' + threshold + '.' + (isInfra ? ' Repeaters typically advertise every 12-24h.' : '');
-    }
-    if (role === 'companion') {
-      return 'Stale \u2014 not heard for over ' + threshold + '. Companions only advertise when the user initiates \u2014 this may be normal.';
-    }
-    if (role === 'sensor') {
-      return 'Stale \u2014 not heard for over ' + threshold + '. This sensor may be offline.';
-    }
-    return 'Stale \u2014 not heard for over ' + threshold + '. This ' + role + ' may be offline or out of range.';
-  }
-
-  // #1845: how long we have heard nothing at all from this node. Infinity when
-  // we have never heard it, which must count as silent for every window rather
-  // than dropping out of the filter. Uses the shared relay-aware definition so
-  // this agrees with the Active/Stale badge instead of contradicting it.
-  function silenceAgeMs(n) {
-    const ms = (typeof window.getEffectiveHeardMs === 'function') ? window.getEffectiveHeardMs(n) : NaN;
-    return (typeof ms === 'number' && !isNaN(ms) && ms > 0) ? (Date.now() - ms) : Infinity;
-  }
-
-  function getStatusInfo(n) {
-    // Single source of truth for all status-related info
-    const role = (n.role || '').toLowerCase();
-    const roleColor = ROLE_COLORS[n.role] || '#6b7280';
-    // Prefer last_heard (from in-memory packets) > _lastHeard (health API) > last_seen (DB)
-    const lastHeardTime = n._lastHeard || n.last_heard || n.last_seen;
-    const lastHeardMs = lastHeardTime ? new Date(lastHeardTime).getTime() : 0;
-    // #1598: pass the full node so infra staleness also considers last_relayed
-    const status = getNodeStatus(n);
-    const statusTooltip = getStatusTooltip(role, status);
-    const statusLabel = status === 'active' ? '<span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span> Active' : '<span style="color:var(--text-muted)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span> Stale';
-    const statusAge = lastHeardMs ? (Date.now() - lastHeardMs) : Infinity;
-
-    let explanation = '';
-    if (status === 'active') {
-      // #1598: an infra node can be active purely via relay participation —
-      // surface that instead of a misleading old "last heard".
-      const relayedMs = n.last_relayed ? new Date(n.last_relayed).getTime() : 0;
-      if (relayedMs > lastHeardMs) {
-        explanation = 'Last relayed ' + renderNodeTimestampText(n.last_relayed);
-      } else {
-        explanation = 'Last heard ' + (lastHeardTime ? renderNodeTimestampText(lastHeardTime) : 'unknown');
-      }
-    } else {
-      const ageDays = Math.floor(statusAge / 86400000);
-      const ageHours = Math.floor(statusAge / 3600000);
-      const ageStr = ageDays >= 1 ? ageDays + 'd' : ageHours + 'h';
-      const isInfra = role === 'repeater' || role === 'room';
-      const reason = isInfra
-        ? 'repeaters typically advertise every 12-24h'
-        : 'companions only advertise when user initiates, this may be normal';
-      explanation = 'Not heard for ' + ageStr + ' — ' + reason;
-    }
-
-    return { status, statusLabel, statusTooltip, statusAge, explanation, roleColor, lastHeardMs, role };
-  }
-
-  function renderNodeBadges(n, roleColor) {
-    // Returns HTML for: role badge, hash prefix badge, hash inconsistency link, status label
-    const info = getStatusInfo(n);
-    let html = `<span class="badge" style="${(window.aaBadgeStyle && window.aaBadgeStyle(roleColor)) || ('background:'+roleColor+';color:#fff')}">${n.role}</span>`;
-    if (n.hash_size) {
-      html += ` <span class="badge pubkey-prefix-badge">${n.public_key.slice(0, n.hash_size * 2).toUpperCase()}</span>`;
-    }
-    // #1279 P2 #4: multibyte capability badge — surfaced from the observable
-    // multibyte hash_size (firmware Feat1/Feat2 carry the wire capability bits
-    // per AdvertDataHelpers.h:14-16, but Feat1/Feat2 aren't persisted per-node
-    // in CoreScope today; hash_size is the observed effective capability).
-    if (n.hash_size && Number(n.hash_size) >= 2) {
-      html += ` <span class="badge multibyte-badge" title="Node advertises multibyte hash path (firmware Feat1/Feat2)">Multibyte: ${Number(n.hash_size)}-byte</span>`;
-    }
-    if (n.hash_size_inconsistent) {
-      html += ` <a href="#/nodes/${encodeURIComponent(n.public_key)}?section=node-packets" class="badge" style="background:var(--status-yellow);color:#000;font-size:10px;cursor:pointer;text-decoration:none"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> variable hash size</a>`;
-    }
-    html += ` <span title="${info.statusTooltip}">${info.statusLabel}</span>`;
-    return html;
-  }
-
-  function renderStatusExplanation(n) {
-    const info = getStatusInfo(n);
-    return `<div style="font-size:12px;color:var(--text-muted);margin:4px 0 6px"><span title="${info.statusTooltip}">${info.statusLabel}</span> — ${info.explanation}</div>`;
-  }
-
-  function renderHashInconsistencyWarning(n) {
-    if (!n.hash_size_inconsistent) return '';
-    const sizes = Array.isArray(n.hash_sizes_seen) ? n.hash_sizes_seen : [];
-    return `<div style="font-size:11px;color:var(--text-muted);margin:-2px 0 6px;padding:6px 10px;background:var(--surface-2);border-radius:4px;border-left:3px solid var(--status-yellow)">Adverts show varying hash sizes (<strong>${sizes.join('-byte, ')}-byte</strong>). This is a <a href="https://github.com/meshcore-dev/MeshCore/commit/fcfdc5f" target="_blank" style="color:var(--link-color)">known bug</a> where automatic adverts ignore the configured multibyte path setting. Fixed in <a href="https://github.com/meshcore-dev/MeshCore/releases/tag/repeater-v1.14.1" target="_blank" style="color:var(--link-color)">repeater v1.14.1</a>.</div>`;
-  }
-
-  // ─── Neighbor section helpers ───────────────────────────────────────────────
-
-  // Cache: pubkey → { data, ts }
-  var _neighborCache = {};
-
-  function getConfidenceIndicator(entry) {
-    if (entry.ambiguous) return { icon: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>', label: 'AMBIGUOUS', cls: 'confidence-ambiguous' };
-    // Issue #1638: weight observations by hash-prefix mode. Per firmware
-    // (firmware/src/Packet.cpp:13-18) valid wire hash modes are 1/2/3-byte
-    // (hash_size==4 is reserved). 1-byte prefixes collide ~8-way across a
-    // typical mesh (low ambiguity-resistance); 2-byte ~256-way reduces
-    // collision sharply; 3-byte (~16M) is effectively unambiguous. Bucket 0
-    // is the legacy/unknown bucket used for edges loaded from the persisted
-    // snapshot (no per-mode breakdown stored) — weight is conservative 0.5.
-    // #1784 — path trust threshold: if the configured minimum hash bytes
-    // for mapping is >= 2, observations below it get zero weight in the
-    // confidence computation (they're excluded from trusted evidence). This
-    // also excludes bucket 0: its legacy/unknown hash length cannot prove it
-    // meets a strict threshold, so refreshed observations replace its weight.
-    var _tt = (typeof window !== 'undefined' && window.MC_getPathTrustThreshold) ? window.MC_getPathTrustThreshold() : 1;
-    var modeWeight = { 0: 0.5, 1: 0.125, 2: 0.875, 3: 1.0 };
-    if (_tt >= 2) {
-      for (var _m = 0; _m < _tt; _m++) modeWeight[_m] = 0;
-    }
-    var cbm = entry.counts_by_mode || null;
-    var weighted;
-    if (cbm) {
-      weighted = 0;
-      var summed = 0;
-      for (var k in cbm) {
-        if (Object.prototype.hasOwnProperty.call(cbm, k)) {
-          var w = modeWeight[k] != null ? modeWeight[k] : 0.5; // unknown mode → conservative
-          var c = cbm[k] || 0;
-          weighted += w * c;
-          summed += c;
+      while (true) {
+        const res = await fetch('/api' + path);
+        if (res.status === 503 && attempt < maxAttempts) {
+          const ra = parseInt(res.headers.get('Retry-After'), 10);
+          const wait = isFinite(ra) && ra > 0 ? ra * 1000 : delay;
+          if (!notified) { _warmupNotify_1659(true); notified = true; }
+          await new Promise(r => setTimeout(r, Math.min(wait, 30000)));
+          delay = Math.min(delay * 2, 30000);
+          attempt++;
+          continue;
         }
+        if (!res.ok) throw new Error(`API ${res.status}: ${path}`);
+        const data = await res.json();
+        const ms = performance.now() - t0;
+        _apiPerf.calls++;
+        _apiPerf.totalMs += ms;
+        _apiPerf.log.push({ path, ms: Math.round(ms), time: Date.now() });
+        if (_apiPerf.log.length > 200) _apiPerf.log.shift();
+        if (ms > 500) console.warn(`[SLOW API] ${path} took ${Math.round(ms)}ms`);
+        // #1997: never cache a "not ready yet" body. The lazy distance
+        // index answers 202 with {status:"building"} until it is built, and
+        // res.ok is true for 202, so caching it would serve that placeholder
+        // back to every retry for the whole TTL — the page would stay in its
+        // building state for minutes after the index was ready.
+        if (ttl > 0 && res.status !== 202) _apiCache.set(path, { data, expires: Date.now() + ttl });
+        return data;
       }
-      // If the flat Count exceeds the sum of the per-mode breakdown (e.g.
-      // partial breakdown after merging a legacy-snapshot edge with new
-      // sightings), apportion the delta to the legacy/unknown bucket so
-      // we honestly count every observation without inflating its weight.
-      var total = entry.count || 0;
-      if (total > summed) {
-        weighted += modeWeight[0] * (total - summed);
-      }
-    } else {
-      // Back-compat: no per-mode breakdown at all → treat all sightings as
-      // legacy/unknown bucket (conservative weight).
-      weighted = (entry.count || 0) * modeWeight[0];
-    }
-    if ((entry.count || 0) <= 1 && weighted < 1) {
-      return { icon: '<span style="color:var(--status-red)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>', label: 'LOW', cls: 'confidence-low' };
-    }
-    // HIGH when EITHER the legacy heuristic clears OR ≥3 unambiguous-equivalent
-    // sightings have accumulated (weighted ≥ 3).
-    if ((entry.score >= 0.5 && entry.count >= 3) || weighted >= 3) {
-      return { icon: '<span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>', label: 'HIGH', cls: 'confidence-high' };
-    }
-    return { icon: '<span style="color:var(--status-yellow)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>', label: 'MEDIUM', cls: 'confidence-medium' };
-  }
-
-  function renderNeighborRows(neighbors, limit) {
-    var sorted = neighbors.slice().sort(function(a, b) {
-      return (b.count || 0) - (a.count || 0);
-    });
-    var items = limit ? sorted.slice(0, limit) : sorted;
-    return items.map(function(nb) {
-      var conf = getConfidenceIndicator(nb);
-      var name = nb.name || (nb.prefix + '… (unknown)');
-      var nameHtml = nb.pubkey
-        ? '<a href="#/nodes/' + encodeURIComponent(nb.pubkey) + '">' + escapeHtml(name) + '</a>'
-        : '<span class="text-muted">' + escapeHtml(name) + '</span>';
-      var role = nb.role || '—';
-      var roleBadge = nb.role
-        ? '<span class="badge" style="background:' + (ROLE_COLORS[nb.role] || 'var(--surface-2)') + ';color:#fff;font-size:10px">' + escapeHtml(role) + '</span>'
-        : '<span class="text-muted">—</span>';
-      var scoreTitle = 'Observations: ' + nb.count;
-      if (nb.counts_by_mode) {
-        var parts = [];
-        [1, 2, 4, 6].forEach(function(m) {
-          if (nb.counts_by_mode[m]) parts.push(m + '-byte: ' + nb.counts_by_mode[m]);
-        });
-        if (parts.length) scoreTitle += ' (' + parts.join(', ') + ')';
-      }
-      if (nb.avg_snr != null) scoreTitle += ' · Avg SNR: ' + Number(nb.avg_snr).toFixed(1) + ' dB';
-      var distanceCell = nb.distance_km != null
-        ? formatDistance(Number(nb.distance_km))
-        : '<span class="text-muted">—</span>';
-      var showOnMap = nb.pubkey
-        ? ' <button class="btn-link neighbor-show-map" data-pubkey="' + escapeHtml(nb.pubkey) + '" style="font-size:11px;padding:1px 6px;white-space:nowrap"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-pin"/></svg> Map</button>'
-        : '';
-      var lastSeenVal = nb.last_seen ? new Date(nb.last_seen).getTime() : 0;
-      var distanceVal = nb.distance_km != null ? Number(nb.distance_km) : '';
-      return '<tr>' +
-        '<td data-value="' + escapeHtml(name.toLowerCase()) + '" style="font-weight:600">' + nameHtml + '</td>' +
-        '<td data-value="' + escapeHtml(role.toLowerCase()) + '">' + roleBadge + '</td>' +
-        '<td data-value="' + Number(nb.score || 0) + '" title="' + escapeHtml(scoreTitle) + '">' + Number(nb.score).toFixed(2) + '</td>' +
-        '<td data-value="' + (nb.count || 0) + '">' + nb.count + '</td>' +
-        '<td data-value="' + lastSeenVal + '">' + renderNodeTimestampHtml(nb.last_seen) + '</td>' +
-        '<td data-value="' + distanceVal + '">' + distanceCell + '</td>' +
-        '<td><span title="' + conf.label + '">' + conf.icon + '</span></td>' +
-        '<td class="col-action">' + showOnMap + '</td>' +
-        '</tr>';
-    }).join('');
-  }
-
-  function renderNeighborTable(neighbors, limit) {
-    return '<table class="data-table neighbor-sort-table" style="font-size:12px">' +
-      '<thead><tr>' +
-      '<th scope="col" data-sort-key="name">Neighbor</th>' +
-      '<th scope="col" data-sort-key="role">Role</th>' +
-      '<th scope="col" data-sort-key="score" data-type="numeric" data-sort-default="desc">Score</th>' +
-      '<th scope="col" data-sort-key="count" data-type="numeric" data-sort-default="desc">Obs</th>' +
-      '<th scope="col" data-sort-key="last_seen" data-type="numeric" data-sort-default="desc">Last Seen</th>' +
-      '<th scope="col" data-sort-key="distance" data-type="numeric">Distance</th>' +
-      '<th scope="col">Conf</th><th scope="col" class="col-action"></th>' +
-      '</tr></thead>' +
-      '<tbody>' + renderNeighborRows(neighbors, limit) + '</tbody></table>';
-  }
-
-  function fetchAndRenderNeighbors(pubkey, containerId, opts) {
-    opts = opts || {};
-    var limit = opts.limit || 0;
-    var headerSelector = opts.headerSelector;
-    var viewAllPubkey = opts.viewAllPubkey;
-
-    // Always set spinner as initial DOM state (synchronous) so tests can observe it
-    var spinnerEl = document.getElementById(containerId);
-    if (spinnerEl) spinnerEl.innerHTML = '<div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div>';
-
-    // Check cache
-    var cached = _neighborCache[pubkey];
-    if (cached && (Date.now() - cached.ts < 300000)) { // 5 min cache
-      renderNeighborData(cached.data, containerId, limit, headerSelector, viewAllPubkey);
-      return;
-    }
-
-    api('/nodes/' + encodeURIComponent(pubkey) + '/neighbors', { ttl: CLIENT_TTL.nodeDetail }).then(function(data) {
-      _neighborCache[pubkey] = { data: data, ts: Date.now() };
-      renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey);
-    }).catch(function() {
-      var el = document.getElementById(containerId);
-      if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Could not load neighbor data</div>';
-    });
-  }
-
-  function renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey) {
-    var el = document.getElementById(containerId);
-    if (!el) return;
-    if (!data || !data.neighbors || !data.neighbors.length) {
-      el.innerHTML = '<div class="text-muted" style="padding:8px">No neighbor data available yet. Neighbor relationships are built from observed packet paths over time.</div>';
-      if (headerSelector) {
-        var h = document.querySelector(headerSelector);
-        if (h) h.textContent = 'Neighbors (0)';
-      }
-      return;
-    }
-    if (headerSelector) {
-      var h = document.querySelector(headerSelector);
-      if (h) h.textContent = 'Neighbors (' + data.neighbors.length + ')';
-    }
-    var html = renderNeighborTable(data.neighbors, limit);
-    if (limit && data.neighbors.length > limit) {
-      html += '<div style="margin-top:6px;text-align:right"><button class="btn-link show-all-neighbors-btn" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">Show all ' + data.neighbors.length + ' neighbors <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg></button></div>';
-    } else if (!limit && data.neighbors.length > 5) {
-      // Collapse toggle when expanded (#855)
-      html += '<div style="margin-top:6px;text-align:right"><button class="btn-link collapse-neighbors-btn" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">Show fewer <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-up"/></svg></button></div>';
-    }
-    el.innerHTML = html;
-
-    // Wire "Show all neighbors" expand button (#855)
-    var expandBtn = el.querySelector('.show-all-neighbors-btn');
-    if (expandBtn) {
-      expandBtn.addEventListener('click', function() {
-        renderNeighborData(data, containerId, 0, headerSelector, null);
-      });
-    }
-    // Wire collapse button (#855)
-    var collapseBtn = el.querySelector('.collapse-neighbors-btn');
-    if (collapseBtn) {
-      collapseBtn.addEventListener('click', function() {
-        renderNeighborData(data, containerId, 5, headerSelector, null);
-      });
-    }
-
-    // Initialize TableSort on neighbor table
-    var neighborTable = el.querySelector('.neighbor-sort-table');
-    if (neighborTable && window.TableSort) {
-      TableSort.init(neighborTable, {
-        defaultColumn: 'count',
-        defaultDirection: 'desc'
-      });
-    }
-
-    // Wire up "Show on Map" buttons via event delegation
-    el.addEventListener('click', function(e) {
-      var btn = e.target.closest('.neighbor-show-map');
-      if (!btn) return;
-      var pk = btn.getAttribute('data-pubkey');
-      if (pk) location.hash = '#/map?node=' + encodeURIComponent(pk);
-    });
-  }
-
-  // ─── End neighbor helpers ─────────────────────────────────────────────────
-
-  let directNode = null; // set when navigating directly to #/nodes/:pubkey
-
-  let regionChangeHandler = null;
-
-  function init(app, routeParam) {
-    directNode = routeParam || null;
-
-    if (directNode) {
-      // Full-screen single node view (desktop + mobile).
-      // Reached via the Details link or a deep link to #/nodes/{pubkey}.
-      // Row clicks use history.replaceState (no hashchange → no re-init),
-      // so the split-panel UX on desktop is preserved.
-      app.innerHTML = `<div class="node-fullscreen">
-        <div class="node-full-header">
-          <button class="detail-back-btn node-back-btn" id="nodeBackBtn" aria-label="Back to nodes">←</button>
-          <span class="node-full-title">Loading…</span>
-        </div>
-        <div class="node-full-body" id="nodeFullBody">
-          <div class="text-center text-muted" style="padding:40px">Loading…</div>
-        </div>
-      </div>`;
-      document.getElementById('nodeBackBtn').addEventListener('click', () => { location.hash = '#/nodes'; });
-      loadFullNode(directNode);
-      // Escape to go back to nodes list
-      document.addEventListener('keydown', function nodesEsc(e) {
-        if (e.key === 'Escape') {
-          document.removeEventListener('keydown', nodesEsc);
-          location.hash = '#/nodes';
-        }
-      });
-      return;
-    }
-
-    // Reset list-view state to defaults, then override from URL params
-    activeTab = 'all';
-    search = '';
-    const _listUrlParams = getHashParams();
-    const _urlTab = _listUrlParams.get('tab');
-    const _urlSearch = _listUrlParams.get('search');
-    if (_urlTab && TABS.some(function(t) { return t.key === _urlTab; })) activeTab = _urlTab;
-    if (_urlSearch) search = _urlSearch;
-    // #1845: shareable — "here are the repeaters silent over a week".
-    const _urlSilent = _listUrlParams.get('silent');
-    if (_urlSilent !== null) silentFor = SILENT_MS[_urlSilent] ? _urlSilent : '';
-    // #749 — restore sort from URL (overrides localStorage persistence).
-    var _urlSort = _listUrlParams.get('sort');
-    if (_urlSort && window.URLState) {
-      var _parsedSort = URLState.parseSort(_urlSort);
-      if (_parsedSort && _parsedSort.column) {
-        try { localStorage.setItem('meshcore-nodes-sort', JSON.stringify(_parsedSort)); } catch {}
-        _fallbackSortState = _parsedSort;
-      }
-    }
-
-    app.innerHTML = `<div class="nodes-page">
-      <div class="nodes-topbar">
-        <input type="text" class="nodes-search" id="nodeSearch" placeholder="Search by name or pubkey prefix…" aria-label="Search nodes by name or pubkey prefix">
-        <div class="nodes-counts" id="nodeCounts"></div>
-        <button class="btn-secondary nodes-export-btn" id="nodesExportBtn" disabled
-          title="Download the visible nodes as a MeshCore companion config">Export JSON</button>
-      </div>
-      <div id="nodesRegionFilter" class="region-filter-container"></div>
-      <div id="nodesAreaFilter" style="display:none"></div>
-      <div class="split-layout">
-        <div class="panel-left" id="nodesLeft" aria-live="polite" aria-relevant="additions removals"></div>
-        <div class="panel-right empty" id="nodesRight"><span>Select a node to view details</span></div>
-      </div>
-    </div>`;
-
-    RegionFilter.init(document.getElementById('nodesRegionFilter'));
-    AreaFilter.init(document.getElementById('nodesAreaFilter'));
-    regionChangeHandler = RegionFilter.onChange(function () { _allNodes = null; _fleetSkew = null; loadNodes(); });
-    AreaFilter.onChange(function () { _allNodes = null; _fleetSkew = null; loadNodes(); });
-
-    if (search) {
-      var _si = document.getElementById('nodeSearch');
-      if (_si) _si.value = search;
-    }
-
-    document.getElementById('nodeSearch').addEventListener('input', debounce(e => {
-      search = e.target.value;
-      updateNodesUrl();
-      loadNodes();
-    }, 250));
-
-    document.getElementById('nodesExportBtn').addEventListener('click', function () {
-      // WYSIWYG: `nodes` is the list the table is showing, so every active
-      // filter (area, region, tab, search, last-heard, status) carries over.
-      window.NodesExport.download(nodes, AreaFilter.getSelected());
-    });
-
-    loadNodes();
-    if (directNode) selectNode(directNode);
-    // Auto-refresh when ADVERT packets arrive via WebSocket (fixes #131)
-    wsHandler = debouncedOnWS(function (msgs) {
-      const advertMsgs = msgs.filter(isAdvertMessage);
-      if (!advertMsgs.length) return;
-      // A hidden tab has nothing to repaint; the next advert after it becomes
-      // visible again refreshes the list (and a fresh visit reloads anyway).
-      if (typeof document !== 'undefined' && document.hidden && _allNodes) return;
-
-      if (!_allNodes) {
-        invalidateApiCache('/nodes');
-        loadNodes(true);
-        return;
-      }
-
-      let needReload = false;
-      for (const m of advertMsgs) {
-        const payload = m.data && m.data.decoded && m.data.decoded.payload;
-        const pubKey = payload && (payload.pubKey || payload.public_key);
-        if (!pubKey) { needReload = true; break; }
-
-        const existing = _allNodes.find(n => n.public_key === pubKey);
-        if (existing) {
-          if (payload.name) { if (existing.name !== payload.name) _dupCache = null; existing.name = payload.name; }
-          if (payload.lat != null) existing.lat = payload.lat;
-          if (payload.lon != null) existing.lon = payload.lon;
-          const ts = m.data.packet && (m.data.packet.timestamp || m.data.packet.first_seen);
-          if (ts) existing.last_seen = ts;
-        } else {
-          needReload = true;
-          break;
-        }
-      }
-
-      if (needReload) {
-        _allNodes = null;
-        _fleetSkew = null;
-        invalidateApiCache('/nodes');
-      }
-      loadNodes(true);
-    }, 5000);
-  }
-
-  /**
-   * Fetch node detail + health data in parallel.
-   * Both selectNode() and loadFullNode() need the same data —
-   * this shared helper avoids duplicating the fetch logic (fixes #391).
-   */
-  async function fetchNodeDetail(pubkey) {
-    const [nodeData, healthData] = await Promise.all([
-      api('/nodes/' + encodeURIComponent(pubkey), { ttl: CLIENT_TTL.nodeDetail }),
-      api('/nodes/' + encodeURIComponent(pubkey) + '/health', { ttl: CLIENT_TTL.nodeDetail }).catch(() => null)
-    ]);
-    nodeData.healthData = healthData;
-    return nodeData;
-  }
-
-  async function loadFullNode(pubkey) {
-    const body = document.getElementById('nodeFullBody');
-    try {
-      const nodeData = await fetchNodeDetail(pubkey);
-      const healthData = nodeData.healthData;
-      const n = nodeData.node;
-      const adverts = (nodeData.recentAdverts || []).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-      const title = document.querySelector('.node-full-title');
-      if (title) title.textContent = n.name || pubkey.slice(0, 12);
-
-      const hasLoc = n.lat != null && n.lon != null;
-
-      // Health stats
-      const h = healthData || {};
-      const stats = h.stats || {};
-      const observers = h.observers || [];
-      const relayObserverCount = Number(h.relayObserverCount) || 0;
-      const recent = h.recentPackets || [];
-      const lastHeard = stats.lastHeard;
-
-      // Attach health lastHeard for shared helpers
-      n._lastHeard = lastHeard || n.last_seen;
-      const si = getStatusInfo(n);
-      const roleColor = si.roleColor;
-      const statusLabel = si.statusLabel;
-      const statusExplanation = si.explanation;
-
-      const dupMap = buildDupNameMap(_allNodes);
-      const dupBadge = dupNameBadge(n.name, n.public_key, dupMap);
-      const dupKeys = n.name && dupMap[n.name.toLowerCase()] ? dupMap[n.name.toLowerCase()].filter(function(k) { return k !== n.public_key; }) : [];
-      const dupSection = dupKeys.length ? '<div class="dup-also-known" style="font-size:11px;color:var(--text-muted);margin-top:4px">Also known as: ' + dupKeys.map(function(k) { return '<a href="#/nodes/' + encodeURIComponent(k) + '" class="mono" style="font-size:11px">' + escapeHtml(k.slice(0, 12)) + '…</a>'; }).join(', ') + '</div>' : '';
-
-      removeDetailMap(body);
-      body.innerHTML = `
-        <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
-          <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
-          ${dupSection}
-          <div style="margin:4px 0 6px">${renderNodeBadges(n, roleColor)}</div>
-          ${renderHashInconsistencyWarning(n)}
-          <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:6px">${n.public_key}</div>
-          <div style="display:flex;flex-wrap:wrap;gap:6px">
-            <button class="btn-primary" id="copyUrlBtn" style="flex:0 0 auto;font-size:12px;padding:4px 10px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL</button>
-            <button class="btn-primary" id="copyShortUrlBtn" title="Short URL using an 8-char pubkey prefix — easier to send over the mesh (issue #772)" style="flex:0 0 auto;font-size:12px;padding:4px 10px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL</button>
-            <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary" style="flex:0 0 auto;text-decoration:none;font-size:12px;padding:4px 10px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
-            <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary" style="flex:0 0 auto;text-decoration:none;font-size:12px;padding:4px 10px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
-            ${OBSERVER_LINK_ENABLED ? `<a href="#/observers/${encodeURIComponent(n.public_key.toUpperCase())}" class="btn-primary" title="View this pubkey as an observer" style="flex:0 0 auto;text-decoration:none;font-size:12px;padding:4px 10px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> Observer →</a>` : ''}
-          </div>
-        </div>
-
-        <div class="node-top-row">
-          ${hasLoc ? `<div class="node-map-wrap"><div id="nodeFullMap" class="node-detail-map" style="height:100%;min-height:200px;border-radius:8px;overflow:hidden"></div></div>` : ''}
-          <div class="node-qr-wrap${hasLoc ? '' : ' node-qr-wrap--full'}">
-            <div class="node-qr" id="nodeFullQrCode"></div>
-            <div class="mono" style="font-size:10px;color:var(--text-muted);margin-top:8px;word-break:break-all;text-align:center;max-width:180px">${n.public_key.slice(0, 16)}…${n.public_key.slice(-8)}</div>
-          </div>
-        </div>
-
-        <table class="node-stats-table" id="node-stats">
-          <tr><td>Status</td><td><span title="${si.statusTooltip}">${statusLabel}</span> <span style="font-size:11px;color:var(--text-muted);margin-left:4px">${statusExplanation}</span></td></tr>
-          <tr><td>Last Heard</td><td>${renderNodeTimestampHtml(lastHeard || n.last_seen)}</td></tr>
-          ${(n.role === 'repeater' || n.role === 'room') ? `<tr><td title="Last time this repeater appeared as a relay hop in a non-advert packet observed by the network. Distinct from 'Last Heard' (which counts the repeater's own adverts). See issue #662.">Last Relayed</td><td>${n.last_relayed ? renderNodeTimestampHtml(n.last_relayed) + ' ' + (n.relay_active ? '<span style="color:var(--status-green-text);font-size:11px"><span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span> actively relaying</span>' : '<span style="color:var(--status-yellow);font-size:11px"><span style="color:var(--status-yellow)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span> alive (idle)</span>') : '<span style="color:var(--text-muted)">never observed as relay hop</span> <span style="color:var(--status-yellow);font-size:11px"><span style="color:var(--status-yellow)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span> alive (idle)</span>'}${(n.relay_count_1h != null || n.relay_count_24h != null) ? ` <span style="color:var(--text-muted);font-size:11px;margin-left:4px">(${n.relay_count_1h || 0} relays/hr, ${n.relay_count_24h || 0} relays/24h)</span>` : ''}</td></tr>` : ''}
-          ${(n.role === 'repeater' || n.role === 'room') && (n.traffic_share_score != null || n.usefulness_score != null) ? (() => {
-            // #1456: prefer the new traffic_share_score field; fall back
-            // to legacy usefulness_score for graceful degradation
-            // against stale servers. The visible label is now "Traffic
-            // share" (the old "Usefulness" implied a composite that
-            // doesn't exist yet — see #672).
-            const raw = (n.traffic_share_score != null) ? n.traffic_share_score : n.usefulness_score;
-            const s = Number(raw) || 0;
-            const pct = (s * 100).toFixed(1);
-            // Visual indicator: width % bar with green→yellow→red color by score.
-            // Per issue #672 classification table: 0.8+ Critical, 0.6+ Valuable,
-            // 0.3+ Moderate, 0.1+ Marginal, else Redundant.
-            let label, color;
-            if (s >= 0.8) { label = 'Critical'; color = 'var(--status-green, #2ecc71)'; }
-            else if (s >= 0.6) { label = 'Valuable'; color = 'var(--status-green, #2ecc71)'; }
-            else if (s >= 0.3) { label = 'Moderate'; color = 'var(--status-yellow, #f1c40f)'; }
-            else if (s >= 0.1) { label = 'Marginal'; color = 'var(--status-orange, #e67e22)'; }
-            else { label = 'Redundant'; color = 'var(--status-red, #e74c3c)'; }
-            const barWidth = Math.max(2, Math.round(s * 100));
-            const tooltip = "Fraction of all non-advert mesh traffic in the analyzer's memory that transited through this repeater as a relay hop. High = lots of packets pass through; low = quieter (may still be structurally important — see Bridge score). One of 4 planned scoring axes (#672); others pending.";
-            return `<tr id="row-usefulness-score" data-usefulness-score="${s.toFixed(4)}" data-traffic-share-score="${s.toFixed(4)}"><td title="${tooltip}">Traffic share <span style="color:var(--text-muted);cursor:help" aria-label="help">ⓘ</span></td><td><span style="display:inline-block;vertical-align:middle;width:80px;height:8px;background:var(--bg-secondary,#333);border-radius:4px;overflow:hidden;margin-right:6px"><span style="display:block;width:${barWidth}%;height:100%;background:${color}"></span></span><span style="color:${color};font-weight:600">${pct}%</span> <span style="color:var(--text-muted);font-size:11px;margin-left:4px">${label}</span></td></tr>`;
-          })() : ''}
-          ${(n.role === 'repeater' || n.role === 'room') && n.bridge_score != null ? (() => {
-            // Bridge axis (issue #672 axis 2 of 4): normalized betweenness
-            // centrality from the neighbor-edges graph. Distinct from the
-            // Traffic-share score above — bridge measures STRUCTURAL
-            // importance (how many shortest paths between other node
-            // pairs go through this one) regardless of current traffic.
-            const b = Number(n.bridge_score) || 0;
-            const bpct = (b * 100).toFixed(1);
-            let blabel, bcolor;
-            if (b >= 0.5) { blabel = 'Critical bridge'; bcolor = 'var(--status-green, #2ecc71)'; }
-            else if (b >= 0.2) { blabel = 'Important'; bcolor = 'var(--status-green, #2ecc71)'; }
-            else if (b >= 0.05) { blabel = 'Some role'; bcolor = 'var(--status-yellow, #f1c40f)'; }
-            else if (b > 0) { blabel = 'Marginal'; bcolor = 'var(--status-orange, #e67e22)'; }
-            else { blabel = 'No bridge role'; bcolor = 'var(--text-muted)'; }
-            const bbarWidth = Math.max(2, Math.round(b * 100));
-            const btooltip = "Normalized betweenness centrality (0..1). How often this node sits on the shortest path between other pairs of nodes in the affinity graph. 1.0 = the most structurally critical node on the mesh. High Bridge + low Traffic share = a quiet but irreplaceable chokepoint.";
-            return `<tr id="row-bridge-score" data-bridge-score="${b.toFixed(4)}"><td title="${btooltip}">Bridge score <span style="color:var(--text-muted);cursor:help" aria-label="help">ⓘ</span></td><td><span style="display:inline-block;vertical-align:middle;width:80px;height:8px;background:var(--bg-secondary,#333);border-radius:4px;overflow:hidden;margin-right:6px"><span style="display:block;width:${bbarWidth}%;height:100%;background:${bcolor}"></span></span><span style="color:${bcolor};font-weight:600">${bpct}%</span> <span style="color:var(--text-muted);font-size:11px;margin-left:4px">${blabel}</span></td></tr>`;
-          })() : ''}
-          ${(n.role === 'repeater' || n.role === 'room') && Array.isArray(n.transported_scopes) && n.transported_scopes.length ? `<tr id="row-transported-scopes"><td title="Distinct region scopes (transmissions.scope_name) of the non-advert packets whose path names this repeater by its full pubkey. Shows which regions' traffic it has carried (#1751). Packets that only carry a 1-byte hop are excluded: that byte is shared by every node with the same pubkey prefix, so it cannot say which of them relayed (#1902).">Transported scopes</td><td><span style="display:inline-flex;flex-wrap:wrap;gap:3px;vertical-align:middle">${n.transported_scopes.map(sc => '<span class="badge">' + escapeHtml(String(sc)) + '</span>').join('')}</span></td></tr>` : ''}
-          ${'configured_scope' in n && n.configured_scope !== null ? `<tr id="row-configured-scope"><td title="Region scopes this node has CONFIGURED, confirmed via an observer /neighbors report (status=responded) — concrete evidence, distinct from observed default scope and transported scopes (#1865).${n.configured_scope_at ? ' Last confirmed ' + escapeHtml(String(n.configured_scope_at)) + '.' : ''}">Configured scope <span style="color:var(--status-green-text)" role="img" aria-label="confirmed"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check"/></svg></span></td><td>${n.configured_scope === '' ? '<span style="color:var(--text-muted)">none configured</span>' : `<code style="color:var(--link-color)">${escapeHtml(n.configured_scope)}</code>`}</td></tr>` : ''}
-          <tr><td>First Seen</td><td>${renderNodeTimestampHtml(n.first_seen)}</td></tr>
-          <tr><td>Total Packets</td><td>${stats.totalTransmissions || stats.totalPackets || n.advert_count || 0}${stats.totalObservations && stats.totalObservations !== (stats.totalTransmissions || stats.totalPackets) ? ' <span class="text-muted" style="font-size:0.85em">(seen ' + stats.totalObservations + '×)</span>' : ''}</td></tr>
-          <tr><td>Packets Today</td><td>${stats.packetsToday || 0}</td></tr>
-          ${stats.avgHops ? `<tr><td>Avg Hops</td><td>${stats.avgHops}</td></tr>` : ''}
-          ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
-          <tr><td>Hash Prefix</td><td>${n.hash_size ? '<code style="font-family:var(--mono);font-weight:700">' + n.public_key.slice(0, n.hash_size * 2).toUpperCase() + '</code> (' + n.hash_size + '-byte)' : 'Unknown'}${n.hash_size_inconsistent ? ' <span style="color:var(--status-yellow);cursor:help" title="Seen: ' + (Array.isArray(n.hash_sizes_seen) ? n.hash_sizes_seen : []).join(', ') + '-byte"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> varies</span>' : ''}</td></tr>
-        </table>
-
-        <div class="node-full-card" id="node-packets">
-          ${(() => { const validPackets = adverts.filter(p => p.hash && p.timestamp); return `
-          <h4 title="Adverts this node originated. The section is limited to adverts because they are the only packet type attributable to an originating node: transmissions.from_pubkey is populated for ADVERTs only, so a relayed CHAN or TXT packet cannot be traced back to its sender without path resolution.">Recent Adverts (${validPackets.length})</h4>
-          <div class="node-activity-list">
-            ${validPackets.length ? validPackets.map(p => {
-              let decoded; try { decoded = JSON.parse(p.decoded_json); } catch {}
-              const typeLabel = p.payload_type === 4 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Advert' : p.payload_type === 5 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chat-circle"/></svg> Channel' : p.payload_type === 2 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-envelope"/></svg> DM' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-package"/></svg> Packet';
-              const detail = decoded?.text ? ': ' + escapeHtml(truncate(decoded.text, 50)) : decoded?.name ? ' — ' + escapeHtml(decoded.name) : '';
-              const obs = p.observer_name || p.observer_id;
-              const snr = p.snr != null ? ` · SNR ${p.snr}dB` : '';
-              const rssi = p.rssi != null ? ` · RSSI ${p.rssi}dBm` : '';
-              const obsBadge = p.observation_count > 1 ? ` <span class="badge badge-obs" title="Seen ${p.observation_count} times"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ${p.observation_count}</span>` : '';
-              // Show hash size per advert if inconsistent
-              let hashSizeBadge = '';
-              if (n.hash_size_inconsistent && p.payload_type === 4 && p.raw_hex) {
-                const pb = parseInt(p.raw_hex.slice(2, 4), 16);
-                if ((pb & 0x3F) !== 0) {
-                  const hs = ((pb >> 6) & 0x3) + 1;
-                  const hsColor = hs >= 3 ? '#16a34a' : hs === 2 ? '#86efac' : '#f97316';
-                  const hsFg = hs === 2 ? '#064e3b' : '#fff';
-                  hashSizeBadge = ` <span class="badge" style="background:${hsColor};color:${hsFg};font-size:9px;font-family:var(--mono)">${hs}B</span>`;
-                }
-              }
-              return `<div class="node-activity-item">
-                <span class="node-activity-time">${renderNodeTimestampHtml(p.timestamp)}</span>
-                <span>${typeLabel}${detail}${hashSizeBadge}${obsBadge}${obs ? ' via ' + escapeHtml(obs) : ''}${snr}${rssi}</span>
-                <a href="#/packets/${p.hash}" class="ch-analyze-link" style="margin-left:8px;font-size:0.8em">Analyze →</a>
-              </div>`;
-            }).join('') : '<div class="text-muted">No recent packets</div>'}
-          </div>
-        `; })()}
-        </div>
-
-        ${observers.length || relayObserverCount ? `<div class="node-full-card" id="node-observers">
-          ${(() => { const regions = [...new Set(observers.map(o => o.iata).filter(Boolean))]; return regions.length ? `<div style="margin-bottom:8px"><strong>Regions:</strong> ${regions.map(r => '<span class="badge" style="margin:0 2px">' + escapeHtml(r) + '</span>').join(' ')}</div>` : ''; })()}
-          <h4 title="Observers that received this node's own transmission off the air. An observer that only saw traffic relayed through this node is counted separately below.">Heard By &mdash; direct (${observers.length} observer${observers.length === 1 ? '' : 's'})</h4>
-          ${observers.length ? '' : '<div class="text-muted" style="font-size:12px;padding:4px 0" title="Only flood-routed transmissions identify who was heard: a direct route removes the sender from the path before retransmitting (firmware Mesh.cpp, removeSelfFromPath), and an ambiguous relay hop is left unattributed rather than guessed. So an empty list is missing evidence, not proof of missing coverage.">No observation proves a direct reception here, which is not the same as being out of range.</div>'}
-          ${observers.length ? `<table class="data-table observer-sort-table" style="font-size:12px">
-            <thead><tr>
-              <th scope="col" data-sort-key="observer">Observer</th>
-              <th scope="col" data-sort-key="region">Region</th>
-              <th scope="col" data-sort-key="packets" data-type="numeric" data-sort-default="desc">Packets</th>
-              <th scope="col" data-sort-key="snr" data-type="numeric" data-sort-default="desc">Avg SNR</th>
-              <th scope="col" data-sort-key="rssi" data-type="numeric" data-sort-default="desc">Avg RSSI</th>
-            </tr></thead>
-            <tbody>
-              ${observers.map(o => `<tr>
-                <td data-value="${escapeHtml((o.observer_name || o.observer_id || '').toLowerCase())}" style="font-weight:600">${escapeHtml(o.observer_name || o.observer_id)}${o.can_relay === false ? ' <span class="badge-listener" title="Firmware reported repeat:off — excluded from path-hop disambiguator (#1290)">listener</span>' : (o.can_relay === true ? ' <span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '')}</td>
-                <td data-value="${escapeHtml((o.iata || '').toLowerCase())}">${o.iata ? escapeHtml(o.iata) : '—'}</td>
-                <td data-value="${o.packetCount || 0}">${o.packetCount}</td>
-                <td data-value="${o.avgSnr != null ? Number(o.avgSnr) : ''}">${o.avgSnr != null ? Number(o.avgSnr).toFixed(1) + ' dB' : '—'}</td>
-                <td data-value="${o.avgRssi != null ? Number(o.avgRssi) : ''}">${o.avgRssi != null ? Number(o.avgRssi).toFixed(0) + ' dBm' : '—'}</td>
-              </tr>`).join('')}
-            </tbody>
-          </table>` : ''}
-          ${relayObserverCount ? `<div class="text-muted" style="font-size:12px;padding:6px 0 0" id="node-relay-observers">Seen via relay by ${relayObserverCount} observer${relayObserverCount === 1 ? '' : 's'}. Those observers heard a repeater that forwarded this node's traffic, not this node.</div>` : ''}
-        </div>` : ''}
-
-        <div class="node-full-card" id="node-neighbors">
-          <h4 id="fullNeighborsHeader">Neighbors</h4>
-          <div id="fullNeighborsContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div></div>
-        </div>
-
-        <div class="node-full-card" id="node-affinity-debug" style="display:none">
-          <h4 style="cursor:pointer" onclick="var body=this.parentElement.querySelector('.affinity-debug-body'); var hidden=body.style.display==='none'; body.style.display=hidden?'block':'none'; this.querySelector('.toggle-icon').innerHTML=body.style.display==='none'?'<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg>':'<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-up"/></svg>'"><span class="toggle-icon"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg></span> <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Affinity Debug</h4>
-          <div class="affinity-debug-body" style="display:none">
-            <div id="affinityDebugContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading debug data…</div></div>
-          </div>
-        </div>
-
-        <div class="node-full-card" id="fullPathsSection">
-          <h4>Paths Through This Node</h4>
-          <div class="path-symbols-legend-wrapper">${(window.HopDisplay && HopDisplay.renderPathSymbolsLegend) ? HopDisplay.renderPathSymbolsLegend() : ''}</div>
-          <div id="fullPathsContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading paths…</div></div>
-        </div>
-
-        <div class="node-full-card skew-detail-section" id="node-clock-skew" style="display:none"></div>`;
-
-      // Map
-      if (hasLoc) {
-        try {
-          detailMap = L.map('nodeFullMap', { zoomControl: true, attributionControl: false }).setView([n.lat, n.lon], 13);
-          _applyTilesToNodeMap(detailMap);
-          L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
-          resizeDetailMapAfterLayout();
-        } catch {}
-      }
-
-      // Copy URL
-      const nodeUrl = location.origin + '/#/nodes/' + encodeURIComponent(n.public_key);
-      document.getElementById('copyUrlBtn')?.addEventListener('click', () => {
-        const btn = document.getElementById('copyUrlBtn');
-        window.copyToClipboard(nodeUrl, () => {
-          btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
-          setTimeout(() => btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy URL', 2000);
-        });
-      });
-
-      // Copy short URL — issue #772. Uses an 8-char pubkey prefix; the
-      // backend resolves it to the canonical pubkey when unambiguous.
-      const shortUrl = location.origin + '/#/nodes/' + n.public_key.slice(0, 8);
-      document.getElementById('copyShortUrlBtn')?.addEventListener('click', () => {
-        const btn = document.getElementById('copyShortUrlBtn');
-        window.copyToClipboard(shortUrl, () => {
-          btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
-          setTimeout(() => btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Copy short URL', 2000);
-        });
-      });
-
-      // Deep-link scroll: ?section=node-packets or ?section=node-packets
-      const hashParams = location.hash.split('?')[1] || '';
-      const urlParams = new URLSearchParams(hashParams);
-      const scrollTarget = urlParams.get('section') || (urlParams.has('highlight') ? 'node-packets' : null);
-      if (scrollTarget) {
-        const targetEl = document.getElementById(scrollTarget);
-        if (targetEl) setTimeout(() => targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' }), 300);
-      }
-
-      // QR code for full-screen view
-      const qrFullEl = document.getElementById('nodeFullQrCode');
-      if (qrFullEl && typeof qrcode === 'function') {
-        try {
-          const typeMap = { companion: 1, repeater: 2, room: 3, sensor: 4 };
-          const contactType = typeMap[(n.role || '').toLowerCase()] || 2;
-          const meshcoreUrl = `meshcore://contact/add?name=${encodeURIComponent(n.name || 'Unknown')}&public_key=${n.public_key}&type=${contactType}`;
-          const qr = qrcode(0, 'M');
-          qr.addData(meshcoreUrl);
-          qr.make();
-          qrFullEl.innerHTML = qr.createSvgTag(3, 12);
-          const svg = qrFullEl.querySelector('svg');
-          if (svg) { svg.style.display = 'block'; svg.style.margin = '0 auto'; }
-        } catch {}
-      }
-
-      // Initialize TableSort on observer table (full detail page)
-      var observerTable = document.querySelector('#node-observers .observer-sort-table');
-      if (observerTable && window.TableSort) {
-        TableSort.init(observerTable, {
-          defaultColumn: 'packets',
-          defaultDirection: 'desc'
-        });
-      }
-
-      // Fetch neighbors for this node (full-screen view)
-      fetchAndRenderNeighbors(n.public_key, 'fullNeighborsContent', {
-        headerSelector: '#fullNeighborsHeader'
-      });
-
-      // #690 — Clock Skew detail section (full-screen view)
-      loadClockSkewInto(document.getElementById('node-clock-skew'), n.public_key);
-
-
-      // Affinity debug panel — show if debugAffinity is enabled
-      (function loadAffinityDebug() {
-        var show = (window.CLIENT_CONFIG && window.CLIENT_CONFIG.debugAffinity) || localStorage.getItem('meshcore-affinity-debug') === 'true';
-        var panel = document.getElementById('node-affinity-debug');
-        if (!show || !panel) return;
-        panel.style.display = '';
-        var apiKey = localStorage.getItem('meshcore-api-key') || '';
-        fetch('/api/debug/affinity?node=' + encodeURIComponent(n.public_key), { headers: { 'X-API-Key': apiKey } })
-          .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-          .then(function (data) {
-            var el = document.getElementById('affinityDebugContent');
-            if (!el) return;
-            var html = '';
-
-            // Edges table
-            if (data.edges && data.edges.length) {
-              html += '<h5 style="margin:8px 0 4px">Neighbor Edges (' + data.edges.length + ')</h5>';
-              html += '<table class="mini-table" style="width:100%;font-size:12px"><thead><tr><th>Neighbor</th><th>Score</th><th>Count</th><th>Last Seen</th><th>Observers</th><th>Status</th></tr></thead><tbody>';
-              data.edges.forEach(function (e) {
-                var neighbor = e.nodeBName || e.nodeAName || (e.nodeB || e.nodeA || '').substring(0, 8);
-                if (e.nodeA.toLowerCase() === n.public_key.toLowerCase()) {
-                  neighbor = e.nodeBName || (e.nodeB || e.prefix || '?').substring(0, 8);
-                } else {
-                  neighbor = e.nodeAName || (e.nodeA || '').substring(0, 8);
-                }
-                var status = e.ambiguous ? (e.unresolved ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unresolved' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Ambiguous') : (e.resolved ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Auto-resolved' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Resolved');
-                html += '<tr><td>' + escapeHtml(neighbor) + '</td><td>' + (e.score || 0).toFixed(3) + '</td><td>' + e.weight + '</td><td>' + (e.lastSeen || '').substring(0, 10) + '</td><td>' + (e.observers || []).length + '</td><td>' + status + '</td></tr>';
-              });
-              html += '</tbody></table>';
-            } else {
-              html += '<div class="text-muted" style="padding:8px">No affinity edges for this node</div>';
-            }
-
-            // Resolutions
-            if (data.resolutions && data.resolutions.length) {
-              html += '<h5 style="margin:12px 0 4px">Prefix Resolutions (' + data.resolutions.length + ')</h5>';
-              data.resolutions.forEach(function (r) {
-                html += '<div style="border:1px solid var(--border);border-radius:4px;padding:8px;margin-bottom:6px;font-size:12px">';
-                html += '<b>Prefix: ' + escapeHtml(r.prefix) + '</b> → ';
-                if (r.method === 'auto-resolved') {
-                  html += '<span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> ' + escapeHtml(r.chosenName || r.chosen || '?') + '</span>';
-                  html += ' (Jaccard=' + r.chosenJaccard.toFixed(2) + ', ratio=' + ((isFinite(r.ratio) && r.ratio < 100) ? r.ratio.toFixed(1) + '×' : '∞') + ')';
-                } else {
-                  html += '<span style="color:var(--status-yellow)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Ambiguous</span>';
-                  if (r.ratio) html += ' (ratio=' + r.ratio.toFixed(1) + '×, threshold=' + r.thresholdApplied + '×)';
-                }
-                // Show disambiguation tier used (M4 resolveWithContext)
-                if (r.tier) {
-                  var tierLabels = {
-                    'neighbor_affinity': '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Affinity',
-                    'geo_proximity': '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Geo',
-                    'gps_preference': '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-pin"/></svg> GPS',
-                    'first_match': '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-dice-five"/></svg> Naive',
-                    'unique_prefix': '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check"/></svg> Unique',
-                    'no_match': '∅ None'
-                  };
-                  html += ' <span style="font-size:11px;opacity:0.8">[tier: ' + (tierLabels[r.tier] || escapeHtml(r.tier)) + ']</span>';
-                }
-                // Candidates table
-                if (r.candidates && r.candidates.length) {
-                  html += '<div style="margin-top:4px"><table class="mini-table" style="width:100%;font-size:11px"><thead><tr><th>Candidate</th><th>Jaccard</th><th>Count</th></tr></thead><tbody>';
-                  r.candidates.forEach(function (c) {
-                    var highlight = r.chosen && c.pubkey === r.chosen ? ' style="background:var(--status-green-bg,rgba(34,197,94,0.1))"' : '';
-                    html += '<tr' + highlight + '><td>' + escapeHtml(c.name || c.pubkey.substring(0, 8)) + '</td><td>' + c.jaccard.toFixed(3) + '</td><td>' + c.score + '</td></tr>';
-                  });
-                  html += '</tbody></table></div>';
-                }
-                html += '</div>';
-              });
-            }
-
-            // Stats summary
-            if (data.stats) {
-              html += '<h5 style="margin:12px 0 4px">Graph Stats</h5>';
-              html += '<div style="font-size:12px;line-height:1.6">';
-              html += 'Total edges: ' + data.stats.totalEdges + '<br>';
-              html += 'Total nodes: ' + data.stats.totalNodes + '<br>';
-              html += 'Resolved: ' + data.stats.resolvedCount + ' | Ambiguous: ' + data.stats.ambiguousCount + ' | Unresolved: ' + data.stats.unresolvedCount + '<br>';
-              html += 'Avg confidence: ' + (data.stats.avgConfidence || 0).toFixed(3) + '<br>';
-              html += 'Cold-start coverage: ' + (data.stats.coldStartCoverage || 0).toFixed(1) + '%<br>';
-              html += 'Cache age: ' + (data.stats.cacheAge || 'N/A') + ' | Last rebuild: ' + (data.stats.lastRebuild || 'N/A');
-              html += '</div>';
-            }
-
-            el.innerHTML = html;
-          })
-          .catch(function (err) {
-            var el = document.getElementById('affinityDebugContent');
-            if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load debug data: ' + escapeHtml(err.message) + '</div>';
-          });
-      })();
-
-      // Fetch paths through this node (full-screen view)
-      api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
-        const el = document.getElementById('fullPathsContent');
-        if (!el) return;
-        if (!pathData || !pathData.paths || !pathData.paths.length) {
-          el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
-          return;
-        }
-        document.querySelector('#fullPathsSection h4').textContent = `Paths Through This Node (${pathData.totalPaths} unique, ${pathData.totalTransmissions} transmissions)`;
-        const COLLAPSE_LIMIT = 10;
-        const currentPubkey = n.public_key.toLowerCase();
-        function renderPaths(paths) {
-          return paths.map(p => {
-            const chain = p.hops.map(h => {
-              const isThis = h.pubkey && h.pubkey.toLowerCase() === currentPubkey;
-              if (window.HopDisplay) {
-                const entry = { name: h.name, pubkey: h.pubkey, ambiguous: h.ambiguous, conflicts: h.conflicts, totalGlobal: h.totalGlobal, totalRegional: h.totalRegional, globalFallback: h.globalFallback, unreliable: h.unreliable };
-                const html = HopDisplay.renderHop(h.prefix, entry);
-                return isThis ? html.replace('class="', 'class="hop-current ') : html;
-              }
-              const name = escapeHtml(h.name || h.prefix);
-              const link = h.pubkey ? `<a href="#/nodes/${encodeURIComponent(h.pubkey)}"${isThis ? ' class="hop-current"' : ''}>${name}</a>` : `<span>${name}</span>`;
-              return link;
-            }).join(' → ');
-            return `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">
-              <div>${chain}</div>
-              <div style="color:var(--text-muted);margin-top:2px">${p.count}× · last ${renderNodeTimestampHtml(p.lastSeen)} · <a href="#/packets/${p.sampleHash}" class="ch-analyze-link">Analyze →</a></div>
-            </div>`;
-          }).join('');
-        }
-        if (pathData.paths.length <= COLLAPSE_LIMIT) {
-          el.innerHTML = renderPaths(pathData.paths);
-        } else {
-          el.innerHTML = renderPaths(pathData.paths.slice(0, COLLAPSE_LIMIT)) +
-            `<button id="showAllFullPaths" class="btn-primary" style="margin-top:8px;font-size:11px;padding:4px 12px">Show all ${pathData.paths.length} paths</button>`;
-          document.getElementById('showAllFullPaths').addEventListener('click', function() {
-            el.innerHTML = renderPaths(pathData.paths);
-          });
-        }
-      }).catch(() => {
-        const el = document.getElementById('fullPathsContent');
-        if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
-      });
-
-    } catch (e) {
-      // #1150: surface a real error state in BOTH the back-row title and the body
-      // when /api/nodes/{pubkey} returns 404 (or any failure). Otherwise the title
-      // stays "Loading…" forever and there's no link back to the Nodes list.
-      const msg = (e && e.message) || '';
-      const is404 = /\b404\b/.test(msg) || /not\s*found/i.test(msg);
-      const titleEl = document.querySelector('.node-full-title');
-      if (titleEl) {
-        titleEl.textContent = is404
-          ? 'Node not found — ' + (pubkey || '').slice(0, 12) + '…'
-          : 'Failed to load node';
-      }
-      const safePubkey = escapeHtml(pubkey || '');
-      const headline = is404 ? 'Node not found' : 'Failed to load node';
-      const detail = is404
-        ? 'No node matched the requested public key on this instance. It may exist on another deployment, or it may have been evicted/blacklisted here.'
-        : 'The node detail API call failed: ' + escapeHtml(msg);
-      removeDetailMap(body);
-      body.innerHTML =
-        '<div class="node-full-card" style="padding:24px;margin:16px auto;max-width:560px;text-align:center">' +
-          '<div style="font-size:18px;font-weight:600;margin-bottom:8px">' + headline + '</div>' +
-          '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;margin-bottom:12px">' + safePubkey + '</div>' +
-          '<div style="color:var(--text-muted);margin-bottom:16px">' + detail + '</div>' +
-          '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">' +
-            '<a href="#/nodes" class="btn-primary" style="text-decoration:none;padding:6px 14px">← Back to Nodes</a>' +
-            '<button id="nodeRetryBtn" class="btn-primary" style="padding:6px 14px">Try again</button>' +
-          '</div>' +
-        '</div>';
-      const retryBtn = document.getElementById('nodeRetryBtn');
-      if (retryBtn) {
-        retryBtn.addEventListener('click', function () {
-          if (titleEl) titleEl.textContent = 'Loading…';
-          body.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
-          loadFullNode(pubkey);
-        });
-      }
-    }
-  }
-
-  function destroy() {
-    if (wsHandler) offWS(wsHandler);
-    wsHandler = null;
-    removeDetailMap();
-    if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
-    regionChangeHandler = null;
-    vsTeardown();
-    nodes = [];
-    selectedKey = null;
-  }
-
-  let _themeRefreshHandler = null;
-
-  let _allNodes = null; // cached full node list
-  let _fleetSkew = null; // cached clock skew map: pubkey → {severity, recentMedianSkewSec, medianSkewSec, ...}
-
-  /**
-   * Fetch per-node clock skew and render into the given container element.
-   * Shared between the full-screen detail page and the side panel (#813, #690).
-   * No-op if the container is missing, the API errors, or the response lacks severity.
-   */
-  /** Build collapsible evidence panel for node clock skew card */
-  function buildEvidencePanel(cs) {
-    var evidence = cs.recentHashEvidence;
-    if (!evidence || evidence.length === 0) return '';
-
-    var calSum = cs.calibrationSummary || {};
-    var calLine = calSum.totalSamples
-      ? '<div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">Last ' + calSum.totalSamples + ' samples: ' + (calSum.calibratedSamples || 0) + ' corrected via observer calibration, ' + (calSum.uncalibratedSamples || 0) + ' uncorrected (single-observer).</div>'
-      : '';
-
-    // Severity reason.
-    var skewVal = window.currentSkewValue(cs);
-    var sampleCount = (cs.samples || []).length;
-    var sevLabel = SKEW_SEVERITY_LABELS[cs.severity] || cs.severity;
-    var reasonLine = '<div style="font-size:12px;margin-bottom:8px"><strong>Recent ' + sampleCount + ' adverts median ' + formatSkew(skewVal) + ' → ' + sevLabel + '</strong></div>';
-
-    var hashBlocks = evidence.map(function(ev) {
-      var shortHash = (ev.hash || '').substring(0, 8) + '…';
-      var obsCount = ev.observers ? ev.observers.length : 0;
-      // #1285: per-hash median is server-side filtered to exclude RTC-reset
-      // outliers (|corrected skew| > 24h). Compute the same on the client so
-      // we can label hashes whose observers ALL saw a reset-shaped advert as
-      // "insufficient data — N outliers excluded" instead of rendering 0 or
-      // a misleading post-filter value.
-      var OUTLIER_SEC = 86400;
-      var outlierObs = 0;
-      (ev.observers || []).forEach(function(o) {
-        if (Math.abs(o.correctedSkewSec || 0) > OUTLIER_SEC) outlierObs++;
-      });
-      var medianLabel;
-      if (outlierObs > 0 && outlierObs === obsCount) {
-        medianLabel = 'insufficient data (' + outlierObs + ' RTC-reset outlier' + (outlierObs !== 1 ? 's' : '') + ' excluded)';
-      } else if (outlierObs > 0) {
-        medianLabel = formatSkew(ev.medianCorrectedSkewSec) + ' (' + outlierObs + ' RTC-reset outlier' + (outlierObs !== 1 ? 's' : '') + ' excluded)';
-      } else {
-        medianLabel = formatSkew(ev.medianCorrectedSkewSec);
-      }
-      var header = '<div style="font-weight:600;font-size:12px;margin-top:6px">Hash ' + shortHash + '  ·  ' + obsCount + ' observer' + (obsCount !== 1 ? 's' : '') + '  ·  median corrected: ' + medianLabel + '</div>';
-      var lines = (ev.observers || []).map(function(o) {
-        var name = o.observerName || o.observerID;
-        return '<div style="font-size:11px;padding-left:16px;font-family:var(--mono)">' +
-          name + '   raw=' + formatSkew(o.rawSkewSec) + '  corrected=' + formatSkew(o.correctedSkewSec) + '  (observer offset ' + formatSkew(o.observerOffsetSec) + ')' +
-          '</div>';
-      }).join('');
-      return header + lines;
-    }).join('');
-
-    return '<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;color:var(--text-muted)">Evidence (' + evidence.length + ' hashes)</summary>' +
-      '<div style="margin-top:6px;padding:8px;background:var(--bg-secondary);border-radius:6px">' +
-      reasonLine + calLine + hashBlocks +
-      '</div></details>';
-  }
-
-  async function loadClockSkewInto(container, pubkey) {
-    if (!container) return;
-    try {
-      var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew', { ttl: 30000 });
-      if (!cs || !cs.severity) return;
-      container.style.display = '';
-      var driftHtml = cs.driftPerDaySec ? '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">Drift: ' + formatDrift(cs.driftPerDaySec) + '</div>' : '';
-      var sparkHtml = renderSkewSparkline(cs.samples, 200, 32);
-      var skewVal = window.currentSkewValue(cs);
-      var skewDisplay = cs.severity === 'no_clock'
-        ? '<span style="font-size:18px;font-weight:700;color:var(--text-muted)">No Clock</span>'
-        : '<span style="font-size:18px;font-weight:700;font-family:var(--mono)">' + formatSkew(skewVal) + '</span>';
-      var bimodalWarning = '';
-      if (cs.severity === 'bimodal_clock') {
-        var totalRecent = cs.recentSampleCount || 0;
-        var summary = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> ' + (cs.recentBadSampleCount || '?') + ' of last ' + (totalRecent || '?') + ' adverts had nonsense timestamps (likely RTC reset)';
-        var badList = '';
-        if (Array.isArray(cs.recentBadSamples) && cs.recentBadSamples.length) {
-          var items = cs.recentBadSamples.map(function(bs) {
-            var hash = String(bs.hash || '');
-            if (!hash) return '';
-            var iso = bs.advertTS ? new Date(bs.advertTS * 1000).toISOString() : '';
-            var label = iso ? formatTimestamp(iso) : '—';
-            return '<li><a href="#/packets/' + encodeURIComponent(hash) + '">' + escapeHtml(hash.slice(0, 8)) + '</a> → <span title="' + escapeHtml(iso) + '">' + escapeHtml(label) + '</span></li>';
-          }).filter(Boolean).join('');
-          if (items) {
-            badList = '<ul style="margin:4px 0 0 18px;padding:0;font-size:11px;color:var(--text-muted)">' + items + '</ul>';
-          }
-        }
-        bimodalWarning = '<div style="font-size:12px;color:var(--status-amber-text);margin-top:4px">' + summary + badList + '</div>';
-      }
-      container.innerHTML =
-        '<h4 style="margin:0 0 6px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clock"/></svg> Clock Skew</h4>' +
-        '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
-          skewDisplay +
-          renderSkewBadge(cs.severity, skewVal, cs) +
-          (cs.calibrated ? ' <span style="font-size:10px;color:var(--text-muted)" title="Observer-calibrated"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check"/></svg> calibrated</span>' : '') +
-        '</div>' +
-        driftHtml +
-        (sparkHtml ? '<div class="skew-sparkline-wrap" style="margin-top:8px">' + sparkHtml + '<div style="font-size:10px;color:var(--text-muted)">Skew over time (' + (cs.samples || []).length + ' samples)</div></div>' : '') +
-        bimodalWarning +
-        buildEvidencePanel(cs);
-    } catch (e) {
-      // Non-fatal — section stays hidden
-    }
-  }
-
-  /** Fetch fleet clock skew once, return map keyed by pubkey */
-  async function getFleetSkew() {
-    if (_fleetSkew) return _fleetSkew;
-    try {
-      const data = await api('/nodes/clock-skew', { ttl: 30000 });
-      _fleetSkew = {};
-      (Array.isArray(data) ? data : []).forEach(function(cs) {
-        if (cs && cs.pubkey) _fleetSkew[cs.pubkey] = cs;
-      });
-    } catch (e) {
-      _fleetSkew = {};
-    }
-    return _fleetSkew;
-  }
-
-  // Build a map of lowercased name → count of distinct pubkeys sharing that name
-  function buildDupNameMap(allNodes) {
-    var map = {};
-    (allNodes || []).forEach(function(n) {
-      if (!n.name) return;
-      var key = n.name.toLowerCase();
-      if (!map[key]) map[key] = [];
-      if (map[key].indexOf(n.public_key) === -1) map[key].push(n.public_key);
-    });
-    return map;
-  }
-
-  function dupNameBadge(name, pubkey, dupMap) {
-    if (!name || !dupMap) return '';
-    var keys = dupMap[name.toLowerCase()];
-    if (!keys || keys.length <= 1) return '';
-    var others = keys.filter(function(k) { return k !== pubkey; });
-    var title = keys.length + ' nodes share this name (' + others.map(function(k) { return k.slice(0, 8) + '…'; }).join(', ') + ')';
-    return ' <span class="dup-name-badge" title="' + escapeHtml(title) + '">(' + keys.length + ')</span>';
-  }
-
-  async function loadNodes(refreshOnly) {
-    try {
-      // Fetch all nodes via pagination loop — server clamps /api/nodes ?limit
-      // to 500 (PR #1540 / v3.8.3 DoS guard), so a single fetch silently
-      // truncates large deployments. Loop exit uses data.has_more — server
-      // total is unreliable under area filters (overwritten with
-      // len(filtered)), and so is the page length, since the same filters drop
-      // rows from the page. See #1606 and the has_more note in app.js.
-      if (!_allNodes) {
-        // Region / area are the same filters the old loop put in the query.
-        let extra = '';
-        const rp = RegionFilter.getRegionParam();
-        if (rp) extra += '&region=' + encodeURIComponent(rp);
-        const ap = AreaFilter.getAreaParam();
-        if (ap) extra += '&area=' + encodeURIComponent(ap);
-
-        // Kick off fleet skew in parallel with the node pages.
-        const skewPromise = getFleetSkew();
-        const nodesBody = document.getElementById('nodesBody');
-        // B1: fetchAllNodes throws if any page fails, so _allNodes is only
-        // assigned after a COMPLETE load and the next call refetches.
-        // M1: the server `total` is only a hint inside fetchAllNodes; has_more
-        // and an empty page end the load, so an understated total still loads
-        // every node. Pages are fetched concurrently (see app.js).
-        const result = await fetchAllNodes(extra, {
-          ttl: CLIENT_TTL.nodeList,
-          pageSize: 500,
-          safetyCap: 10000,
-          onProgress: function (loaded, total) {
-            // M2: progress feedback while the pages arrive
-            if (nodesBody && loaded > 0) {
-              nodesBody.innerHTML = '<tr><td colspan="99" style="text-align:center;padding:2em">Loading nodes\u2026 ' + loaded + '/' + (total || '?') + '</td></tr>';
-            }
-          }
-        });
-        counts = result.counts && Object.keys(result.counts).length ? result.counts : (counts || {});
-        _allNodes = result.nodes;
-        // m3: counts from first response only (subsequent pages may differ)
-        await skewPromise;
-      }
-
-      // Client-side filtering
-      let filtered = _allNodes;
-      if (activeTab !== 'all') filtered = filtered.filter(n => (n.role || '').toLowerCase() === activeTab);
-      if (search) {
-        filtered = filtered.filter(n => window._nodesMatchesSearch(n, search));
-      }
-      if (lastHeard) {
-        const ms = { '1h': 3600000, '2h': 7200000, '6h': 21600000, '12h': 43200000, '24h': 86400000, '48h': 172800000, '3d': 259200000, '7d': 604800000, '14d': 1209600000, '30d': 2592000000 }[lastHeard];
-        if (ms) filtered = filtered.filter(n => {
-          const t = n.last_heard || n.last_seen;
-          return t && (Date.now() - new Date(t).getTime()) < ms;
-        });
-      }
-      // Status filter (active/stale)
-      if (statusFilter === 'active' || statusFilter === 'stale') {
-        filtered = filtered.filter(n => getNodeStatus(n) === statusFilter); // #1598
-      }
-      // #1845: counts are taken BEFORE the silence filter is applied, so the
-      // dropdown keeps showing what each other window would select instead of
-      // collapsing to the one already chosen.
-      _silentCounts = {};
-      for (const k of Object.keys(SILENT_MS)) {
-        _silentCounts[k] = filtered.filter(n => silenceAgeMs(n) >= SILENT_MS[k]).length;
-      }
-      if (silentFor && SILENT_MS[silentFor]) {
-        filtered = filtered.filter(n => silenceAgeMs(n) >= SILENT_MS[silentFor]);
-      }
-      nodes = filtered;
-
-      // Defensive filter: hide nodes with obviously corrupted data
-      nodes = nodes.filter(n => {
-        if (n.public_key && n.public_key.length < 16) return false;
-        if (!n.name && !n.advert_count) return false;
-        return true;
-      });
-
-      // Ensure claimed nodes are always present even if not in current page
-      const myNodes = JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]');
-      const existingKeys = new Set(nodes.map(n => n.public_key));
-      const missing = myNodes.filter(mn => !existingKeys.has(mn.pubkey));
-      if (missing.length) {
-        const fetched = await Promise.allSettled(
-          missing.map(mn => api('/nodes/' + encodeURIComponent(mn.pubkey), { ttl: CLIENT_TTL.nodeDetail }))
-        );
-        fetched.forEach(r => {
-          if (r.status === 'fulfilled' && r.value && r.value.public_key) nodes.push(r.value);
-        });
-      }
-
-      // Auto-sync claimed → favorites
-      syncClaimedToFavorites();
-
-      renderCounts();
-      updateExportBtn();
-      if (refreshOnly) {
-        renderRows();
-      } else {
-        renderLeft();
-      }
-    } catch (e) {
-      console.error('Failed to load nodes:', e);
-      const tbody = document.getElementById('nodesBody');
-      if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding:24px;color:var(--error,#ef4444)"><div role="alert" aria-live="polite">Failed to load nodes. Please try again.</div></td></tr>';
     } finally {
-      // Always signal data-loaded — even on error — so E2E tests can proceed.
-      var nodesContainer = document.getElementById('nodesLeft') || document.getElementById('nodesBody');
-      if (nodesContainer) nodesContainer.setAttribute('data-loaded', 'true');
+      // Decrement exactly once iff we incremented. Runs on return,
+      // throw, or retry-exhausted throw — counter is balanced.
+      if (notified) _warmupNotify_1659(false);
     }
+  })();
+  _inflight.set(path, promise);
+  promise.finally(() => _inflight.delete(path));
+  return promise;
+}
+
+// Issue #1659: minimal "Computing…" indicator while an analytics
+// endpoint is serving 503-warmup. We expose a small fixed banner; if a
+// page later wants to wire its own indicator it can override
+// window.onWarmup_1659 to receive the boolean state.
+let _warmupBannerEl_1659 = null;
+let _warmupInflight_1659 = 0;
+function _warmupNotify_1659(active) {
+  if (active) _warmupInflight_1659++;
+  else _warmupInflight_1659 = Math.max(0, _warmupInflight_1659 - 1);
+  const visible = _warmupInflight_1659 > 0;
+  if (typeof window !== 'undefined' && typeof window.onWarmup_1659 === 'function') {
+    try { window.onWarmup_1659(visible); } catch (_) { /* ignore */ }
   }
-
-  function updateExportBtn() {
-    const btn = document.getElementById('nodesExportBtn');
-    if (!btn || !window.NodesExport) return;
-    const n = window.NodesExport.buildContacts(nodes).contacts.length;
-    btn.disabled = n === 0;
-    btn.textContent = n ? 'Export JSON (' + n + ')' : 'Export JSON';
+  if (typeof document === 'undefined') return;
+  if (!_warmupBannerEl_1659) {
+    const el = document.createElement('div');
+    el.id = 'cs-warmup-banner-1659';
+    el.style.cssText = 'position:fixed;top:8px;right:8px;z-index:9999;padding:6px 10px;background:var(--bg-elev,#222);color:var(--fg,#eee);border:1px solid var(--border,#444);border-radius:4px;font-size:12px;font-family:sans-serif;display:none;';
+    el.textContent = 'Computing analytics…';
+    if (document.body) document.body.appendChild(el);
+    _warmupBannerEl_1659 = el;
   }
+  _warmupBannerEl_1659.style.display = visible ? 'block' : 'none';
+}
 
-  function renderCounts() {
-    const el = document.getElementById('nodeCounts');
-    if (!el) return;
-    el.innerHTML = [
-      { k: 'repeaters', l: 'Repeaters', c: ROLE_COLORS.repeater },
-      { k: 'rooms', l: 'Rooms', c: ROLE_COLORS.room || '#6b7280' },
-      { k: 'companions', l: 'Companions', c: ROLE_COLORS.companion },
-      { k: 'sensors', l: 'Sensors', c: ROLE_COLORS.sensor },
-    ].map(r => `<span class="node-count-pill" style="background:${r.c}">${counts[r.k] || 0} ${r.l}</span>`).join('');
-  }
+// Fetch the COMPLETE /api/nodes set, transparently paging around the server's
+// per-request row cap. /api/nodes clamps ?limit to `listLimits.nodesMax`
+// (default 2000, operator-configurable; originally a hard 500 in PR #1540,
+// raised/made configurable in PR #1589). A single ?limit=N fetch therefore
+// silently truncates to the top nodesMax rows by last_seen DESC, so on a mesh
+// with more nodes than that cap every node-list consumer (map, live,
+// analytics, packets, area-map) loses the older-advert tail — a node that
+// relays constantly but last self-advertised hours ago drops off the map even
+// though it is plainly alive. #1606 fixed this for the Nodes page; this helper
+// generalizes the same loop for all callers, using a fixed client page size
+// well under the server cap.
+//
+// extraQuery: query fragment appended after the paged limit/offset, each piece
+//   already '&'-prefixed exactly as callers build it today
+//   (e.g. '&lastHeard=30d&area=x', '&sortBy=lastSeen&region=y'); pass '' for none.
+// safetyCap: hard ceiling on BOTH pages fetched and nodes returned — the result
+//   is sliced to it (callers like live.js pass their render ceiling here).
+// concurrency: how many pages may be in flight at once during the parallel
+//   phase (default 6, the per-host connection limit of HTTP/1.1 browsers).
+// onProgress(loaded, totalHint): called as pages land. totalHint is the first
+//   page's `total` (0 when the server did not send one) and is only a hint.
+// Returns { nodes, counts, total }: counts is from the first page; total is the
+//   real deduped/capped node count (NOT the server's per-query `total`).
+//
+// How the pages are fetched. Page 1 always goes first and on its own: it
+// carries `counts`, `has_more` and `total`. When the server says there is more
+// (has_more === true) and reports a `total` larger than one page, the pages
+// that total implies are requested together, `concurrency` at a time, instead
+// of one after another. That turns ~18 dependent round trips into ~3 batches.
+// `total` is only a hint, never an exit condition: the area / geo-filter passes
+// rewrite it (see the has_more note in the loop below), so the pages are still
+// read in order, the first has_more:false or empty page ends the result and
+// anything fetched past it is discarded, and if the hint fell short the loop
+// carries on sequentially from where the hinted pages stopped. A server that
+// predates has_more never takes the parallel path.
+async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyCap = 10000, concurrency = 6, onProgress = null } = {}) {
+  const pageUrl = (offset) => `/nodes?limit=${pageSize}&offset=${offset}${extraQuery}`;
+  const rowsOf = (data) => (data && Array.isArray(data.nodes)) ? data.nodes
+    : (Array.isArray(data) ? data : []);
+  const maxPages = Math.max(1, Math.ceil(safetyCap / pageSize));
+  const accumulated = [];
+  let counts = {};
+  let totalHint = 0;
+  let landedRows = 0; // rows of parallel pages fetched but not yet appended in order
 
-  function renderLeft() {
-    const el = document.getElementById('nodesLeft');
-    if (!el) return;
+  const report = () => {
+    if (typeof onProgress === 'function') onProgress(accumulated.length + landedRows, totalHint);
+  };
 
-    el.innerHTML = `
-      <div class="nodes-tabs-bar">
-        <div class="nodes-tabs" id="nodeTabs">
-          ${TABS.map(t => `<button class="node-tab ${activeTab === t.key ? 'active' : ''}" data-tab="${t.key}">${t.label}</button>`).join('')}
-        </div>
-        <div class="nodes-filters">
-          <div class="filter-group" id="nodeStatusFilter">
-            <button class="btn ${statusFilter==='all'?'active':''}" data-status="all">All</button>
-            <button class="btn ${statusFilter==='active'?'active':''}" data-status="active">Active</button>
-            <button class="btn ${statusFilter==='stale'?'active':''}" data-status="stale">Stale</button>
-          </div>
-          <select id="nodeLastHeard" aria-label="Filter by last heard time">
-            <option value="">Last Heard: Any</option>
-            <option value="1h" ${lastHeard==='1h'?'selected':''}>1 hour</option>
-            <option value="2h" ${lastHeard==='2h'?'selected':''}>2 hours</option>
-            <option value="6h" ${lastHeard==='6h'?'selected':''}>6 hours</option>
-            <option value="12h" ${lastHeard==='12h'?'selected':''}>12 hours</option>
-            <option value="24h" ${lastHeard==='24h'?'selected':''}>24 hours</option>
-            <option value="48h" ${lastHeard==='48h'?'selected':''}>48 hours</option>
-            <option value="3d" ${lastHeard==='3d'?'selected':''}>3 days</option>
-            <option value="7d" ${lastHeard==='7d'?'selected':''}>7 days</option>
-            <option value="14d" ${lastHeard==='14d'?'selected':''}>14 days</option>
-            <option value="30d" ${lastHeard==='30d'?'selected':''}>30 days</option>
-          </select>
-          <select id="nodeSilentFor" aria-label="Show only nodes silent longer than">
-            <option value="">Silent for: Any</option>
-            ${['1d','3d','7d','14d','30d'].map(k => `<option value="${k}" ${silentFor===k?'selected':''}>over ${k}${_silentCounts ? ` (${_silentCounts[k]})` : ''}</option>`).join('')}
-          </select>
-        </div>
-      </div>
-      <div class="table-fluid-wrap"><table class="data-table" id="nodesTable">
-        <thead><tr>
-          <th scope="col" data-sort-key="name" data-priority="1">Name</th>
-          <th scope="col" class="col-pubkey" data-sort-key="public_key" data-priority="3">Public Key</th>
-          <th scope="col" data-sort-key="role" data-priority="2">Role</th>
-          <th scope="col" data-sort-key="default_scope" data-priority="3">Scope</th>
-          <th scope="col" data-sort-key="last_seen" data-sort-default="desc" data-priority="1">Last Seen</th>
-          <th scope="col" data-sort-key="first_seen" data-sort-default="desc" data-priority="3">First Seen</th>
-          <th scope="col" data-sort-key="advert_count" data-sort-default="desc" data-priority="2">Adverts</th>
-        </tr></thead>
-        <tbody id="nodesBody"></tbody>
-      </table></div>`;
-
-    // Tab clicks
-    const nodeTabs = document.getElementById('nodeTabs');
-    initTabBar(nodeTabs);
-    el.querySelectorAll('.node-tab').forEach(btn => {
-      btn.addEventListener('click', () => { activeTab = btn.dataset.tab; updateNodesUrl(); loadNodes(); });
-    });
-
-    // Filter changes
-    document.getElementById('nodeLastHeard').addEventListener('change', e => { lastHeard = e.target.value; localStorage.setItem('meshcore-nodes-last-heard', lastHeard); loadNodes(); });
-    // #1845: mirrors the Last Heard handler, and additionally keeps the URL in
-    // step so the current view can be pasted to whoever owns the silent gear.
-    document.getElementById('nodeSilentFor').addEventListener('change', e => {
-      silentFor = e.target.value;
-      localStorage.setItem('meshcore-nodes-silent-for', silentFor);
-      try {
-        const base = String(location.hash || '#/nodes').split('?')[0];
-        const params = getHashParams();
-        if (silentFor) { params.set('silent', silentFor); } else { params.delete('silent'); }
-        const qs = params.toString();
-        history.replaceState(null, '', base + (qs ? '?' + qs : ''));
-      } catch (err) { /* URL sync is a convenience; never block the filter on it */ }
-      loadNodes();
-    });
-
-    // Status filter buttons
-    document.querySelectorAll('#nodeStatusFilter .btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        statusFilter = btn.dataset.status;
-        localStorage.setItem('meshcore-nodes-status-filter', statusFilter);
-        document.querySelectorAll('#nodeStatusFilter .btn').forEach(b => b.classList.toggle('active', b.dataset.status === statusFilter));
-        loadNodes();
-      });
-    });
-
-    // Initialize TableSort on nodes table (handles header clicks, indicators, persistence)
-    // We use onSort callback to re-render rows (sorting is done at JS-array level in renderRows
-    // because of claimed/favorites pinning logic that TableSort can't handle)
-    var nodesTableEl = document.getElementById('nodesTable');
-    if (nodesTableEl && window.TableSort) {
-      _nodesTableSortCtrl = TableSort.init(nodesTableEl, {
-        defaultColumn: 'last_seen',
-        defaultDirection: 'desc',
-        storageKey: 'meshcore-nodes-sort',
-        onSort: function () { renderRows(); updateNodesUrl(); }
-      });
-    }
-
-    // Delegated click/keyboard handler for table rows
-    const tbody = document.getElementById('nodesBody');
-    if (tbody) {
-      const handler = (e) => {
-        const row = e.target.closest('tr[data-action="select"]');
-        if (!row) return;
-        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
-        if (e.type === 'keydown') e.preventDefault();
-        selectNode(row.dataset.value);
-      };
-      tbody.addEventListener('click', handler);
-      tbody.addEventListener('keydown', handler);
-    }
-
-    // Escape to close node detail panel
-    document.addEventListener('keydown', function nodesPanelEsc(e) {
-      if (e.key === 'Escape') {
-        const panel = document.getElementById('nodesRight');
-        if (panel && !panel.classList.contains('empty')) {
-          removeDetailMap();
-          panel.classList.add('empty');
-          panel.innerHTML = '<span>Select a node to view details</span>';
-          selectedKey = null;
-          history.replaceState(null, '', '#/nodes');
-          refreshRows();
-        }
-      }
-    });
-
-    // #630: Close button for node detail panel (important for mobile full-screen overlay)
-    document.getElementById('nodesRight').addEventListener('click', function(e) {
-      // #778/#856: Analytics link — force hashchange via replaceState + assign.
-      // (Details button is handled separately via .node-detail-btn click listener)
-      var link = e.target.closest('a.btn-primary[href^="#/nodes/"]');
-      if (link) {
-        e.preventDefault();
-        var href = link.getAttribute('href');
-        if (href.indexOf('/analytics') !== -1 || href.indexOf('/reach') !== -1) {
-          // Analytics/Reach link — different page, force hashchange via replaceState + assign
-          history.replaceState(null, '', '#/');
-          location.hash = href.substring(1);
-        }
-        return;
-      }
-      if (e.target.closest('.panel-close-btn')) {
-        const panel = document.getElementById('nodesRight');
-        removeDetailMap();
-        panel.classList.add('empty');
-        panel.innerHTML = '<span>Select a node to view details</span>';
-        selectedKey = null;
-        history.replaceState(null, '', '#/nodes');
-        refreshRows();
-      }
-    });
-
-    renderRows();
-  }
-
-  // ---- Virtual scrolling for the node table ----------------------------------
-  // A mesh with ~9,000 nodes used to be turned into ~9,000 <tr> in one
-  // innerHTML assignment (about 2.7 s of frozen page, repeated every 5 s on a
-  // busy mesh by the live-update path). Only the rows near the viewport are
-  // built now; two invisible spacer rows stand in for the rest so the scrollbar
-  // and scroll position behave as if every row were there.
-  //
-  // renderRows()      sort + build the full ordered list, then draw the window.
-  //                   Call it when the DATA or SORT changes.
-  // refreshRows()     redraw the current window from the existing order. Call it
-  //                   when only selection / theme changes (no re-sort).
-  // renderWindow()    internal; draws the rows for the current scroll position.
-  //
-  // Rows are a single line (.data-table td is nowrap + ellipsis), so every row
-  // has the same height; it is measured from the first rendered row rather than
-  // hard-coded so theme / font changes cannot desync the spacers.
-  const VS_MIN_ROWS = 150;     // at or below this, render everything: no spacers
-  const VS_BUFFER = 30;        // extra rows above and below the viewport
-  const VS_QUANTUM = 10;       // window edges snap to multiples of this, so a
-                               // slow scroll rebuilds once per 10 rows, not per row
-  const VS_DEFAULT_ROW_H = 37;
-  let _vsSorted = [];
-  let _vsCtx = null;           // { myKeys: Set, dupMap }
-  let _vsBuilt = false;
-  let _vsRowH = VS_DEFAULT_ROW_H;
-  let _vsRange = { start: -1, end: -1 };
-  let _vsScroller = null;
-  let _vsRaf = 0;
-  let _dupCache = null;        // { src, map } keyed by the _allNodes array identity
-
-  function getDupNameMap() {
-    if (!_dupCache || _dupCache.src !== _allNodes) {
-      _dupCache = { src: _allNodes, map: buildDupNameMap(_allNodes) };
-    }
-    return _dupCache.map;
-  }
-
-  // Pure: which rows [start, end) to build for a scroll position. `rel` is how
-  // far the table body's first row is above the top of the scroll viewport
-  // (<= 0 while the table has not reached the top yet).
-  function calcVisibleRange(total, rowH, rel, viewH) {
-    if (total <= VS_MIN_ROWS) return { start: 0, end: total };
-    const h = rowH > 0 ? rowH : VS_DEFAULT_ROW_H;
-    const view = Math.max(0, viewH);
-    // Never look past the end of the table (an over-scrolled or stale offset).
-    const r = Math.min(Math.max(0, rel), Math.max(0, total * h - view));
-    const first = Math.floor(r / h) - VS_BUFFER;
-    const last = Math.ceil((r + view) / h) + VS_BUFFER;
-    const start = Math.max(0, Math.floor(first / VS_QUANTUM) * VS_QUANTUM);
-    const end = Math.min(total, Math.ceil(last / VS_QUANTUM) * VS_QUANTUM);
-    return { start: start, end: Math.max(start, end) };
-  }
-
-  function nodeRowHtml(n, ctx) {
-    const roleColor = ROLE_COLORS[n.role] || '#6b7280';
-    const isClaimed = ctx.myKeys.has(n.public_key);
-    const status = getNodeStatus(n); // #1598: relay-aware for infra
-    const lastSeenClass = status === 'active' ? 'last-seen-active' : 'last-seen-stale';
-    const cs = _fleetSkew && _fleetSkew[n.public_key];
-    const skewBadgeHtml = cs && cs.severity && cs.severity !== 'ok' ? renderSkewBadge(cs.severity, window.currentSkewValue(cs), cs) : '';
-    return `<tr data-key="${n.public_key}" data-action="select" data-value="${n.public_key}" tabindex="0" role="row" class="${selectedKey === n.public_key ? 'selected' : ''}${isClaimed ? ' claimed-row' : ''}">
-        <td>${favStar(n.public_key, 'node-fav')}${isClaimed ? '<span class="claimed-badge" title="My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg></span> ' : ''}<strong>${escapeHtml(n.name || '(unnamed)')}</strong>${dupNameBadge(n.name, n.public_key, ctx.dupMap)}${skewBadgeHtml}</td>
-        <td class="mono col-pubkey">${truncate(n.public_key, 16)}</td>
-        <td><span class="badge" style="${(window.aaBadgeStyle && window.aaBadgeStyle(roleColor)) || ('background:'+roleColor+';color:#fff')}">${n.role}</span></td>
-        <td style="font-family:var(--mono);font-size:12px">${n.default_scope ? escapeHtml(n.default_scope) : ''}</td>
-        <td class="${lastSeenClass}">${renderNodeTimestampHtml(n.last_heard || n.last_seen)}</td>
-        <td>${n.first_seen ? renderNodeTimestampHtml(n.first_seen) : '<span class="text-muted">—</span>'}</td>
-        <td>${n.advert_count || 0}</td>
-      </tr>`;
-  }
-
-  function vsSpacerHtml(id, px) {
-    if (px <= 0) return '';
-    return '<tr id="' + id + '" aria-hidden="true" style="visibility:hidden;height:' + px + 'px"><td colspan="99" style="padding:0;border:0;height:' + px + 'px"></td></tr>';
-  }
-
-  function vsViewport(tbody) {
-    const scroller = document.getElementById('nodesLeft');
-    let rel = 0;
-    let viewH = (typeof window !== 'undefined' && window.innerHeight) || 800;
-    if (scroller) {
-      if (scroller.clientHeight) viewH = scroller.clientHeight;
-      // The tabs bar and table header sit above the first row inside the same
-      // scroller, so the offset of the tbody inside the scroll content is
-      // measured, not assumed. The top spacer is INSIDE the tbody, so this
-      // offset does not move while scrolling.
-      if (typeof tbody.getBoundingClientRect === 'function' && typeof scroller.getBoundingClientRect === 'function') {
-        const tTop = tbody.getBoundingClientRect().top;
-        const sTop = scroller.getBoundingClientRect().top;
-        rel = sTop - tTop; // > 0 once the first row has scrolled above the viewport
-      } else {
-        rel = scroller.scrollTop || 0;
-      }
-    }
-    return { rel: rel, viewH: viewH };
-  }
-
-  function renderWindow(force) {
-    const tbody = document.getElementById('nodesBody');
-    if (!tbody) return;
-    const total = _vsSorted.length;
-    if (!total) {
-      tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted" style="padding:24px">No nodes found</td></tr>';
-      _vsRange = { start: -1, end: -1 };
-      return;
-    }
-
-    const vp = vsViewport(tbody);
-    const range = calcVisibleRange(total, _vsRowH, vp.rel, vp.viewH);
-    if (!force && range.start === _vsRange.start && range.end === _vsRange.end) return;
-    _vsRange = range;
-
-    // #1616 followup: capture the focused row's data-key BEFORE we replace
-    // the tbody — async events (`theme-refresh`, ws node updates, scrolling)
-    // can rebuild the rows while the user is keyboard-navigating. Without
-    // restoration, focus drops to <body> on every re-render and the
-    // slide-over close-path focus-restore loses the race.
-    const tbodyHadFocus = typeof tbody.contains === 'function' && tbody.contains(document.activeElement);
-    const focusedKey = tbodyHadFocus
-      ? (document.activeElement.closest('tr[data-key]') || {}).getAttribute &&
-        document.activeElement.closest('tr[data-key]').getAttribute('data-key')
-      : null;
-
-    const parts = [];
-    for (let i = range.start; i < range.end; i++) parts.push(nodeRowHtml(_vsSorted[i], _vsCtx));
-    tbody.innerHTML =
-      vsSpacerHtml('nodes-vs-top', range.start * _vsRowH) +
-      parts.join('') +
-      vsSpacerHtml('nodes-vs-bottom', (total - range.end) * _vsRowH);
-    bindFavStars(tbody);
-
-    // Measure the real row height once rows exist. If it differs from the
-    // estimate, redraw so the spacers (and so the scroll extent) are exact.
-    const sample = tbody.querySelector('tr[data-key]');
-    if (sample && sample.offsetHeight > 0 && Math.abs(sample.offsetHeight - _vsRowH) >= 1 && total > VS_MIN_ROWS) {
-      _vsRowH = sample.offsetHeight;
-      renderWindow(true);
-      return;
-    }
-
-    // #1616 followup: re-land focus on the replacement <tr> with the same
-    // data-key, if the prior tbody had focus and that row is still in the window.
-    if (focusedKey) {
-      try {
-        const sel = (window.CSS && CSS.escape) ? CSS.escape(focusedKey) : focusedKey;
-        const fresh = tbody.querySelector('tr[data-key="' + sel + '"]');
-        if (fresh) fresh.focus({ preventScroll: true });
-      } catch (_) {}
-    }
-  }
-
-  function onNodesScroll() {
-    if (_vsRaf) return;
-    const raf = (typeof requestAnimationFrame === 'function') ? requestAnimationFrame : function (fn) { return setTimeout(fn, 16); };
-    _vsRaf = raf(function () {
-      _vsRaf = 0;
-      if (_vsBuilt) renderWindow(false);
-    });
-  }
-
-  function ensureScrollHandler() {
-    const el = document.getElementById('nodesLeft');
-    if (_vsScroller === el) return;
-    if (_vsScroller && _vsScroller.removeEventListener) _vsScroller.removeEventListener('scroll', onNodesScroll);
-    _vsScroller = el;
-    if (el && el.addEventListener) el.addEventListener('scroll', onNodesScroll, { passive: true });
-  }
-
-  function vsTeardown() {
-    if (_vsScroller && _vsScroller.removeEventListener) _vsScroller.removeEventListener('scroll', onNodesScroll);
-    _vsScroller = null;
-    _vsBuilt = false;
-    _vsSorted = [];
-    _vsCtx = null;
-    _vsRange = { start: -1, end: -1 };
-    _vsRaf = 0;
-  }
-
-  // Selection / theme changes: same rows, same order, so no re-sort.
-  function refreshRows() {
-    if (_vsBuilt) renderWindow(true);
-    else renderRows();
-  }
-
-  function renderRows() {
-    const tbody = document.getElementById('nodesBody');
-    if (!tbody) return;
-
-    if (!nodes.length) {
-      _vsBuilt = false;
-      _vsSorted = [];
-      tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted" style="padding:24px">No nodes found</td></tr>';
-      return;
-    }
-
-    // Claimed ("My Mesh") nodes always on top, then favorites, then sort
-    const myNodes = JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]');
-    const myKeys = new Set(myNodes.map(n => n.pubkey));
-    const favs = new Set(getFavorites());
-    const sorted = sortNodes([...nodes]);
-    // Stable re-sort: claimed first, then favorites, preserving sort within each group
-    sorted.sort((a, b) => {
-      const aMy = myKeys.has(a.public_key) ? 0 : 1;
-      const bMy = myKeys.has(b.public_key) ? 0 : 1;
-      if (aMy !== bMy) return aMy - bMy;
-      const aFav = favs.has(a.public_key) ? 0 : 1;
-      const bFav = favs.has(b.public_key) ? 0 : 1;
-      return aFav - bFav;
-    });
-
-    _vsSorted = sorted;
-    _vsCtx = { myKeys: myKeys, dupMap: getDupNameMap() };
-    _vsBuilt = true;
-    ensureScrollHandler();
-    renderWindow(true);
-
-    makeColumnsResizable('#nodesTable', 'meshcore-nodes-col-widths');
-    // #1056: fluid columns + +N hidden pill
-    if (window.TableResponsive) {
-      var _ndTbl = document.getElementById('nodesTable');
-      if (_ndTbl) window.TableResponsive.register(_ndTbl);
-    }
-  }
-
-  /**
-   * Navigate to the full-screen node view for `pubkey` from anywhere within
-   * the nodes module. Single source of navigation truth — works regardless
-   * of current hash state (hash assignment alone is a no-op when the hash
-   * is already the target).
-   */
-  function navigateToNode(pubkey) {
-    destroy();
-    var appEl = document.getElementById('app');
-    history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
-    init(appEl, pubkey);
-  }
-
-  async function selectNode(pubkey) {
-    // On mobile, navigate to full-screen node view
-    if (window.innerWidth <= 640) {
-      location.hash = '#/nodes/' + encodeURIComponent(pubkey);
-      return;
-    }
-    // #1056 AC#4: narrow desktop/tablet (641–1023) — open detail in slide-over.
-    if (window.SlideOver && window.SlideOver.shouldUse()) {
-      selectedKey = pubkey;
-      history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
-      refreshRows();
-      const so = window.SlideOver.open({
-        title: 'Node detail',
-        // Resolver runs after onClose re-renders rows, so look the row up
-        // by data-key after the new tbody is in place.
-        restoreFocus: function () {
-          return document.querySelector('#nodesTable tbody tr[data-key="'
-            + (window.CSS && CSS.escape ? CSS.escape(pubkey) : pubkey)
-            + '"]');
-        },
-        onClose: function () {
-          selectedKey = null;
-          history.replaceState(null, '', '#/nodes');
-          refreshRows();
-        }
-      });
-      so.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
-      try {
-        const data = await fetchNodeDetail(pubkey);
-        if (selectedKey !== pubkey) return;
-        const n = (data && data.node) || data || {};
-        const titleEl = document.querySelector('.slide-over-title');
-        if (titleEl) titleEl.textContent = n.advert_name || (n.public_key ? n.public_key.slice(0, 10) : 'Node');
-        var role = (n.role || '').toString();
-        var lastHeard = n.last_heard || n.last_seen;
-        so.innerHTML =
-          '<dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px">' +
-            '<dt>Name</dt><dd>' + escapeHtml(n.advert_name || '—') + '</dd>' +
-            '<dt>Role</dt><dd>' + escapeHtml(role || '—') + '</dd>' +
-            '<dt>Public key</dt><dd class="mono" style="word-break:break-all">' + escapeHtml(n.public_key || '—') + '</dd>' +
-            '<dt>Last heard</dt><dd>' + (lastHeard ? timeAgo(lastHeard) : '—') + '</dd>' +
-            '<dt>Adverts</dt><dd>' + (n.advert_count != null ? n.advert_count : '—') + '</dd>' +
-          '</dl>' +
-          '<p style="margin-top:14px"><a class="btn-primary" href="#/nodes/' + encodeURIComponent(pubkey) + '">Open full detail →</a></p>';
-      } catch (e) {
-        so.innerHTML = '<div class="text-muted">Error: ' + (e && e.message ? e.message : String(e)) + '</div>';
-      }
-      return;
-    }
-    selectedKey = pubkey;
-    history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
-    refreshRows();
-    const panel = document.getElementById('nodesRight');
-    panel.classList.remove('empty');
-    removeDetailMap();
-    panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
-
-    try {
-      const data = await fetchNodeDetail(pubkey);
-      if (selectedKey !== pubkey || !panel.isConnected) return;
-      renderDetail(panel, data);
-    } catch (e) {
-      if (selectedKey !== pubkey || !panel.isConnected) return;
-      panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
-    }
-  }
-
-  function renderDetail(panel, data) {
-    const n = data.node;
-    const adverts = (data.recentAdverts || []).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-    const h = data.healthData || {};
-    const stats = h.stats || {};
-    const observers = h.observers || [];
-    const relayObserverCount = Number(h.relayObserverCount) || 0;
-    const recent = h.recentPackets || [];
-    const hasLoc = n.lat != null && n.lon != null;
-    const nodeUrl = location.origin + '/#/nodes/' + encodeURIComponent(n.public_key);
-
-    // Status calculation via shared helper
-    const lastHeard = stats.lastHeard;
-    n._lastHeard = lastHeard || n.last_seen;
-    const si = getStatusInfo(n);
-    const roleColor = si.roleColor;
-    const totalPackets = stats.totalTransmissions || stats.totalPackets || n.advert_count || 0;
-
-    const dupMap = buildDupNameMap(_allNodes);
-    const dupBadge = dupNameBadge(n.name, n.public_key, dupMap);
-
-    removeDetailMap(panel);
-    panel.innerHTML = `
-      <button class="panel-close-btn" title="Close detail pane (Esc)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
-      <div class="node-detail">
-        <div class="node-detail-name">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
-        <div class="node-detail-role">${renderNodeBadges(n, roleColor)}
-          <button class="btn-primary node-detail-btn" data-pubkey="${encodeURIComponent(n.public_key)}" aria-label="View details for ${escapeHtml(n.name || n.public_key)}" style="font-size:11px;padding:2px 8px;margin-left:8px;cursor:pointer"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Details</button>
-          <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" class="btn-primary" style="display:inline-block;margin-left:4px;text-decoration:none;font-size:11px;padding:2px 8px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
-          <a href="#/nodes/${encodeURIComponent(n.public_key)}/reach" class="btn-primary" style="display:inline-block;margin-left:4px;text-decoration:none;font-size:11px;padding:2px 8px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Reach</a>
-        </div>
-        ${renderStatusExplanation(n)}
-
-        ${hasLoc ? `<div class="node-map-qr-wrap">
-          <div class="node-map-container node-detail-map" id="nodeMap" style="border-radius:8px;overflow:hidden;"></div>
-          <div class="node-map-qr-overlay node-qr" id="nodeQrCode"></div>
-        </div>` : `<div class="node-qr" id="nodeQrCode" style="margin:8px 0"></div>`}
-
-        <div class="node-detail-section">
-          <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:4px">${n.public_key}</div>
-        </div>
-
-        <div class="node-detail-section">
-          <h4>Overview</h4>
-          <dl class="detail-meta">
-            <dt>Last Heard</dt><dd>${renderNodeTimestampHtml(lastHeard || n.last_seen)}</dd>
-            <dt>First Seen</dt><dd>${renderNodeTimestampHtml(n.first_seen)}</dd>
-            <dt>Total Packets</dt><dd>${totalPackets}</dd>
-            <dt>Packets Today</dt><dd>${stats.packetsToday || 0}</dd>
-            ${stats.avgHops ? `<dt>Avg Hops</dt><dd>${stats.avgHops}</dd>` : ''}
-            ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
-          </dl>
-        </div>
-
-        <div class="node-detail-section">
-          ${(() => { const validPackets = adverts.filter(a => a.hash && a.timestamp); return `
-          <h4 title="Adverts this node originated. The section is limited to adverts because they are the only packet type attributable to an originating node: transmissions.from_pubkey is populated for ADVERTs only, so a relayed CHAN or TXT packet cannot be traced back to its sender without path resolution.">Recent Adverts (${validPackets.length})</h4>
-          <div id="advertTimeline">
-            ${validPackets.length ? validPackets.map(a => {
-              let decoded;
-              try { decoded = JSON.parse(a.decoded_json); } catch {}
-              const pType = PAYLOAD_TYPES[a.payload_type] || 'Packet';
-              const icon = a.payload_type === 4 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>' : a.payload_type === 5 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chat-circle"/></svg>' : a.payload_type === 2 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-envelope"/></svg>' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-package"/></svg>';
-              const detail = decoded?.text ? ': ' + escapeHtml(truncate(decoded.text, 50)) : decoded?.name ? ' — ' + escapeHtml(decoded.name) : '';
-              const obs = a.observer_name || a.observer_id;
-              return `<div class="advert-entry">
-                <span class="advert-dot" style="background:${roleColor}"></span>
-                <div class="advert-info">
-                  <strong>${renderNodeTimestampHtml(a.timestamp)}</strong> ${icon} ${pType}${detail}
-                  ${a.observation_count > 1 ? ' <span class="badge badge-obs"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ' + a.observation_count + '</span>' : ''}
-                  ${obs ? ' via ' + escapeHtml(obs) : ''}
-                  ${a.snr != null ? ` · SNR ${a.snr}dB` : ''}${a.rssi != null ? ` · RSSI ${a.rssi}dBm` : ''}
-                  <br><a href="#/packets/${a.hash}" class="ch-analyze-link">Analyze →</a>
-                </div>
-              </div>`;
-            }).join('') : '<div class="text-muted" style="padding:8px">No recent packets</div>'}
-          </div>
-          `; })()}
-        </div>
-
-        ${observers.length || relayObserverCount ? `<div class="node-detail-section">
-          ${(() => { const regions = [...new Set(observers.map(o => o.iata).filter(Boolean))]; return regions.length ? `<div style="margin-bottom:6px;font-size:12px"><strong>Regions:</strong> ${regions.join(', ')}</div>` : ''; })()}
-          <h4 title="Observers that received this node's own transmission off the air.">Heard By &mdash; direct (${observers.length} observer${observers.length === 1 ? '' : 's'})</h4>
-          ${observers.length ? '' : '<div class="text-muted" style="font-size:12px;padding:4px 0" title="Only flood-routed transmissions identify who was heard: a direct route removes the sender from the path before retransmitting (firmware Mesh.cpp, removeSelfFromPath), and an ambiguous relay hop is left unattributed rather than guessed. So an empty list is missing evidence, not proof of missing coverage.">No observation proves a direct reception here, which is not the same as being out of range.</div>'}
-          <div class="observer-list">
-            ${observers.map(o => {
-              const stats = [`${o.packetCount} pkts`];
-              if (o.avgSnr != null) stats.push('SNR ' + Number(o.avgSnr).toFixed(1) + 'dB');
-              if (o.avgRssi != null) stats.push('RSSI ' + Number(o.avgRssi).toFixed(0));
-              return `<div class="observer-row" style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px">
-              <span style="font-weight:600">${escapeHtml(o.observer_name || o.observer_id)}${o.iata ? ' <span class="badge" style="font-size:10px">' + escapeHtml(o.iata) + '</span>' : ''}</span>
-              <span style="color:var(--text-muted)">${stats.join(' · ')}</span>
-            </div>`;
-            }).join('')}
-          </div>
-          ${relayObserverCount ? `<div class="text-muted" style="font-size:12px;padding:6px 0 0">Seen via relay by ${relayObserverCount} observer${relayObserverCount === 1 ? '' : 's'}.</div>` : ''}
-        </div>` : ''}
-
-        <div class="node-detail-section" id="panelNeighborsSection">
-          <h4 id="panelNeighborsHeader">Neighbors</h4>
-          <div id="panelNeighborsContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading neighbors…</div></div>
-        </div>
-
-        <div class="node-detail-section" id="pathsSection">
-          <h4>Paths Through This Node</h4>
-          <div id="pathsContent"><div class="text-muted" style="padding:8px"><span class="spinner"></span> Loading paths…</div></div>
-        </div>
-
-        <div class="node-detail-section skew-detail-section" id="node-clock-skew" style="display:none"></div>
-      </div>`;
-
-    // Init map
-    if (hasLoc) {
-      try {
-        detailMap = L.map('nodeMap', { zoomControl: false, attributionControl: false }).setView([n.lat, n.lon], 13);
-        _applyTilesToNodeMap(detailMap);
-        L.marker([n.lat, n.lon]).addTo(detailMap).bindPopup(escapeHtml(n.name || n.public_key.slice(0, 12)));
-        resizeDetailMapAfterLayout();
-      } catch {}
-    }
-
-
-    // QR code — meshcore://contact/add format (scannable by MeshCore app)
-    const qrEl = document.getElementById('nodeQrCode');
-    if (qrEl && typeof qrcode === 'function') {
-      try {
-        const typeMap = { companion: 1, repeater: 2, room: 3, sensor: 4 };
-        const contactType = typeMap[(n.role || '').toLowerCase()] || 2;
-        const meshcoreUrl = `meshcore://contact/add?name=${encodeURIComponent(n.name || 'Unknown')}&public_key=${n.public_key}&type=${contactType}`;
-        const qr = qrcode(0, 'M');
-        qr.addData(meshcoreUrl);
-        qr.make();
-        const isOverlay = !!qrEl.closest('.node-map-qr-overlay');
-        qrEl.innerHTML = qr.createSvgTag(3, 12);
-        const svg = qrEl.querySelector('svg');
-        if (svg) {
-          svg.style.display = 'block'; svg.style.margin = '0 auto';
-          // Make QR background transparent for map overlay
-          if (isOverlay) {
-            svg.querySelectorAll('rect').forEach(r => {
-              const fill = (r.getAttribute('fill') || '').toLowerCase();
-              if (fill === '#ffffff' || fill === 'white' || fill === '#fff') {
-                r.setAttribute('fill', 'transparent');
-              }
-            });
-          }
-        }
-      } catch {}
-    }
-
-    // Wire "Details" button via the unified navigateToNode helper
-    var detailBtn = panel.querySelector('.node-detail-btn');
-    if (detailBtn) {
-      detailBtn.addEventListener('click', function() {
-        navigateToNode(decodeURIComponent(detailBtn.getAttribute('data-pubkey')));
-      });
-    }
-
-    // Fetch neighbors for this node (condensed panel — top 5)
-    fetchAndRenderNeighbors(n.public_key, 'panelNeighborsContent', {
-      limit: 5,
-      headerSelector: '#panelNeighborsHeader',
-      viewAllPubkey: n.public_key
-    });
-
-    // #813 — Clock Skew section in side panel (mirrors full-screen view)
-    loadClockSkewInto(document.getElementById('node-clock-skew'), n.public_key);
-
-
-    // Fetch paths through this node
-    api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
-      const el = document.getElementById('pathsContent');
-      if (!el) return;
-      if (!pathData || !pathData.paths || !pathData.paths.length) {
-        el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
-        document.querySelector('#pathsSection h4').textContent = 'Paths Through This Node';
-        return;
-      }
-      document.querySelector('#pathsSection h4').textContent = `Paths Through This Node (${pathData.totalPaths} unique path${pathData.totalPaths !== 1 ? 's' : ''}, ${pathData.totalTransmissions} transmissions)`;
-      const COLLAPSE_LIMIT = 10;
-      const showAll = pathData.paths.length <= COLLAPSE_LIMIT;
-      const currentPubkey = n.public_key.toLowerCase();
-      function renderPaths(paths) {
-        return paths.map(p => {
-          const chain = p.hops.map(h => {
-            const isThis = h.pubkey && h.pubkey.toLowerCase() === currentPubkey;
-            const name = escapeHtml(h.name || h.prefix);
-            const link = h.pubkey ? `<a href="#/nodes/${encodeURIComponent(h.pubkey)}"${isThis ? ' class="hop-current"' : ''}>${name}</a>` : `<span>${name}</span>`;
-            return link;
-          }).join(' → ');
-          return `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">
-            <div>${chain}</div>
-            <div style="color:var(--text-muted);margin-top:2px">${p.count}× · last ${renderNodeTimestampHtml(p.lastSeen)} · <a href="#/packets/${p.sampleHash}" class="ch-analyze-link">Analyze →</a></div>
-          </div>`;
-        }).join('');
-      }
-      if (showAll) {
-        el.innerHTML = renderPaths(pathData.paths);
-      } else {
-        el.innerHTML = renderPaths(pathData.paths.slice(0, COLLAPSE_LIMIT)) +
-          `<button id="showAllPaths" class="btn-primary" style="margin-top:8px;font-size:11px;padding:4px 12px">Show all ${pathData.paths.length} paths</button>`;
-        document.getElementById('showAllPaths').addEventListener('click', function() {
-          el.innerHTML = renderPaths(pathData.paths);
-        });
-      }
-    }).catch(() => {
-      const el = document.getElementById('pathsContent');
-      if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
-    });
-  }
-
-  function isAdvertMessage(m) {
-    if (m.type !== 'packet') return false;
-    if (m.data && m.data.packet && m.data.packet.payload_type === 4) return true;
-    if (m.data && m.data.decoded && m.data.decoded.header && m.data.decoded.header.payloadTypeName === 'ADVERT') return true;
+  // Append one page. Returns true when it was the last page.
+  const take = (data, offset) => {
+    const page = rowsOf(data);
+    accumulated.push.apply(accumulated, page);
+    if (offset === 0) counts = (data && data.counts) || {};
+    report();
+    // Canonical stop: the server's `has_more`. Neither of the other two signals
+    // can be trusted — the handler rewrites `total` to the filtered length, AND
+    // the same filters (blacklist / hidden prefix / geo-filter / area) drop rows
+    // from the page itself, so a page can be short while later pages still hold
+    // rows. #1606 stopped on a short page, which is correct only on deployments
+    // where nothing is ever filtered; elsewhere one filtered node in page 1
+    // stranded every node behind it. `has_more` is computed server-side before
+    // those filters run.
+    // An empty page always ends it: there is nothing here, and OFFSET means
+    // nothing behind it either. Checked first so a server reporting has_more
+    // against a concurrently-shrinking table cannot spin us to safetyCap.
+    if (page.length === 0) return true;
+    if (data && typeof data.has_more === 'boolean') return !data.has_more;
+    // Server predates `has_more`: fall back to a zero-length page, the only
+    // remaining end-of-data signal that filtering cannot fake. Costs one extra
+    // request per load against an old server; a short page no longer stops us.
     return false;
+  };
+
+  // Fetch `offsets` with at most `concurrency` requests in flight. Results come
+  // back in the order of `offsets`. If any request fails, no new ones start, the
+  // ones already running are allowed to settle, and the first error is thrown.
+  const fetchPool = async (offsets) => {
+    const results = new Array(offsets.length);
+    let next = 0;
+    let failed = false;
+    let firstError;
+    const worker = async () => {
+      while (!failed) {
+        const i = next++;
+        if (i >= offsets.length) return;
+        try {
+          const data = await api(pageUrl(offsets[i]), { ttl });
+          results[i] = data;
+          landedRows += rowsOf(data).length;
+          report();
+        } catch (e) {
+          if (!failed) { failed = true; firstError = e; }
+        }
+      }
+    };
+    const workers = Math.min(Math.max(1, concurrency | 0), offsets.length);
+    await Promise.all(Array.from({ length: workers }, worker));
+    if (failed) throw firstError;
+    return results;
+  };
+
+  const first = await api(pageUrl(0), { ttl });
+  if (first && typeof first.total === 'number') totalHint = first.total;
+  let done = take(first, 0);
+  let nextOffset = pageSize;
+
+  if (!done && first && first.has_more === true && totalHint > pageSize) {
+    const hintedPages = Math.min(Math.ceil(totalHint / pageSize), maxPages);
+    const offsets = [];
+    for (let p = 1; p < hintedPages; p++) offsets.push(p * pageSize);
+    if (offsets.length > 0) {
+      const fetched = await fetchPool(offsets);
+      landedRows = 0;
+      for (let i = 0; i < offsets.length && !done; i++) {
+        done = take(fetched[i], offsets[i]);
+        nextOffset = offsets[i] + pageSize;
+      }
+    }
   }
 
-  registerPage('nodes', {
-    init: function(app, routeParam) {
-      _themeRefreshHandler = () => {
-        if (directNode) loadFullNode(directNode);
-        else {
-          refreshRows();
-          if (selectedKey) selectNode(selectedKey);
+  for (let offset = nextOffset; !done && offset < safetyCap; offset += pageSize) {
+    done = take(await api(pageUrl(offset), { ttl }), offset);
+  }
+
+  // Dedup by public_key: the sort window (last_seen DESC by default) can shift
+  // under concurrent ingest, repeating a row across a page boundary. Rows
+  // missing a public_key get a unique synthetic key so they are NOT collapsed.
+  const seen = new Map();
+  for (let i = 0; i < accumulated.length; i++) {
+    const n = accumulated[i];
+    seen.set((n && n.public_key) || ('__nokey' + i), n);
+  }
+  // Enforce safetyCap as a real node-count ceiling (the page loop only bounds
+  // it to the next pageSize multiple), so e.g. live.js's LIVE_MAP_MAX_NODES is
+  // honored exactly rather than overshooting by up to pageSize-1.
+  const nodes = Array.from(seen.values()).slice(0, safetyCap);
+  return { nodes, counts, total: nodes.length };
+}
+
+function invalidateApiCache(prefix) {
+  for (const key of _apiCache.keys()) {
+    if (key.startsWith(prefix || '')) _apiCache.delete(key);
+  }
+}
+// Expose for console debugging: apiPerf()
+window.apiPerf = function() {
+  const byPath = {};
+  _apiPerf.log.forEach(e => {
+    if (!byPath[e.path]) byPath[e.path] = { count: 0, totalMs: 0, maxMs: 0 };
+    byPath[e.path].count++;
+    byPath[e.path].totalMs += e.ms;
+    if (e.ms > byPath[e.path].maxMs) byPath[e.path].maxMs = e.ms;
+  });
+  const rows = Object.entries(byPath).map(([p, s]) => ({
+    path: p, count: s.count, avgMs: Math.round(s.totalMs / s.count), maxMs: s.maxMs,
+    totalMs: Math.round(s.totalMs)
+  })).sort((a, b) => b.totalMs - a.totalMs);
+  console.table(rows);
+  const hitRate = _apiPerf.calls ? Math.round(_apiPerf.cacheHits / _apiPerf.calls * 100) : 0;
+  const misses = _apiPerf.calls - _apiPerf.cacheHits;
+  console.log(`Cache: ${_apiPerf.cacheHits} hits / ${misses} misses (${hitRate}% hit rate)`);
+  return { calls: _apiPerf.calls, avgMs: Math.round(_apiPerf.totalMs / (misses || 1)), cacheHits: _apiPerf.cacheHits, cacheMisses: misses, cacheHitRate: hitRate, endpoints: rows };
+};
+
+function timeAgo(iso) {
+  if (!iso) return '—';
+  const ms = new Date(iso).getTime();
+  if (!isFinite(ms)) return '—';
+  const s = Math.floor((Date.now() - ms) / 1000);
+  const abs = Math.abs(s);
+  let value;
+  let suffix;
+  if (abs < 60) { value = abs; suffix = 's'; }
+  else if (abs < 3600) { value = Math.floor(abs / 60); suffix = 'm'; }
+  else if (abs < 86400) { value = Math.floor(abs / 3600); suffix = 'h'; }
+  else { value = Math.floor(abs / 86400); suffix = 'd'; }
+  if (s < 0) return 'in ' + value + suffix;
+  return value + suffix + ' ago';
+}
+
+function getHashParams() {
+  return new URLSearchParams(location.hash.split('?')[1] || '');
+}
+
+// parseViewportHash — issue #1709. Parses lat/lon/zoom viewport params from a
+// hash query string and returns {lat, lon, zoom} if BOTH lat and lon are valid
+// (and zoom, if present, is numeric), otherwise null. Partial lat-only or
+// lon-only inputs are intentionally rejected (the issue explicitly forbids
+// partial application of a center). When zoom is missing, defaults to 12. When
+// zoom is out of the [minZoom, maxZoom] range it is clamped to that range.
+//
+// `hashOrSearch` may be either a full `location.hash` (e.g. `#/live?lat=...`)
+// or a bare query string (e.g. `lat=...&lon=...`). Either is accepted.
+//
+// Bounds: lat ∈ [-90, 90], lon ∈ [-180, 180]; zoom defaults clamp to [1, 20]
+// when bounds not supplied (sensible Leaflet fallback when tile-provider
+// minZoom/maxZoom is unknown).
+function parseViewportHash(hashOrSearch, opts) {
+  if (hashOrSearch == null) return null;
+  var s = String(hashOrSearch);
+  if (s === '') return null;
+  // Strip leading '#...?' if present so callers can pass raw location.hash.
+  var qIdx = s.indexOf('?');
+  if (qIdx >= 0) s = s.slice(qIdx + 1);
+  // Also tolerate a leading '?' on a bare search string.
+  if (s.charAt(0) === '?') s = s.slice(1);
+  var params;
+  try { params = new URLSearchParams(s); } catch (_) { return null; }
+  var latStr = params.get('lat');
+  var lonStr = params.get('lon');
+  if (latStr == null || lonStr == null || latStr === '' || lonStr === '') return null;
+  var lat = parseFloat(latStr);
+  var lon = parseFloat(lonStr);
+  if (!isFinite(lat) || !isFinite(lon)) return null;
+  if (lat < -90 || lat > 90) return null;
+  if (lon < -180 || lon > 180) return null;
+  var minZ = (opts && typeof opts.minZoom === 'number') ? opts.minZoom : 1;
+  var maxZ = (opts && typeof opts.maxZoom === 'number') ? opts.maxZoom : 20;
+  var zoomStr = params.get('zoom');
+  var zoom;
+  if (zoomStr == null || zoomStr === '') {
+    zoom = (opts && typeof opts.defaultZoom === 'number') ? opts.defaultZoom : 12;
+  } else {
+    zoom = parseFloat(zoomStr);
+    if (!isFinite(zoom)) return null;
+  }
+  if (zoom < minZ) zoom = minZ;
+  if (zoom > maxZ) zoom = maxZ;
+  return { lat: lat, lon: lon, zoom: zoom };
+}
+if (typeof window !== 'undefined') { window.parseViewportHash = parseViewportHash; }
+
+// shouldEmbedRoute — issue #1369. Returns true when the SPA should render in
+// "embed" mode (chrome suppressed: no top-nav, no bottom-nav, no side drawer,
+// content full-bleed). Triggered by ?embed=1 in the hash query string.
+//
+// Allowlisted to /#/map and /#/channels — the two surfaces operators asked
+// for in the cross-domain embed scenario. Other pages have chrome assumptions
+// we are not committing to in embed mode (Tufte: ship narrow, expand later
+// only when there is a real ask).
+function shouldEmbedRoute(basePage, hashSearch) {
+  if (basePage !== 'map' && basePage !== 'channels') return false;
+  if (!hashSearch) return false;
+  var params = new URLSearchParams(hashSearch);
+  return params.get('embed') === '1';
+}
+
+function getDistanceUnit() {
+  var stored = localStorage.getItem('meshcore-distance-unit');
+  if (stored === 'km') return 'km';
+  if (stored === 'mi') return 'mi';
+  // 'auto' or no value — locale detection
+  var milesLocales = ['en-us', 'en-gb'];
+  var lang = (typeof navigator !== 'undefined' && navigator.language || '').toLowerCase();
+  for (var i = 0; i < milesLocales.length; i++) {
+    if (lang === milesLocales[i] || lang.startsWith(milesLocales[i] + '-')) return 'mi';
+  }
+  return 'km';
+}
+window.getDistanceUnit = getDistanceUnit;
+
+function formatDistance(km) {
+  if (km == null || isNaN(+km)) return '—';
+  var d = +km;
+  var unit = getDistanceUnit();
+  if (unit === 'mi') {
+    var mi = d / 1.60934;
+    if (mi < 0.1) return Math.round(mi * 5280) + ' ft';
+    return mi.toFixed(1) + ' mi';
+  }
+  if (d < 1) return Math.round(d * 1000) + ' m';
+  return d.toFixed(1) + ' km';
+}
+window.formatDistance = formatDistance;
+
+function formatDistanceRound(km) {
+  if (km == null || isNaN(+km)) return '—';
+  var unit = getDistanceUnit();
+  if (unit === 'mi') return Math.round(+km / 1.60934) + ' mi';
+  return Math.round(+km) + ' km';
+}
+window.formatDistanceRound = formatDistanceRound;
+
+function getTimestampMode() {
+  const saved = localStorage.getItem('meshcore-timestamp-mode');
+  if (saved === 'ago' || saved === 'absolute') return saved;
+  const serverDefault = window.SITE_CONFIG?.timestamps?.defaultMode;
+  return serverDefault === 'absolute' ? 'absolute' : 'ago';
+}
+
+function getTimestampTimezone() {
+  const saved = localStorage.getItem('meshcore-timestamp-timezone');
+  if (saved === 'utc' || saved === 'local') return saved;
+  const serverDefault = window.SITE_CONFIG?.timestamps?.timezone;
+  return serverDefault === 'utc' ? 'utc' : 'local';
+}
+
+function getTimestampFormatPreset() {
+  const saved = localStorage.getItem('meshcore-timestamp-format');
+  if (saved === 'iso' || saved === 'iso-seconds' || saved === 'locale') return saved;
+  const serverDefault = window.SITE_CONFIG?.timestamps?.formatPreset;
+  return (serverDefault === 'iso' || serverDefault === 'iso-seconds' || serverDefault === 'locale') ? serverDefault : 'iso';
+}
+
+function getTimestampCustomFormat() {
+  if (window.SITE_CONFIG?.timestamps?.allowCustomFormat !== true) return '';
+  const saved = localStorage.getItem('meshcore-timestamp-custom-format');
+  if (saved != null) return String(saved);
+  const serverDefault = window.SITE_CONFIG?.timestamps?.customFormat;
+  return serverDefault == null ? '' : String(serverDefault);
+}
+
+function pad2(v) { return String(v).padStart(2, '0'); }
+function pad3(v) { return String(v).padStart(3, '0'); }
+
+function formatIsoLike(d, timezone, includeMs) {
+  const useUtc = timezone === 'utc';
+  const year = useUtc ? d.getUTCFullYear() : d.getFullYear();
+  const month = useUtc ? d.getUTCMonth() + 1 : d.getMonth() + 1;
+  const day = useUtc ? d.getUTCDate() : d.getDate();
+  const hour = useUtc ? d.getUTCHours() : d.getHours();
+  const minute = useUtc ? d.getUTCMinutes() : d.getMinutes();
+  const second = useUtc ? d.getUTCSeconds() : d.getSeconds();
+  const ms = useUtc ? d.getUTCMilliseconds() : d.getMilliseconds();
+  let out = year + '-' + pad2(month) + '-' + pad2(day) + ' ' + pad2(hour) + ':' + pad2(minute) + ':' + pad2(second);
+  if (includeMs) out += '.' + pad3(ms);
+  return out;
+}
+
+function formatTimestampCustom(d, formatString, timezone) {
+  if (!/YYYY|MM|DD|HH|mm|ss|SSS|Z/.test(String(formatString))) return '';
+  const useUtc = timezone === 'utc';
+  const replacements = {
+    YYYY: String(useUtc ? d.getUTCFullYear() : d.getFullYear()),
+    MM: pad2((useUtc ? d.getUTCMonth() : d.getMonth()) + 1),
+    DD: pad2(useUtc ? d.getUTCDate() : d.getDate()),
+    HH: pad2(useUtc ? d.getUTCHours() : d.getHours()),
+    mm: pad2(useUtc ? d.getUTCMinutes() : d.getMinutes()),
+    ss: pad2(useUtc ? d.getUTCSeconds() : d.getSeconds()),
+    SSS: pad3(useUtc ? d.getUTCMilliseconds() : d.getMilliseconds()),
+    Z: (timezone === 'utc' ? 'UTC' : 'local')
+  };
+  return String(formatString).replace(/YYYY|MM|DD|HH|mm|ss|SSS|Z/g, token => replacements[token] || token);
+}
+
+function formatAbsoluteTimestamp(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (!isFinite(d.getTime())) return '—';
+  const timezone = getTimestampTimezone();
+  const preset = getTimestampFormatPreset();
+  const customFormat = getTimestampCustomFormat().trim();
+  if (customFormat) {
+    const customOut = formatTimestampCustom(d, customFormat, timezone);
+    if (customOut && !/Invalid Date|NaN|undefined|null/.test(customOut)) return customOut;
+  }
+  if (preset === 'iso-seconds') return formatIsoLike(d, timezone, true);
+  if (preset === 'locale') {
+    if (timezone === 'utc') return d.toLocaleString([], { timeZone: 'UTC' });
+    return d.toLocaleString();
+  }
+  return formatIsoLike(d, timezone, false);
+}
+
+function formatTimestamp(isoString, mode) {
+  return formatTimestampWithTooltip(isoString, mode).text;
+}
+
+function formatTimestampWithTooltip(isoString, mode) {
+  if (!isoString) return { text: '—', tooltip: '—', isFuture: false };
+  const d = new Date(isoString);
+  if (!isFinite(d.getTime())) return { text: '—', tooltip: '—', isFuture: false };
+  const activeMode = mode === 'absolute' || mode === 'ago' ? mode : getTimestampMode();
+  const isFuture = d.getTime() > Date.now();
+  const absolute = formatAbsoluteTimestamp(isoString);
+  const relative = timeAgo(isoString);
+  const text = isFuture ? absolute : (activeMode === 'absolute' ? absolute : relative);
+  const tooltip = isFuture ? relative : (activeMode === 'absolute' ? relative : absolute);
+  return { text, tooltip, isFuture };
+}
+
+// Format a Date for chart axis labels, respecting customizer timestamp settings.
+// shortForm: true = time only (for intra-day), false = date+time (multi-day).
+function formatChartAxisLabel(d, shortForm) {
+  if (!(d instanceof Date) || !isFinite(d.getTime())) return '—';
+  var timezone = (typeof getTimestampTimezone === 'function') ? getTimestampTimezone() : 'local';
+  var preset = (typeof getTimestampFormatPreset === 'function') ? getTimestampFormatPreset() : 'iso';
+  var useUtc = timezone === 'utc';
+
+  if (preset === 'locale') {
+    if (shortForm) {
+      var opts = { hour: '2-digit', minute: '2-digit' };
+      if (useUtc) opts.timeZone = 'UTC';
+      return d.toLocaleTimeString([], opts);
+    }
+    var opts2 = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
+    if (useUtc) opts2.timeZone = 'UTC';
+    return d.toLocaleString([], opts2);
+  }
+
+  // ISO-style (iso or iso-seconds)
+  var hour = useUtc ? d.getUTCHours() : d.getHours();
+  var minute = useUtc ? d.getUTCMinutes() : d.getMinutes();
+  var timeStr = pad2(hour) + ':' + pad2(minute);
+  if (preset === 'iso-seconds') {
+    var sec = useUtc ? d.getUTCSeconds() : d.getSeconds();
+    timeStr += ':' + pad2(sec);
+  }
+  if (shortForm) return timeStr;
+  var month = useUtc ? d.getUTCMonth() + 1 : d.getMonth() + 1;
+  var day = useUtc ? d.getUTCDate() : d.getDate();
+  return pad2(month) + '-' + pad2(day) + ' ' + timeStr;
+}
+
+function truncate(str, len) {
+  if (!str) return '';
+  return str.length > len ? str.slice(0, len) + '…' : str;
+}
+
+// --- Favorites ---
+const FAV_KEY = 'meshcore-favorites';
+function getFavorites() {
+  try { return JSON.parse(localStorage.getItem(FAV_KEY) || '[]'); } catch { return []; }
+}
+function isFavorite(pubkey) { return getFavorites().includes(pubkey); }
+function toggleFavorite(pubkey) {
+  const favs = getFavorites();
+  const idx = favs.indexOf(pubkey);
+  if (idx >= 0) favs.splice(idx, 1); else favs.push(pubkey);
+  localStorage.setItem(FAV_KEY, JSON.stringify(favs));
+  return idx < 0; // true if now favorited
+}
+function favStarIconHtml(on) {
+  var id = on ? 'ph-star-fill' : 'ph-star';
+  return '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#' + id + '"/></svg>';
+}
+function favStar(pubkey, cls) {
+  const on = isFavorite(pubkey);
+  return '<button class="fav-star ' + (cls || '') + (on ? ' on' : '') + '" data-fav="' + pubkey + '" aria-label="Toggle favorite" aria-pressed="' + (on ? 'true' : 'false') + '" title="' + (on ? 'Remove from favorites' : 'Add to favorites') + '">' + favStarIconHtml(on) + '</button>';
+}
+function bindFavStars(container, onToggle) {
+  container.querySelectorAll('.fav-star').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pk = btn.dataset.fav;
+      const nowOn = toggleFavorite(pk);
+      btn.innerHTML = favStarIconHtml(nowOn);
+      btn.classList.toggle('on', nowOn);
+      btn.setAttribute('aria-pressed', nowOn ? 'true' : 'false');
+      btn.title = nowOn ? 'Remove from favorites' : 'Add to favorites';
+      if (onToggle) onToggle(pk, nowOn);
+    });
+  });
+}
+
+function formatHex(hex) {
+  if (!hex) return '';
+  return hex.match(/.{1,2}/g).join(' ');
+}
+
+function createColoredHexDump(hex, ranges) {
+  if (!hex || !ranges || !ranges.length) return `<span class="hex-byte">${formatHex(hex)}</span>`;
+  const bytes = hex.match(/.{1,2}/g) || [];
+  // Build per-byte class map; later ranges override earlier
+  const classMap = new Array(bytes.length).fill('');
+  const LABEL_CLASS = {
+    'Header': 'hex-header', 'Path Length': 'hex-pathlen', 'Transport Codes': 'hex-transport',
+    'Path': 'hex-path', 'Payload': 'hex-payload', 'PubKey': 'hex-pubkey',
+    'Timestamp': 'hex-timestamp', 'Signature': 'hex-signature', 'Flags': 'hex-flags',
+    'Latitude': 'hex-location', 'Longitude': 'hex-location', 'Name': 'hex-name',
+  };
+  for (const r of ranges) {
+    const cls = LABEL_CLASS[r.label] || 'hex-payload';
+    for (let i = r.start; i <= Math.min(r.end, bytes.length - 1); i++) classMap[i] = cls;
+  }
+  let html = '', prevCls = null;
+  for (let i = 0; i < bytes.length; i++) {
+    const cls = classMap[i];
+    if (cls !== prevCls) {
+      if (prevCls !== null) html += '</span>';
+      html += `<span class="hex-byte ${cls}">`;
+      prevCls = cls;
+    } else {
+      html += ' ';
+    }
+    html += bytes[i];
+  }
+  if (prevCls !== null) html += '</span>';
+  return html;
+}
+
+function buildHexLegend(ranges) {
+  if (!ranges || !ranges.length) return '';
+  const LABEL_CLASS = {
+    'Header': 'hex-header', 'Path Length': 'hex-pathlen', 'Transport Codes': 'hex-transport',
+    'Path': 'hex-path', 'Payload': 'hex-payload', 'PubKey': 'hex-pubkey',
+    'Timestamp': 'hex-timestamp', 'Signature': 'hex-signature', 'Flags': 'hex-flags',
+    'Latitude': 'hex-location', 'Longitude': 'hex-location', 'Name': 'hex-name',
+  };
+  const BG_COLORS = {
+    'hex-header': '#f38ba8', 'hex-pathlen': '#fab387', 'hex-transport': '#89b4fa',
+    'hex-path': '#a6e3a1', 'hex-payload': '#f9e2af', 'hex-pubkey': '#f9e2af',
+    'hex-timestamp': '#fab387', 'hex-signature': '#f38ba8', 'hex-flags': '#94e2d5',
+    'hex-location': '#89b4fa', 'hex-name': '#cba6f7',
+  };
+  const seen = new Set();
+  let html = '';
+  for (const r of ranges) {
+    if (seen.has(r.label)) continue;
+    seen.add(r.label);
+    const cls = LABEL_CLASS[r.label] || 'hex-payload';
+    const bg = BG_COLORS[cls] || '#f9e2af';
+    html += `<span><span class="swatch" style="background:${bg}"></span>${r.label}</span>`;
+  }
+  return html;
+}
+
+// --- WebSocket ---
+let ws = null;
+let wsListeners = [];
+
+// #1074: a half-open connection (a proxy idle timeout, NAT state dropped, a
+// laptop that slept) can keep a WebSocket OPEN for minutes without onclose
+// ever firing, and the page just stops updating. The server writes
+// WS_HEARTBEAT on every 30s ping tick (cmd/server/websocket.go), so a socket
+// that has received nothing for WS_STALE_MS is replaced. 75s tolerates one
+// late or lost heartbeat.
+const WS_STALE_MS = 75000;
+const WS_HEARTBEAT = '{"type":"heartbeat"}';
+let wsLastMessageAt = 0;
+let wsWatchdogTimer = null;
+let wsReconnectTimer = null;
+
+// --- Brand-logo packet-driven pulse (#1173) ---
+// Replaces the legacy live-dot indicator. Class-toggle only (CSS animations); colors come from
+// --logo-accent / --logo-accent-hi tokens. Test seam at window.__corescopeLogo.
+//
+// Cache the prefers-reduced-motion MediaQueryList ONCE at module load (#1177
+// Carmack must-fix #2). Calling window.matchMedia on every pulse() allocates
+// a new MQL + parses the query string — wasteful at 15Hz. The CSS @media rule
+// already handles render-time switching, so we just cache and read .matches.
+var _reducedMotionMQL = null;
+try {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    _reducedMotionMQL = window.matchMedia('(prefers-reduced-motion: reduce)');
+  }
+} catch (_) { _reducedMotionMQL = null; }
+
+const Logo = (function () {
+  const RATE_GAP_MS = 66;       // 15/sec (≤16 toggles per second).
+  const HALF_MS = 80;           // each half of a ping ≤80ms.
+  const stats = { triggered: 0, dropped: 0 };
+  let lastPingTs = 0;
+  let flip = 0;                 // 0 → A→B, 1 → B→A.
+  let lastDirection = null;     // 'a' or 'b' (source circle).
+  let connected = true;         // WS state — gates in-flight chained pulses.
+  let generation = 0;           // bumped on setConnected(false) / visibilitychange to cancel scheduled halves.
+
+  function reducedMotion() {
+    return _reducedMotionMQL ? !!_reducedMotionMQL.matches : false;
+  }
+  function $all(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+  function clearAll() {
+    $all('.brand-logo circle.logo-node-a, .brand-mark-only circle.logo-node-a,' +
+         '.brand-logo circle.logo-node-b, .brand-mark-only circle.logo-node-b').forEach((el) => {
+      el.classList.remove('logo-pulse-active', 'logo-pulse-blip');
+    });
+  }
+  function pulseChained(srcSel, dstSel) {
+    const gen = generation;
+    // Source half: ~80ms.
+    $all(srcSel).forEach((el) => el.classList.add('logo-pulse-active'));
+    setTimeout(() => {
+      $all(srcSel).forEach((el) => el.classList.remove('logo-pulse-active'));
+      // Destination half: scheduled via rAF then ~80ms.
+      // Bail if WS dropped (or another disconnect cycle ran) since this ping started —
+      // otherwise a zombie pulse fires on a logo that's already showing the
+      // .logo-disconnected sustained state.
+      if (gen !== generation || !connected) return;
+      requestAnimationFrame(() => {
+        if (gen !== generation || !connected) return;
+        $all(dstSel).forEach((el) => el.classList.add('logo-pulse-active'));
+        setTimeout(() => {
+          $all(dstSel).forEach((el) => el.classList.remove('logo-pulse-active'));
+        }, HALF_MS);
+      });
+    }, HALF_MS);
+  }
+  function pulseBlip(dstSel) {
+    // Reduced-motion: single-step opacity blip on destination only.
+    $all(dstSel).forEach((el) => el.classList.add('logo-pulse-blip'));
+    setTimeout(() => {
+      $all(dstSel).forEach((el) => el.classList.remove('logo-pulse-blip'));
+    }, 140);
+  }
+  function pulse(_msg) {
+    // Hidden-tab gate (#1177 Carmack must-fix #1): drop the pulse BEFORE
+    // mutating lastPingTs and BEFORE scheduling any rAF/setTimeout chain.
+    // Background tabs throttle timers but still ran the source-class toggle
+    // and queued a chain that fired in a clump on tab focus — wasted work
+    // and a visible storm. Returning early here makes the gate cost ~1
+    // property read per WS message.
+    if (typeof document !== 'undefined' && document.hidden) {
+      stats.dropped++;
+      return false;
+    }
+    if (!connected) { stats.dropped++; return false; }
+    const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    if (now - lastPingTs < RATE_GAP_MS) { stats.dropped++; return false; }
+    lastPingTs = now;
+    stats.triggered++;
+    const aToB = (flip === 0);
+    flip ^= 1;
+    lastDirection = aToB ? 'a' : 'b';
+    const srcSel = aToB ? '.brand-logo circle.logo-node-a, .brand-mark-only circle.logo-node-a'
+                        : '.brand-logo circle.logo-node-b, .brand-mark-only circle.logo-node-b';
+    const dstSel = aToB ? '.brand-logo circle.logo-node-b, .brand-mark-only circle.logo-node-b'
+                        : '.brand-logo circle.logo-node-a, .brand-mark-only circle.logo-node-a';
+    if (reducedMotion()) {
+      pulseBlip(dstSel);
+    } else {
+      pulseChained(srcSel, dstSel);
+    }
+    return true;
+  }
+  function setConnected(isConnected) {
+    connected = !!isConnected;
+    // Bump generation so any in-flight chained-pulse callbacks bail before
+    // toggling classes on the destination circle (otherwise a zombie pulse
+    // briefly fights the .logo-disconnected sustained desaturate state).
+    generation++;
+    $all('.brand-logo, .brand-mark-only').forEach((el) => {
+      if (connected) el.classList.remove('logo-disconnected');
+      else el.classList.add('logo-disconnected');
+    });
+    // #1174 mesh-op review: mirror connected state onto the bottom-nav so
+    // the 2px top-border indicator (see bottom-nav.css) goes red on
+    // disconnect. Mesh-alive is otherwise invisible at ≤768 because
+    // .nav-stats is hidden at that breakpoint.
+    var bn = document.querySelector('[data-bottom-nav]');
+    if (bn) {
+      if (connected) bn.classList.remove('disconnected');
+      else bn.classList.add('disconnected');
+    }
+    if (!connected) clearAll();
+  }
+  // Expose hook for E2E + customizer/devtools introspection.
+  // Frozen so consumers can't replace .pulse / .setConnected from outside
+  // (the seam is read-only — invocation only).
+  const api = Object.freeze({
+    pulse: pulse,
+    setConnected: setConnected,
+    get lastDirection() { return lastDirection; },
+    get stats() { return { triggered: stats.triggered, dropped: stats.dropped }; },
+  });
+  try { window.__corescopeLogo = api; } catch (_) {}
+
+  // Visibility gate (#1177 Carmack must-fix #1): when the tab becomes
+  // hidden, bump generation so any in-flight chained pulse halves bail
+  // out before they paint, and clear any active pulse classes. The
+  // pulse() entry already early-returns on document.hidden — this handles
+  // pulses already mid-flight at the moment the tab is backgrounded.
+  try {
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+          generation++;
+          clearAll();
         }
+      });
+    }
+  } catch (_) {}
+
+  return api;
+})();
+
+// Detach before closing: a half-open socket may not fire onclose until the
+// browser gives up on the closing handshake, and a late onclose from a socket
+// already replaced would schedule a second connection.
+function dropWS() {
+  clearTimeout(wsWatchdogTimer);
+  wsWatchdogTimer = null;
+  if (!ws) return;
+  const old = ws;
+  ws = null;
+  old.onopen = old.onclose = old.onerror = old.onmessage = null;
+  try { old.close(); } catch (_) {}
+}
+
+function checkWSLiveness() {
+  if (!ws) return;
+  clearTimeout(wsWatchdogTimer);
+  const silentMs = Date.now() - wsLastMessageAt;
+  // A negative reading means the wall clock stepped back since the last
+  // message, so the silence can no longer be measured: replace the socket
+  // like a stale one rather than re-arm for the size of the step. Date.now()
+  // stays the clock because performance.now() may not count time asleep.
+  if (silentMs >= 0 && silentMs < WS_STALE_MS) {
+    wsWatchdogTimer = setTimeout(checkWSLiveness, WS_STALE_MS - silentMs);
+    return;
+  }
+  Logo.setConnected(false);
+  connectWS();
+}
+
+function connectWS() {
+  clearTimeout(wsReconnectTimer);
+  wsReconnectTimer = null;
+  dropWS();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const sock = new WebSocket(`${proto}//${location.host}`);
+  ws = sock;
+  // Measured from creation, so a handshake that never completes is caught too.
+  wsLastMessageAt = Date.now();
+  wsWatchdogTimer = setTimeout(checkWSLiveness, WS_STALE_MS);
+  sock.onopen = () => Logo.setConnected(true);
+  sock.onclose = () => {
+    clearTimeout(wsWatchdogTimer);
+    wsWatchdogTimer = null;
+    Logo.setConnected(false);
+    // WS_RECONNECT_MS comes from roles.js and is settable as cacheTTL's
+    // sibling `wsReconnectMs`. It used to apply only to the live map's own
+    // socket; now that every view shares this one, the operator's setting
+    // applies here or nowhere.
+    wsReconnectTimer = setTimeout(connectWS, window.WS_RECONNECT_MS || 3000);
+  };
+  sock.onerror = () => sock.close();
+  sock.onmessage = (e) => {
+    wsLastMessageAt = Date.now();
+    if (e.data === WS_HEARTBEAT) return;
+    Logo.pulse(e);
+    try {
+      const msg = JSON.parse(e.data);
+      // Debounce cache invalidation — don't nuke on every packet
+      if (!api._invalidateTimer) {
+        api._invalidateTimer = setTimeout(() => {
+          api._invalidateTimer = null;
+          invalidateApiCache('/stats');
+          invalidateApiCache('/nodes');
+        }, 5000);
+      }
+      wsListeners.forEach(fn => fn(msg));
+    } catch {}
+  };
+}
+
+// Timers in a hidden or sleeping tab can run late, so check as soon as the
+// page is back instead of waiting out a watchdog that may be minutes behind.
+function setupWSResumeCheck() {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkWSLiveness();
+  });
+  window.addEventListener('online', checkWSLiveness);
+}
+
+function onWS(fn) { wsListeners.push(fn); }
+function offWS(fn) { wsListeners = wsListeners.filter(f => f !== fn); }
+
+// --- Pull-to-reconnect (#1063) ---
+// Touch-device pull-down at scrollTop=0 reconnects the WebSocket
+// (instead of triggering native pull-to-refresh full-page reload).
+// Visual indicator pulses during pull; toast confirms result.
+const PULL_THRESHOLD_PX = 140;
+let _pullToast = null;
+let _pullToastTimer = null;
+let _pullIndicator = null;
+
+function _ensurePullIndicator() {
+  if (_pullIndicator && document.body && typeof document.body.contains === 'function' && document.body.contains(_pullIndicator)) return _pullIndicator;
+  if (_pullIndicator) return _pullIndicator;
+  const el = document.createElement('div');
+  el.id = 'pullReconnectIndicator';
+  el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = '<span class="prr-icon">⟳</span>';
+  el.style.cssText = [
+    'position:fixed', 'top:0', 'left:50%', 'transform:translate(-50%,-100%)',
+    'z-index:99999', 'padding:8px 14px', 'border-radius:0 0 12px 12px',
+    'background:var(--accent,#2563eb)', 'color:#fff', 'font:14px/1 var(--font,system-ui)',
+    'box-shadow:0 2px 8px rgba(0,0,0,.2)', 'pointer-events:none',
+    'transition:transform .15s ease, opacity .15s ease', 'opacity:0',
+  ].join(';');
+  document.body.appendChild(el);
+  _pullIndicator = el;
+  return el;
+}
+
+function _showPullToast(msg, ok) {
+  try {
+    if (_pullToast && _pullToast.remove) _pullToast.remove();
+  } catch (e) {}
+  if (_pullToastTimer) { try { clearTimeout(_pullToastTimer); } catch (e) {} _pullToastTimer = null; }
+  const el = document.createElement('div');
+  el.className = 'pull-reconnect-toast';
+  el.textContent = msg;
+  el.style.cssText = [
+    'position:fixed', 'top:12px', 'left:50%', 'transform:translateX(-50%)',
+    'z-index:99999', 'padding:8px 16px', 'border-radius:8px',
+    'background:' + (ok ? 'var(--status-green,#16a34a)' : 'var(--status-red,#dc2626)'),
+    'color:#fff', 'font:14px/1.2 var(--font,system-ui)',
+    'box-shadow:0 2px 8px rgba(0,0,0,.2)', 'pointer-events:none',
+  ].join(';');
+  document.body.appendChild(el);
+  _pullToast = el;
+  _pullToastTimer = setTimeout(function () {
+    _pullToastTimer = null;
+    try { el.remove(); } catch (e) {}
+  }, 1800);
+}
+
+function pullReconnect() {
+  // If WS is connected (readyState OPEN), give a brief "Connected"
+  // confirmation but still cycle so the user sees fresh data.
+  const wasOpen = ws && ws.readyState === 1;
+  _showPullToast(wasOpen ? 'Connected' : 'Reconnecting…', true);
+  // Replace the socket now in both cases: an OPEN socket may be half-open,
+  // and its onclose can take about a minute to fire after close().
+  // connectWS() detaches and closes the old socket itself.
+  try { connectWS(); } catch (e) {}
+}
+
+function _isTouchDevice() {
+  try {
+    return ('ontouchstart' in window) ||
+      (navigator && (navigator.maxTouchPoints > 0 || navigator.msMaxTouchPoints > 0));
+  } catch (e) { return false; }
+}
+
+function setupPullToReconnect() {
+  // Always attach listeners (tests + future-proof). Inside the handler we
+  // gate on _isTouchDevice() AND scrollTop=0 so desktop/scrolled pages are
+  // unaffected.
+  let startY = null;
+  let pulling = false;
+  let dist = 0;
+
+  function getScrollTop() {
+    return (document.documentElement && document.documentElement.scrollTop) ||
+      (document.body && document.body.scrollTop) || 0;
+  }
+
+  function onStart(e) {
+    if (!_isTouchDevice()) return;
+    // Strict scrollTop === 0: ignore any negative overscroll, ignore any scrolled state
+    if (getScrollTop() !== 0) { startY = null; pulling = false; return; }
+    const t = e.touches && e.touches[0];
+    startY = t ? t.clientY : null;
+    pulling = false;
+    dist = 0;
+  }
+
+  function onMove(e) {
+    if (startY == null) return;
+    // Cancel gesture if scrollTop leaves 0 (page scrolled mid-pull)
+    if (getScrollTop() !== 0) { startY = null; pulling = false; dist = 0; return; }
+    const t = e.touches && e.touches[0];
+    if (!t) return;
+    const dy = t.clientY - startY;
+    if (dy <= 0) {
+      // Upward swipe / retract. If we were past the commit threshold and the
+      // user retracts back, cancel the gesture so a subsequent touchend does
+      // NOT fire reconnect.
+      if (pulling) {
+        pulling = false;
+        dist = 0;
+        if (_pullIndicator) {
+          _pullIndicator.style.opacity = '0';
+          _pullIndicator.style.transform = 'translate(-50%, -100%)';
+        }
+      }
+      return;
+    }
+    dist = dy;
+    if (dy > 8) {
+      pulling = true;
+      const ind = _ensurePullIndicator();
+      const pct = Math.min(1, dy / PULL_THRESHOLD_PX);
+      ind.style.opacity = String(pct);
+      ind.style.transform = 'translate(-50%, ' + (-100 + pct * 100) + '%)';
+      const icon = ind.querySelector && ind.querySelector('.prr-icon');
+      if (icon) icon.style.transform = 'rotate(' + Math.round(pct * 360) + 'deg)';
+      // Only block native pull-to-refresh once we've crossed the commit
+      // threshold — below that, let the browser handle natural scroll/bounce.
+      if (dy >= PULL_THRESHOLD_PX && typeof e.preventDefault === 'function' && e.cancelable !== false) {
+        try { e.preventDefault(); } catch (_) {}
+      }
+    }
+  }
+
+  function onEnd() {
+    const wasPulling = pulling;
+    const finalDist = dist;
+    const stillAtTop = getScrollTop() === 0;
+    startY = null; pulling = false; dist = 0;
+    if (_pullIndicator) {
+      _pullIndicator.style.opacity = '0';
+      _pullIndicator.style.transform = 'translate(-50%, -100%)';
+    }
+    // Trigger only if: gesture was active, crossed threshold, and page is still at scrollTop=0.
+    if (wasPulling && finalDist >= PULL_THRESHOLD_PX && stillAtTop) {
+      try { (window.pullReconnect || pullReconnect)(); } catch (e) {}
+    }
+  }
+
+  document.addEventListener('touchstart', onStart, { passive: true });
+  document.addEventListener('touchmove', onMove, { passive: false });
+  document.addEventListener('touchend', onEnd, { passive: true });
+  document.addEventListener('touchcancel', onEnd, { passive: true });
+}
+
+window.pullReconnect = pullReconnect;
+window.setupPullToReconnect = setupPullToReconnect;
+window.connectWS = connectWS;
+
+/* Global escapeHtml — used by multiple pages.
+   5-char OWASP set: escapes ' too so this helper is safe in both
+   double-quoted AND single-quoted attribute contexts (e.g. the
+   data-conflict='${escapeHtml(JSON.stringify(...))}' attr in
+   hop-display.js, where JSON containing a single quote would
+   otherwise break out of the attribute). Fixes #1536.
+
+   CANONICAL ESCAPE for HTML sinks that interpolate node-controlled or
+   MQTT-controlled fields (name, adv_name, observer, sender, channel,
+   pubkey, body, …). Enforced at PR-creation time by:
+     - scripts/check-xss-sinks.sh                            (local mirror)
+     - ~/.openclaw/skills/pr-preflight/scripts/check-xss-sinks.sh  (canonical)
+     - test-preflight-xss-gate.js                            (CI gate)
+   See also: escapeAttr (public/home.js, public/path-inspector.js) for
+   attribute-only contexts. */
+function escapeHtml(s) {
+  if (s == null) return '';
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+/* Global debounce */
+function debounce(fn, ms) {
+  let t;
+  return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+}
+
+/* Debounced WS helper — batches rapid messages, calls fn with array of msgs */
+function debouncedOnWS(fn, ms) {
+  if (typeof ms === 'undefined') ms = 250;
+  let pending = [];
+  let timer = null;
+  function handler(msg) {
+    pending.push(msg);
+    if (!timer) {
+      timer = setTimeout(function () {
+        const batch = pending;
+        pending = [];
+        timer = null;
+        fn(batch);
+      }, ms);
+    }
+  }
+  onWS(handler);
+  return handler; // caller stores this to pass to offWS() in destroy
+}
+
+// --- Router ---
+const pages = {};
+
+function registerPage(name, mod) { pages[name] = mod; }
+
+// Tools landing page — shows sub-menu with Trace and Path Inspector (spec §2.8, M1 fix).
+registerPage('tools-landing', {
+  init: function (container) {
+    container.innerHTML =
+      '<div class="tools-landing">' +
+        '<h2>Tools</h2>' +
+        '<div class="tools-menu">' +
+          '<a href="#/tools/path-inspector" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Path Inspector</h3><p>Resolve prefix paths to candidate full-pubkey routes with confidence scoring.</p></a>' +
+          '<a href="#/tools/trace/" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Trace Viewer</h3><p>View detailed packet traces by hash.</p></a>' +
+          '<a href="#/tools/region-def" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-pin"/></svg> Region Def</h3><p>Look up an address and get the repeater <code>region def</code> commands for its regions.</p></a>' +
+          '</div>' +
+      '</div>';
+  },
+  destroy: function () {}
+});
+
+let currentPage = null;
+
+function closeNav() {
+  document.querySelector('.nav-links')?.classList.remove('open');
+  document.body.classList.remove('nav-open');
+  var btn = document.getElementById('hamburger');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+  closeMoreMenu();
+}
+
+function closeMoreMenu() {
+  var menu = document.getElementById('navMoreMenu');
+  var btn = document.getElementById('navMoreBtn');
+  if (menu) menu.classList.remove('open');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function navigate() {
+  closeNav();
+
+  // Backward-compat redirect: #/traces/<hash> → #/tools/trace/<hash> (issue #944).
+  // Uses replaceState (not location.hash =) so this redirect doesn't add its
+  // own history entry, otherwise the back button gets stuck bouncing off it.
+  if (location.hash.startsWith('#/traces/')) {
+    history.replaceState(null, '', location.hash.replace('#/traces/', '#/tools/trace/'));
+    navigate();
+    return;
+  }
+
+  // Backward-compat redirect: #/roles → #/analytics?tab=roles (issue #1085).
+  // The Roles page was folded into the Analytics tab strip; old links and
+  // bookmarks must keep working. Uses replaceState for the same reason as above.
+  if (location.hash === '#/roles' || location.hash.startsWith('#/roles?') || location.hash.startsWith('#/roles/')) {
+    history.replaceState(null, '', '#/analytics?tab=roles');
+    navigate();
+    return;
+  }
+
+  const hash = location.hash.replace('#/', '') || 'packets';
+  const route = hash.split('?')[0];
+
+  // Handle parameterized routes: nodes/<pubkey> → nodes page + select
+  let basePage = route;
+  let routeParam = null;
+  const slashIdx = route.indexOf('/');
+  if (slashIdx > 0) {
+    basePage = route.substring(0, slashIdx);
+    routeParam = decodeURIComponent(route.substring(slashIdx + 1));
+  }
+
+  // Special route: nodes/PUBKEY/analytics → node-analytics page
+  if (basePage === 'nodes' && routeParam && routeParam.endsWith('/analytics')) {
+    basePage = 'node-analytics';
+  }
+
+  // Special route: nodes/PUBKEY/reach → node-reach page
+  if (basePage === 'nodes' && routeParam && routeParam.endsWith('/reach')) {
+    basePage = 'node-reach';
+  }
+
+  // Special route: packet/123 → standalone packet detail page
+  if (basePage === 'packet' && routeParam) {
+    basePage = 'packet-detail';
+  }
+
+  // Special route: observers/ID → observer detail page
+  if (basePage === 'observers' && routeParam) {
+    basePage = 'observer-detail';
+  }
+
+  // Tools sub-routing (issue #944): tools/trace/<hash>, tools/path-inspector, tools/region-def (issue #187)
+  if (basePage === 'tools') {
+    if (routeParam && routeParam.startsWith('trace/')) {
+      basePage = 'traces';
+      routeParam = routeParam.substring(6); // strip "trace/"
+    } else if (routeParam === 'path-inspector' || (routeParam && routeParam.startsWith('path-inspector'))) {
+      basePage = 'path-inspector';
+      routeParam = null;
+    } else if (routeParam === 'region-def') {
+      basePage = 'region-def';
+      routeParam = null;
+    } else if (!routeParam) {
+      // Default tools landing shows menu with both entries.
+      basePage = 'tools-landing';
+    }
+  }
+  // Also support old #/traces (no sub-path) → traces page.
+  if (basePage === 'traces' && !routeParam) {
+    basePage = 'traces';
+  }
+
+  // Update nav active state
+  document.querySelectorAll('.nav-link[data-route]').forEach(el => {
+    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'region-def' || basePage === 'tools-landing')));
+  });
+  // Update "More" button to show active state if a low-priority page is selected
+  var moreBtn = document.getElementById('navMoreBtn');
+  if (moreBtn) {
+    var moreMenu = document.getElementById('navMoreMenu');
+    var hasActiveMore = moreMenu && moreMenu.querySelector('.nav-link.active');
+    moreBtn.classList.toggle('active', !!hasActiveMore);
+  }
+
+  if (currentPage && pages[currentPage]?.destroy) {
+    pages[currentPage].destroy();
+  }
+  currentPage = basePage;
+
+  // #1572 — defensive: ensure body.live-fullscreen is cleared whenever
+  // we navigate to a non-live route. Live page's destroy() also clears
+  // it, but this guards against any boot path (deep-link, restore) that
+  // somehow puts the body into fullscreen state outside /live.
+  if (basePage !== 'live' && document.body) {
+    document.body.classList.remove('live-fullscreen');
+  }
+
+  const app = document.getElementById('app');
+  // Pages with fixed-height containers (maps, virtual-scroll, split-panels)
+  const fixedPages = { packets: 1, nodes: 1, map: 1, live: 1, channels: 1, 'audio-lab': 1 };
+  app.classList.toggle('app-fixed', basePage in fixedPages);
+
+  // Issue #1369: ?embed=1 chrome suppression for cross-domain iframe embeds.
+  // Toggles body.embed; CSS in style.css hides top-nav / bottom-nav / nav-drawer
+  // and zeroes body padding so /#/map and /#/channels render full-bleed.
+  try {
+    var hashSearch = (location.hash.split('?')[1] || '');
+    document.body.classList.toggle('embed', shouldEmbedRoute(basePage, hashSearch));
+  } catch (_) { /* DOM may be missing in some test contexts */ }
+  if (pages[basePage]?.init) {
+    const t0 = performance.now();
+    pages[basePage].init(app, routeParam);
+    const ms = performance.now() - t0;
+    if (ms > 100) console.warn(`[SLOW PAGE] ${basePage} init took ${Math.round(ms)}ms`);
+    app.classList.remove('page-enter'); void app.offsetWidth; app.classList.add('page-enter');
+    // #1206 followup: sweep TableResponsive ResizeObservers whose tables were
+    // detached when the prior page's destroy ran (its <table> was wired in
+    // TableResponsive.register; on SPA nav app.innerHTML is rebuilt by the
+    // next init, so the previous table is now detached). Without this, the
+    // last-rendered table on each remountable page leaks 1 RO per remount.
+    if (window.TableResponsive && typeof window.TableResponsive.sweep === 'function') {
+      try { window.TableResponsive.sweep(); } catch (_) {}
+    }
+    // #630-7: SPA focus management — move focus to first heading or main content
+    requestAnimationFrame(function() {
+      var heading = app.querySelector('h1, h2, h3, [role="heading"]');
+      if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }); }
+      else { app.setAttribute('tabindex', '-1'); app.focus({ preventScroll: true }); }
+    });
+  } else {
+    app.innerHTML = `<div style="padding:40px;text-align:center;color:#6b7280"><h2>${route}</h2><p>Page not yet implemented.</p></div>`;
+  }
+}
+
+window.addEventListener('hashchange', navigate);
+let _themeRefreshTimer = null;
+window.addEventListener('theme-changed', () => {
+  if (_themeRefreshTimer) clearTimeout(_themeRefreshTimer);
+  _themeRefreshTimer = setTimeout(() => {
+    _themeRefreshTimer = null;
+    window.dispatchEvent(new CustomEvent('theme-refresh'));
+  }, 300);
+});
+window.addEventListener('timestamp-mode-changed', () => {
+  window.dispatchEvent(new CustomEvent('theme-refresh'));
+});
+window.addEventListener('DOMContentLoaded', () => {
+  connectWS();
+  setupWSResumeCheck();
+  setupPullToReconnect();
+
+  // --- Dark Mode ---
+  const darkToggle = document.getElementById('darkModeToggle');
+  const darkCheckbox = document.getElementById('darkModeCheckbox');
+  const savedTheme = localStorage.getItem('meshcore-theme');
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    if (darkCheckbox) darkCheckbox.checked = theme === 'dark';
+    localStorage.setItem('meshcore-theme', theme);
+    // Re-apply user theme CSS vars for the correct mode (light/dark)
+    reapplyUserThemeVars(theme === 'dark');
+  }
+  function reapplyUserThemeVars(dark) {
+    try {
+      var userTheme = JSON.parse(localStorage.getItem('meshcore-user-theme') || '{}');
+      if (!userTheme.theme && !userTheme.themeDark) {
+        // Fall back to server config
+        var cfg = window.SITE_CONFIG || {};
+        if (!cfg.theme && !cfg.themeDark) return;
+        userTheme = cfg;
+      }
+      var themeData = dark ? Object.assign({}, userTheme.theme || {}, userTheme.themeDark || {}) : (userTheme.theme || {});
+      if (!Object.keys(themeData).length) return;
+      var varMap = {
+        accent: '--accent', accentHover: '--accent-hover',
+        navBg: '--nav-bg', navBg2: '--nav-bg2', navText: '--nav-text', navTextMuted: '--nav-text-muted',
+        background: '--surface-0', text: '--text', textMuted: '--text-muted', border: '--border',
+        statusGreen: '--status-green', statusYellow: '--status-yellow', statusRed: '--status-red',
+        surface1: '--surface-1', surface2: '--surface-2', surface3: '--surface-3',
+        cardBg: '--card-bg', contentBg: '--content-bg', inputBg: '--input-bg',
+        rowStripe: '--row-stripe', rowHover: '--row-hover', detailBg: '--detail-bg',
+        selectedBg: '--selected-bg', sectionBg: '--section-bg',
+        font: '--font', mono: '--mono'
       };
-      window.addEventListener('theme-refresh', _themeRefreshHandler);
-      return init(app, routeParam);
-    },
-    destroy: function() {
-      if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; }
-      return destroy();
+      var root = document.documentElement.style;
+      for (var key in varMap) {
+        if (themeData[key]) root.setProperty(varMap[key], themeData[key]);
+      }
+      if (themeData.background) root.setProperty('--content-bg', themeData.contentBg || themeData.background);
+      if (themeData.surface1) root.setProperty('--card-bg', themeData.cardBg || themeData.surface2 || themeData.surface1);
+      // Nav gradient
+      if (themeData.navBg) {
+        var nav = document.querySelector('.top-nav');
+        if (nav) { nav.style.background = ''; void nav.offsetHeight; }
+      }
+    } catch (e) { console.error('[theme] reapply error:', e); }
+  }
+  // On load: respect saved pref, else OS pref, else light
+  if (savedTheme) {
+    applyTheme(savedTheme);
+  } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+    applyTheme('dark');
+  } else {
+    applyTheme('light');
+  }
+  if (darkCheckbox) {
+    darkCheckbox.addEventListener('change', () => {
+      applyTheme(darkCheckbox.checked ? 'dark' : 'light');
+    });
+  } else {
+    // Fallback for button-style toggle (upstream compatibility)
+    darkToggle.addEventListener('click', () => {
+      const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      applyTheme(isDark ? 'light' : 'dark');
+    });
+  }
+  // PR #893 follow-up: cross-tab sync — when another tab toggles theme,
+  // mirror it here without re-persisting (avoid loop). Matches the pattern
+  // used by the cb-presets storage listener below.
+  window.addEventListener('storage', function (ev) {
+    if (!ev || ev.key !== 'meshcore-theme' || !ev.newValue) return;
+    if (ev.newValue !== 'dark' && ev.newValue !== 'light') return;
+    document.documentElement.setAttribute('data-theme', ev.newValue);
+    if (darkCheckbox) darkCheckbox.checked = ev.newValue === 'dark';
+    try { reapplyUserThemeVars(ev.newValue === 'dark'); } catch (_) {}
+  });
+
+  // --- #1361 Colorblind preset bootstrap & cross-tab sync ---
+  // cb-presets.js auto-inits on module load, but body may not have existed
+  // yet (script loads in <head>); re-apply now that DOMContentLoaded fired
+  // so body[data-cb-preset] is set before first paint of map/cluster bubbles.
+  try {
+    if (window.MeshCorePresets && typeof window.MeshCorePresets.initFromStorage === 'function') {
+      window.MeshCorePresets.initFromStorage();
+    }
+  } catch (e) { console.error('[cb-preset] init failed:', e); }
+  // Cross-tab sync: storage event listener is also registered inside
+  // cb-presets.js, but we wire a redundant one here so any future refactor
+  // of the module still leaves the cross-tab guarantee intact.
+  window.addEventListener('storage', function (ev) {
+    if (!ev || ev.key !== 'meshcore-cb-preset') return;
+    if (window.MeshCorePresets && ev.newValue) {
+      window.MeshCorePresets.applyPreset(ev.newValue, { skipPersist: true });
     }
   });
 
-  // Test hooks
-  window._nodesIsAdvertMessage = isAdvertMessage;
-  window._nodesGetAllNodes = function() { return _allNodes; };
-  window._nodesCalcVisibleRange = calcVisibleRange;
-  window._nodesSetAllNodes = function(n) { _allNodes = n; };
-  window._nodesToggleSort = function(col) {
-    if (_nodesTableSortCtrl) { _nodesTableSortCtrl.sort(col); return; }
-    // Fallback for tests without DOM
-    var st = _getSortState();
-    var descDefault = ['last_seen', 'advert_count'];
-    if (st.column === col) {
-      _fallbackSortState = { column: col, direction: st.direction === 'asc' ? 'desc' : 'asc' };
-    } else {
-      _fallbackSortState = { column: col, direction: descDefault.indexOf(col) >= 0 ? 'desc' : 'asc' };
-    }
-    localStorage.setItem('meshcore-nodes-sort', JSON.stringify(_fallbackSortState));
-  };
-  window._nodesSortNodes = sortNodes;
-  window._nodesSortArrow = function(col) {
-    var st = _getSortState();
-    if (st.column !== col) return '';
-    return '<span class="sort-arrow">' + (st.direction === 'asc' ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-up"/></svg>' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg>') + '</span>';
-  };
-  window._nodesGetSortState = _getSortState;
-  window._nodesSetSortState = function(s) {
-    _fallbackSortState = s;
-    if (_nodesTableSortCtrl) _nodesTableSortCtrl.sort(s.column, s.direction);
-  };
-  window._nodesSyncClaimedToFavorites = syncClaimedToFavorites;
-  window._nodesRenderNodeTimestampHtml = renderNodeTimestampHtml;
-  window._nodesRenderNodeTimestampText = renderNodeTimestampText;
-  window._nodesGetStatusInfo = getStatusInfo;
-  window._nodesGetStatusTooltip = getStatusTooltip;
+  // --- Hamburger Menu ---
+  const hamburger = document.getElementById('hamburger');
+  const navLinks = document.querySelector('.nav-links');
+  hamburger.addEventListener('click', () => {
+    const opening = !navLinks.classList.contains('open');
+    navLinks.classList.toggle('open');
+    document.body.classList.toggle('nav-open');
+    hamburger.setAttribute('aria-expanded', String(opening));
+  });
+  navLinks.querySelectorAll('.nav-link').forEach(link => {
+    link.addEventListener('click', closeNav);
+  });
 
-  // #862: Expose search filter logic for testing
-  window._nodesMatchesSearch = function(node, query) {
-    if (!query) return true;
-    var q = query.toLowerCase();
-    var isHex = /^[0-9a-f]+$/i.test(q);
-    if ((node.name || '').toLowerCase().includes(q)) return true;
-    if (isHex && (node.public_key || '').toLowerCase().startsWith(q)) return true;
-    return false;
-  };
-})();
+  // --- "More" dropdown — JS-driven Priority+ (Issue #1102) ---
+  const navMoreBtn = document.getElementById('navMoreBtn');
+  const navMoreMenu = document.getElementById('navMoreMenu');
+  const navMoreWrap = document.querySelector('.nav-more-wrap');
+  const navTop  = document.querySelector('.top-nav');
+  const navLeft = document.querySelector('.nav-left');
+  const navRightEl = document.querySelector('.nav-right');
+  const linksContainer = document.querySelector('.nav-links');
+  // Belt-and-braces null guards (#1105 MINOR 4): the outer block measures
+  // and mutates all of these; if any are missing the layout math throws
+  // before we can fall back gracefully.
+  let navPriorityFn = null;
+  if (navMoreBtn && navMoreMenu && navMoreWrap && navLeft && navRightEl && linksContainer && navTop) {
+    // Measure available room and decide which links overflow.
+    // Algorithm: try to fit all links inline. If the link strip doesn't
+    // fit alongside .nav-right + .nav-brand, hide non-priority links one
+    // at a time (right-to-left, lowest priority first) until it does.
+    // Then mirror the hidden links into the "More ▾" menu so nothing
+    // disappears from the user's reach.
+    const allLinks = Array.from(linksContainer.querySelectorAll('.nav-link'));
+    // overflowQueue (#1105 MINOR 6): the order links are removed from the
+    // inline strip when space runs out. Built right-to-left from
+    // non-priority links (lowest priority dropped first) and then high-
+    // priority links as a last-resort tail. `data-priority="high"` is the
+    // only signal — if you ever need finer ordering, switch to a numeric
+    // attribute (e.g. data-overflow-order="3") rather than re-shuffling
+    // index in HTML.
+    // #1391: ALSO exclude the currently-active link from the queue.
+    // The active pill has wider rendered width (background + padding),
+    // and acceptance for #1391 requires "Active-route pill MUST always
+    // be visible inline (never overflowed to More) at any viewport
+    // ≥768px." The queue is rebuilt on hashchange (applyNavPriority
+    // is wired to hashchange below), so the exclusion tracks the
+    // current route automatically.
+    function buildOverflowQueue() {
+      var isPinned = function(a) {
+        return a.dataset.priority === 'high' || a.classList.contains('active');
+      };
+      return allLinks.filter(a => !isPinned(a))
+                     .reverse() // right-to-left
+                     .concat(allLinks.filter(a => a.dataset.priority === 'high' && !a.classList.contains('active')).reverse());
+    }
+    var overflowQueue = buildOverflowQueue();
+
+    function rebuildMoreMenu() {
+      navMoreMenu.innerHTML = '';
+      const hidden = allLinks.filter(a => a.classList.contains('is-overflow'));
+      hidden.forEach(function(link) {
+        var clone = link.cloneNode(true);
+        // The clone is in the overflow menu, not the inline strip.
+        clone.classList.remove('is-overflow');
+        clone.setAttribute('role', 'menuitem');
+        // cloneNode(true) preserves DOM but NOT event listeners. The
+        // originals get `closeNav` attached up above (#1105 MINOR 5);
+        // mirror that here so a click on the More-menu clone behaves
+        // identically to a click on the inline link (closes the
+        // hamburger panel + dismisses the More menu).
+        clone.addEventListener('click', closeNav);
+        clone.addEventListener('click', closeMoreMenu);
+        navMoreMenu.appendChild(clone);
+      });
+      // If nothing overflows, hide the More button entirely so wide
+      // viewports don't show a useless dropdown trigger.
+      navMoreWrap.classList.toggle('is-hidden', hidden.length === 0);
+      // Refresh active state on the More button (a hidden active link
+      // means the More menu currently "is" the active section).
+      var hasActiveMore = navMoreMenu.querySelector('.nav-link.active');
+      navMoreBtn.classList.toggle('active', !!hasActiveMore);
+    }
+
+    // #1105 MINOR 1: cached intrinsic width of the More button. Captured
+    // the first time `fits()` sees navMoreWrap rendered (display:flex).
+    // Falls back to MORE_BTN_RESERVE_PX (a conservative initial guess
+    // sized for "More ▾" at default font/padding) until that happens.
+    var cachedMoreW = 0;
+    var MORE_BTN_RESERVE_PX = 70;
+
+    function applyNavPriority() {
+      // Skip on mobile (<768px) — hamburger CSS owns that layout.
+      if (window.innerWidth < 768) {
+        allLinks.forEach(a => a.classList.remove('is-overflow'));
+        navMoreWrap.classList.add('is-hidden');
+        return;
+      }
+      // Reset: show everything, then hide as needed.
+      allLinks.forEach(a => a.classList.remove('is-overflow'));
+      navMoreWrap.classList.remove('is-hidden');
+      // #1106: in the 768-1100px narrow-desktop band the CSS already
+      // hides .nav-stats and tightens .nav-link padding (see the
+      // "Nav narrow-desktop tightening" media query in style.css).
+      // The design intent of that band is "show exactly the 5 high-
+      // priority links + More". Pure measurement says everything fits
+      // (~981px needed in a 1080px viewport once nav-stats is gone),
+      // but the design contract — locked by test-nav-priority-1102-
+      // e2e.js #1105 MINOR 7 — is exact identity, not "fits". Force-
+      // collapse all non-high-priority links inside this band so the
+      // overflow menu is non-empty and the high-priority set is the
+      // only thing inline. Above 1100px the measurement loop below
+      // owns the decision (and at 2560px nothing overflows).
+      if (window.innerWidth <= 1100) {
+        allLinks.forEach(a => {
+          // #1391: never overflow the active-route pill, even in the
+          // narrow-desktop CSS branch — acceptance requires it stay
+          // inline at any viewport ≥768px. Without this guard, a
+          // non-high-priority active route (e.g. /#/perf) would be
+          // shoved into More alongside the rest.
+          if (a.dataset.priority !== 'high' && !a.classList.contains('active')) {
+            a.classList.add('is-overflow');
+          }
+        });
+        rebuildMoreMenu();
+        return;
+      }
+      // Iteratively hide low-priority links until the link strip fits.
+      // .top-nav has overflow:hidden and .nav-left has flex-shrink:1, so
+      // an overflowing strip silently clips rather than pushing
+      // nav-right out — bounding-rect math on .nav-left lies. Instead
+      // measure the *intrinsic* widths of the parts (independent of
+      // current clipping) and compare to the viewport. SAFETY absorbs
+      // the .top-nav side padding + nav-right inner gaps + sub-pixel
+      // rounding (the historic #1055 bug was a 6–20px overlap).
+      //
+      // #1105 MINOR 3: at the 1101px media-query flip `.nav-stats`
+      // toggles from display:none → flex (and vice-versa). The resize
+      // handler is rAF-debounced and runs *after* the layout flip, so
+      // navRightEl.scrollWidth measured here reflects the post-flip
+      // intrinsic width — not stale pre-flip width.
+      const navBrand   = document.querySelector('.nav-brand');
+      const SAFETY     = 32;
+      // #1105 MINOR 1+2: read both gap values from CSS rather than a
+      // shared `GUTTER = 24` constant. Today `.nav-left` (gap between
+      // brand/links/more/right cells) and `.nav-links` (gap between
+      // individual link items) both resolve to --space-lg = 24px, but
+      // they're conceptually distinct gaps. If --space-lg or .nav-left's
+      // gap diverges in the future, the fit math must follow.
+      const navLeftGap = parseFloat(getComputedStyle(navLeft).columnGap ||
+                                    getComputedStyle(navLeft).gap || '0') || 0;
+      // #1105 MINOR 1: compute the More-button reserve from its actual
+      // rendered width on first measure, instead of a hard-coded 70px
+      // fallback. Cached so we don't re-measure (offsetWidth is 0 when
+      // display:none; we capture the value the first time it's visible).
+      function fits() {
+        const visibleLinks = allLinks.filter(a => !a.classList.contains('is-overflow'));
+        let linkW = 0;
+        visibleLinks.forEach(a => { linkW += a.getBoundingClientRect().width; });
+        const linkGapPx = parseFloat(getComputedStyle(linksContainer).columnGap ||
+                                     getComputedStyle(linksContainer).gap || '0') || 0;
+        const linksGap = Math.max(0, visibleLinks.length - 1) * linkGapPx;
+        const brandW = navBrand ? navBrand.getBoundingClientRect().width : 0;
+        // Always reserve space for the More button if anything could
+        // overflow. Measure the live width when visible and cache it
+        // for use when the button is currently hidden (display:none →
+        // getBoundingClientRect() returns 0). MORE_BTN_RESERVE_PX is
+        // the conservative initial fallback used until we get a real
+        // measurement.
+        const moreVis = !navMoreWrap.classList.contains('is-hidden');
+        const liveMoreW = moreVis ? navMoreWrap.getBoundingClientRect().width : 0;
+        if (liveMoreW > 0) cachedMoreW = liveMoreW;
+        const moreW = liveMoreW > 0 ? liveMoreW
+                    : (cachedMoreW > 0 ? cachedMoreW : MORE_BTN_RESERVE_PX);
+        const rightW  = navRightEl.scrollWidth; // intrinsic, ignores clipping
+        const needed  = brandW + navLeftGap + linkW + linksGap + navLeftGap + moreW + navLeftGap + rightW + SAFETY;
+        return needed <= window.innerWidth;
+      }
+      let i = 0;
+      // #1391: rebuild queue here so it reflects the CURRENT active
+      // link (hashchange wakes applyNavPriority, but the queue was
+      // captured at init-time; we need to re-evaluate which link is
+      // active on every run). Cheap — just filters allLinks twice.
+      overflowQueue = buildOverflowQueue();
+      // #1311 floor: protect data-priority="high" links from being
+      // dropped by the greedy fit loop. The bug was that on a non-high
+      // active route (e.g. /#/perf, /#/audio-lab) at ~1101-1200px, the
+      // active-route pill renders wider than other links, fits() keeps
+      // returning false even after every non-high link is in overflow,
+      // and the loop happily walked into the high-priority tail of
+      // overflowQueue and dropped Home/Packets/Map/Live/Nodes too —
+      // leaving the user with just brand + "More ▾" + the active pill.
+      // High-priority links are inline-pinned by contract; if the strip
+      // still doesn't fit at that point, that's a layout issue (e.g.
+      // shrink the active pill, drop nav-stats earlier) — never the
+      // measurer's call to delete primary navigation.
+      //
+      // #1391: also break on .active — buildOverflowQueue already
+      // excludes the active link from the queue, but the break is a
+      // defensive belt for any future code that re-enqueues it.
+      while (!fits() && i < overflowQueue.length) {
+        if (overflowQueue[i].dataset.priority === 'high') break;
+        if (overflowQueue[i].classList.contains('active')) break;
+        overflowQueue[i].classList.add('is-overflow');
+        i++;
+      }
+      // #1139 Bug B: floor the More menu at >=2 items. The greedy
+      // fits() loop above is happy to stop after pushing exactly ONE
+      // link into overflow (commonly "🎵 Lab" at ~1600px viewports), // EMOJI-OK: comment referencing prior nav label
+      // producing a degenerate single-item dropdown. If exactly one
+      // link overflowed, promote one more from the queue so the user
+      // sees a useful menu instead of a one-item fragment. Skip when
+      // nothing overflowed (everything fits inline → More is hidden,
+      // which is the correct UX) and skip when the queue is exhausted.
+      var overflowedCount = allLinks.filter(a => a.classList.contains('is-overflow')).length;
+      if (overflowedCount === 1) {
+        // #1311: respect the high-priority floor here too — if the only
+        // remaining queue item is a high-priority link, do NOT promote
+        // it just to satisfy the >=2 More-menu floor. A degenerate
+        // 1-item dropdown is a smaller UX paper-cut than nuking a
+        // primary nav link.
+        if (i < overflowQueue.length && overflowQueue[i].dataset.priority !== 'high' && !overflowQueue[i].classList.contains('active')) {
+          overflowQueue[i].classList.add('is-overflow');
+          i++;
+        } else {
+          // Defensive: queue exhausted with exactly 1 overflowed link
+          // means we cannot satisfy the >=2 floor (only one promotable
+          // link existed). Surface it loudly instead of silently
+          // shipping the degenerate single-item dropdown the floor
+          // was added to prevent.
+          console.warn('[nav] More menu floor: overflowQueue exhausted with 1 item; cannot enforce >=2 floor');
+        }
+      }
+      rebuildMoreMenu();
+    }
+
+    // Run once on load, again after fonts settle (label widths shift),
+    // and on resize (debounced via rAF).
+    navPriorityFn = applyNavPriority;
+    applyNavPriority();
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(applyNavPriority);
+    }
+    let rafId = 0;
+    window.addEventListener('resize', function() {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(applyNavPriority);
+    });
+    // Re-apply on route change too: the active link gets bigger padding
+    // (background pill), so which links fit can shift between pages.
+    window.addEventListener('hashchange', function() {
+      // Defer so the route handler's class toggles run first.
+      requestAnimationFrame(applyNavPriority);
+    });
+
+    // #1406: position the fixed dropdown relative to the More button on each open.
+    // Required because .nav-more-menu is position:fixed (so it escapes
+    // .nav-more-wrap's layout box and doesn't inflate the parent flex line).
+    function positionMoreMenu() {
+      var wr = navMoreWrap.getBoundingClientRect();
+      navMoreMenu.style.top = (wr.bottom + 4) + 'px';
+      navMoreMenu.style.right = (window.innerWidth - wr.right) + 'px';
+      navMoreMenu.style.left = 'auto';
+    }
+    navMoreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const opening = !navMoreMenu.classList.contains('open');
+      if (opening) positionMoreMenu();
+      navMoreMenu.classList.toggle('open');
+      navMoreBtn.setAttribute('aria-expanded', String(opening));
+      if (opening) {
+        var firstLink = navMoreMenu.querySelector('.nav-link');
+        if (firstLink) firstLink.focus();
+      }
+    });
+    // Re-position on window resize while open.
+    window.addEventListener('resize', () => {
+      if (navMoreMenu.classList.contains('open')) positionMoreMenu();
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (navMoreMenu && navMoreMenu.classList.contains('open')) closeMoreMenu();
+      if (navLinks.classList.contains('open')) closeNav();
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (navLinks.classList.contains('open') &&
+        !navLinks.contains(e.target) &&
+        !hamburger.contains(e.target)) {
+      closeNav();
+    }
+    if (navMoreMenu && navMoreMenu.classList.contains('open') &&
+        !navMoreMenu.contains(e.target) &&
+        !navMoreBtn.contains(e.target)) {
+      closeMoreMenu();
+    }
+  });
+
+  // --- Favorites dropdown ---
+  const favToggle = document.getElementById('favToggle');
+  const favDropdown = document.getElementById('favDropdown');
+  let favOpen = false;
+
+  favToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    favOpen = !favOpen;
+    if (favOpen) {
+      renderFavDropdown();
+      favDropdown.classList.add('open');
+    } else {
+      favDropdown.classList.remove('open');
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (favOpen && !e.target.closest('.nav-fav-wrap')) {
+      favOpen = false;
+      favDropdown.classList.remove('open');
+    }
+  });
+
+  async function renderFavDropdown() {
+    const favs = getFavorites();
+    if (!favs.length) {
+      favDropdown.innerHTML = '<div class="fav-dd-empty">No favorites yet.<br><small>Click the star on any node to add it.</small></div>';
+      return;
+    }
+    favDropdown.innerHTML = '<div class="fav-dd-loading">Loading...</div>';
+    const items = await Promise.all(favs.map(async (pk) => {
+      try {
+        const h = await api('/nodes/' + pk + '/health', { ttl: CLIENT_TTL.nodeHealth });
+        const age = h.stats.lastHeard ? Date.now() - new Date(h.stats.lastHeard).getTime() : null;
+        const statusCls = age === null ? 'status-err' : age < HEALTH_THRESHOLDS.nodeDegradedMs ? 'status-ok' : age < HEALTH_THRESHOLDS.nodeSilentMs ? 'status-warn' : 'status-err';
+        const statusLabel = age === null ? 'unknown' : age < HEALTH_THRESHOLDS.nodeDegradedMs ? 'healthy' : age < HEALTH_THRESHOLDS.nodeSilentMs ? 'degraded' : 'silent';
+        return '<a href="#/nodes/' + pk + '" class="fav-dd-item" data-key="' + pk + '">'
+          + '<span class="fav-dd-status ' + statusCls + '" title="' + statusLabel + '" aria-label="' + statusLabel + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>'
+          + '<span class="fav-dd-name">' + (h.node.name || truncate(pk, 12)) + '</span>'
+          + '<span class="fav-dd-meta">' + (h.stats.lastHeard ? timeAgo(h.stats.lastHeard) : 'never') + '</span>'
+          + favStar(pk, 'fav-dd-star')
+          + '</a>';
+      } catch {
+        return '<a href="#/nodes/' + pk + '" class="fav-dd-item" data-key="' + pk + '">'
+          + '<span class="fav-dd-status status-muted" title="not found" aria-label="not found"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg></span>'
+          + '<span class="fav-dd-name">' + truncate(pk, 16) + '</span>'
+          + '<span class="fav-dd-meta">not found</span>'
+          + favStar(pk, 'fav-dd-star')
+          + '</a>';
+      }
+    }));
+    // Footer action, separated from the favorites list by a top border. It is
+    // deliberately not a favorite row (no star), so it carries no data-key the
+    // star handler would act on.
+    favDropdown.innerHTML = items.join('')
+      + '<a href="#/analytics?tab=my-repeaters" class="fav-dd-item" style="border-top:1px solid var(--border)">'
+      + '<span class="fav-dd-status"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-line"/></svg></span>'
+      + '<span class="fav-dd-name">Monitor my repeaters</span>'
+      + '<span class="fav-dd-meta"></span>'
+      + '</a>';
+    bindFavStars(favDropdown, () => renderFavDropdown());
+    // Close dropdown on link click
+    favDropdown.querySelectorAll('.fav-dd-item').forEach(a => {
+      a.addEventListener('click', (e) => {
+        if (e.target.closest('.fav-star')) { e.preventDefault(); return; }
+        favOpen = false;
+        favDropdown.classList.remove('open');
+      });
+    });
+  }
+
+  // --- Search ---
+  const searchToggle = document.getElementById('searchToggle');
+  const searchOverlay = document.getElementById('searchOverlay');
+  const searchInput = document.getElementById('searchInput');
+  const searchResults = document.getElementById('searchResults');
+  let searchTimeout = null;
+
+  searchToggle.addEventListener('click', () => {
+    searchOverlay.classList.toggle('hidden');
+    if (!searchOverlay.classList.contains('hidden')) {
+      searchInput.value = '';
+      searchResults.innerHTML = '';
+      searchInput.focus();
+    }
+  });
+  searchOverlay.addEventListener('click', (e) => {
+    if (e.target === searchOverlay) searchOverlay.classList.add('hidden');
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      e.preventDefault();
+      searchOverlay.classList.remove('hidden');
+      searchInput.value = '';
+      searchResults.innerHTML = '';
+      searchInput.focus();
+    }
+    if (e.key === 'Escape') searchOverlay.classList.add('hidden');
+  });
+
+  searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimeout);
+    const q = searchInput.value.trim();
+    if (!q) { searchResults.innerHTML = ''; return; }
+    searchTimeout = setTimeout(async () => {
+      try {
+        const [packets, nodes, channels] = await Promise.all([
+          fetch('/api/packets?limit=5&hash=' + encodeURIComponent(q)).then(r => r.json()).catch(() => ({ packets: [] })),
+          fetch('/api/nodes?search=' + encodeURIComponent(q)).then(r => r.json()).catch(() => []),
+          fetch('/api/channels').then(r => r.json()).catch(() => [])
+        ]);
+        let html = '';
+        const pktList = packets.packets || packets;
+        if (Array.isArray(pktList)) {
+          for (const p of pktList.slice(0, 5)) {
+            html += `<div class="search-result-item" tabindex="0" role="option" data-href="#/packets/${p.packet_hash || p.hash || p.id}">
+              <span class="search-result-type">Packet</span>${truncate(p.packet_hash || '', 16)} — ${payloadTypeName(p.payload_type)}</div>`;
+          }
+        }
+        const nodeList = Array.isArray(nodes) ? nodes : (nodes.nodes || []);
+        for (const n of nodeList.slice(0, 5)) {
+          if (n.name && n.name.toLowerCase().includes(q.toLowerCase())) {
+            html += `<div class="search-result-item" tabindex="0" role="option" data-href="#/nodes/${n.public_key}">
+              <span class="search-result-type">Node</span>${escapeHtml(n.name)} — ${truncate(n.public_key || '', 16)}</div>`;
+          }
+        }
+        const chList = Array.isArray(channels) ? channels : [];
+        for (const c of chList) {
+          if (c.name && c.name.toLowerCase().includes(q.toLowerCase())) {
+            html += `<div class="search-result-item" tabindex="0" role="option" data-href="#/channels/${c.channel_hash}">
+              <span class="search-result-type">Channel</span>${escapeHtml(c.name)}</div>`;
+          }
+        }
+        if (!html) html = '<div class="search-no-results">No results found</div>';
+        searchResults.innerHTML = html;
+      } catch { searchResults.innerHTML = '<div class="search-no-results">Search error</div>'; }
+    }, 300);
+  });
+
+  // #208 — Search results keyboard: click, Enter/Space, arrow-key navigation
+  function activateSearchItem(item) {
+    if (!item || !item.dataset.href) return;
+    location.hash = item.dataset.href;
+    searchOverlay.classList.add('hidden');
+  }
+  searchResults.addEventListener('click', (e) => {
+    activateSearchItem(e.target.closest('.search-result-item'));
+  });
+  searchResults.addEventListener('keydown', (e) => {
+    const item = e.target.closest('.search-result-item');
+    if (!item) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      activateSearchItem(item);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = item.nextElementSibling;
+      if (next && next.classList.contains('search-result-item')) next.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prev = item.previousElementSibling;
+      if (prev && prev.classList.contains('search-result-item')) prev.focus();
+      else searchInput.focus();
+    }
+  });
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const first = searchResults.querySelector('.search-result-item');
+      if (first) first.focus();
+    }
+  });
+
+  // --- Login ---
+  // (removed — no auth yet)
+
+  // --- Nav Stats ---
+  async function updateNavStats() {
+    try {
+      const stats = await api('/stats', { ttl: CLIENT_TTL.stats });
+      const el = document.getElementById('navStats');
+      if (el) {
+        el.innerHTML = `<span class="stat-val">${stats.totalPackets}</span> pkts · <span class="stat-val">${stats.totalNodes}</span> nodes · <span class="stat-val">${stats.totalObservers}</span> obs`;
+        el.querySelectorAll('.stat-val').forEach(s => s.classList.add('updated'));
+        setTimeout(() => { el.querySelectorAll('.stat-val').forEach(s => s.classList.remove('updated')); }, 600);
+        if (navPriorityFn) requestAnimationFrame(navPriorityFn);
+      }
+    } catch {}
+  }
+  updateNavStats();
+  setInterval(updateNavStats, 15000);
+  debouncedOnWS(function () { updateNavStats(); });
+
+  // --- Theme Customization ---
+  // Fetch theme config and apply via customizer v2 pipeline
+  fetch('/api/config/theme', { cache: 'no-store' }).then(r => r.json()).then(cfg => {
+    // Normalize timestamp defaults
+    cfg = cfg || {};
+    if (!cfg.timestamps) cfg.timestamps = {};
+    const tsCfg = cfg.timestamps;
+    if (tsCfg.defaultMode !== 'absolute' && tsCfg.defaultMode !== 'ago') tsCfg.defaultMode = 'ago';
+    if (tsCfg.timezone !== 'utc' && tsCfg.timezone !== 'local') tsCfg.timezone = 'local';
+    if (tsCfg.formatPreset !== 'iso' && tsCfg.formatPreset !== 'iso-seconds' && tsCfg.formatPreset !== 'locale') tsCfg.formatPreset = 'iso';
+    if (typeof tsCfg.customFormat !== 'string') tsCfg.customFormat = '';
+    tsCfg.allowCustomFormat = tsCfg.allowCustomFormat === true;
+
+    // Customizer v2: set server defaults and run full pipeline
+    // (reads localStorage overrides → merges → sets SITE_CONFIG → applies CSS → dispatches theme-changed)
+    if (window._customizerV2) {
+      window._customizerV2.init(cfg);
+    } else {
+      // Fallback if customize-v2.js didn't load
+      window.SITE_CONFIG = cfg;
+    }
+  }).catch(() => {
+    window.SITE_CONFIG = { timestamps: { defaultMode: 'ago', timezone: 'local', formatPreset: 'iso', customFormat: '', allowCustomFormat: false } };
+    if (window._customizerV2) window._customizerV2.init(window.SITE_CONFIG);
+  });
+
+  // Navigate immediately — don't gate data-fetching pages on cosmetic theme fetch
+  if (!location.hash || location.hash === '#/') location.hash = '#/home';
+  else navigate();
+});
+
+/**
+ * Reusable ARIA tab-bar initialiser.
+ * Adds role="tablist" to container, role="tab" + aria-selected to each button,
+ * and arrow-key navigation between tabs.
+ * @param {HTMLElement} container - the tab bar element
+ * @param {Function} [onChange] - optional callback(activeBtn) on tab change
+ */
+function initTabBar(container, onChange) {
+  if (!container || container.getAttribute('role') === 'tablist') return;
+  container.setAttribute('role', 'tablist');
+  const tabs = Array.from(container.querySelectorAll('button, [data-tab], [data-obs]'));
+  tabs.forEach(btn => {
+    btn.setAttribute('role', 'tab');
+    const isActive = btn.classList.contains('active');
+    btn.setAttribute('aria-selected', String(isActive));
+    btn.setAttribute('tabindex', isActive ? '0' : '-1');
+    // Link to panel if aria-controls target exists
+    const panelId = btn.dataset.tab || btn.dataset.obs;
+    if (panelId && document.getElementById(panelId)) {
+      btn.setAttribute('aria-controls', panelId);
+    }
+  });
+  container.addEventListener('click', (e) => {
+    const btn = e.target.closest('[role="tab"]');
+    if (!btn || !container.contains(btn)) return;
+    tabs.forEach(b => { b.setAttribute('aria-selected', 'false'); b.setAttribute('tabindex', '-1'); });
+    btn.setAttribute('aria-selected', 'true');
+    btn.setAttribute('tabindex', '0');
+    if (onChange) onChange(btn);
+  });
+  container.addEventListener('keydown', (e) => {
+    const btn = e.target.closest('[role="tab"]');
+    if (!btn) return;
+    let idx = tabs.indexOf(btn), next = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    tabs.forEach(b => { b.setAttribute('aria-selected', 'false'); b.setAttribute('tabindex', '-1'); });
+    tabs[next].setAttribute('aria-selected', 'true');
+    tabs[next].setAttribute('tabindex', '0');
+    tabs[next].focus();
+    tabs[next].click();
+  });
+}
+
+/**
+ * Make table columns resizable with drag handles. Widths saved to localStorage.
+ * Call after table is in DOM. Re-call safe (idempotent per table).
+ * @param {string} tableSelector - CSS selector for the table
+ * @param {string} storageKey - localStorage key for persisted widths
+ */
+function makeColumnsResizable(tableSelector, storageKey) {
+  const table = document.querySelector(tableSelector);
+  if (!table) return;
+  const thead = table.querySelector('thead');
+  if (!thead) return;
+  const ths = Array.from(thead.querySelectorAll('tr:first-child th'));
+  if (ths.length < 2) return;
+
+  if (table.dataset.resizable) return;
+  table.dataset.resizable = '1';
+  table.style.tableLayout = 'fixed';
+
+  const containerW = table.parentElement.clientWidth;
+  const saved = localStorage.getItem(storageKey);
+  let widths;
+
+  if (saved) {
+    try { widths = JSON.parse(saved); } catch { widths = null; }
+    // Validate: must be array of correct length with values summing to ~100 (percentages)
+    if (widths && Array.isArray(widths) && widths.length === ths.length) {
+      const sum = widths.reduce((s, w) => s + w, 0);
+      if (sum > 90 && sum < 110) {
+        // Saved percentages — apply directly
+        table.style.tableLayout = 'fixed';
+        table.style.width = '100%';
+        ths.forEach((th, i) => { th.style.width = widths[i] + '%'; });
+        // Skip measurement, jump to adding handles
+        addResizeHandles();
+        return;
+      }
+    }
+    widths = null; // Force remeasure
+  }
+
+  if (!widths) {
+    // Measure actual max content width per column by scanning visible rows
+    const tbody = table.querySelector('tbody');
+    const rows = tbody ? Array.from(tbody.querySelectorAll('tr')).slice(0, 30) : [];
+
+    // Temporarily set auto layout to measure
+    table.style.tableLayout = 'auto';
+    table.style.width = 'auto';
+    // Remove nowrap temporarily so we get true content width
+    const cells = table.querySelectorAll('td, th');
+    cells.forEach(c => { c.dataset.origWs = c.style.whiteSpace || ''; c.style.whiteSpace = 'nowrap'; });
+
+    // Measure each column's max content width across header + rows
+    widths = ths.map((th, i) => {
+      let maxW = th.scrollWidth;
+      rows.forEach(row => {
+        const td = row.children[i];
+        if (td) maxW = Math.max(maxW, td.scrollWidth);
+      });
+      return maxW + 4; // small padding buffer
+    });
+
+    cells.forEach(c => { c.style.whiteSpace = c.dataset.origWs || ''; delete c.dataset.origWs; });
+  }
+
+  // Now fit to container: if total > container, squish widest first
+  const totalNeeded = widths.reduce((s, w) => s + w, 0);
+  const finalWidths = [...widths];
+
+  if (totalNeeded > containerW) {
+    let excess = totalNeeded - containerW;
+    const MIN_COL = 28;
+    // Iteratively shave from widest columns
+    while (excess > 0) {
+      // Find current max width
+      const maxW = Math.max(...finalWidths);
+      if (maxW <= MIN_COL) break;
+      // Find second-max to know our target
+      const sorted = [...new Set(finalWidths)].sort((a, b) => b - a);
+      const target = sorted.length > 1 ? Math.max(sorted[1], MIN_COL) : MIN_COL;
+      // How many columns are at maxW?
+      const atMax = finalWidths.filter(w => w >= maxW).length;
+      const canShavePerCol = maxW - target;
+      const neededPerCol = Math.ceil(excess / atMax);
+      const shavePerCol = Math.min(canShavePerCol, neededPerCol);
+
+      for (let i = 0; i < finalWidths.length; i++) {
+        if (finalWidths[i] >= maxW) {
+          const shave = Math.min(shavePerCol, excess);
+          finalWidths[i] -= shave;
+          excess -= shave;
+          if (excess <= 0) break;
+        }
+      }
+    }
+  } else if (totalNeeded < containerW) {
+    // Give surplus to the 2 widest columns (content-heavy ones)
+    const surplus = containerW - totalNeeded;
+    const indexed = finalWidths.map((w, i) => ({ w, i })).sort((a, b) => b.w - a.w);
+    const topN = indexed.slice(0, Math.min(2, indexed.length));
+    const topTotal = topN.reduce((s, x) => s + x.w, 0);
+    topN.forEach(x => { finalWidths[x.i] += Math.round(surplus * (x.w / topTotal)); });
+  }
+
+  table.style.width = '100%';
+  const totalFinal = finalWidths.reduce((s, w) => s + w, 0);
+  ths.forEach((th, i) => { th.style.width = (finalWidths[i] / totalFinal * 100) + '%'; });
+
+  addResizeHandles();
+
+  function addResizeHandles() {
+  // Add resize handles
+  ths.forEach((th, i) => {
+    if (i === ths.length - 1) return;
+    const handle = document.createElement('div');
+    handle.className = 'col-resize-handle';
+    handle.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startW = th.offsetWidth;
+      const startTableW = table.offsetWidth;
+      handle.classList.add('active');
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      function onMove(e2) {
+        const dx = e2.clientX - startX;
+        const newW = Math.max(50, startW + dx);
+        const delta = newW - th.offsetWidth;
+        if (delta === 0) return;
+        // Steal/give space from columns to the right, proportionally
+        const rightThs = ths.slice(i + 1);
+        const rightWidths = rightThs.map(t => t.offsetWidth);
+        const rightTotal = rightWidths.reduce((s, w) => s + w, 0);
+        if (rightTotal - delta < rightThs.length * 50) return; // can't squeeze below 50px each
+        th.style.width = newW + 'px';
+        const scale = (rightTotal - delta) / rightTotal;
+        rightThs.forEach(t => { t.style.width = Math.max(50, t.offsetWidth * scale) + 'px'; });
+      }
+      function onUp() {
+        handle.classList.remove('active');
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        // Save as percentages
+        const tableW = table.offsetWidth;
+        const ws = ths.map(t => (t.offsetWidth / tableW * 100));
+        localStorage.setItem(storageKey, JSON.stringify(ws));
+        // Re-apply as percentages
+        ths.forEach((t, j) => { t.style.width = ws[j] + '%'; });
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      }
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+    th.appendChild(handle);
+  });
+  } // end addResizeHandles
+}
