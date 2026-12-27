@@ -5,14 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/nodes"
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
@@ -209,7 +210,7 @@ func TestExtractObserverMeta(t *testing.T) {
 		"uptime_secs":      86400.0,
 		"noise_floor":      -115.5,
 	}
-	meta := extractObserverMeta(msg)
+	meta := observers.MetaFromStatus(msg)
 	if meta == nil {
 		t.Fatal("expected non-nil meta")
 	}
@@ -239,13 +240,13 @@ func TestExtractObserverMeta(t *testing.T) {
 	msg2 := map[string]interface{}{
 		"battery_mv": 3500.7,
 	}
-	meta2 := extractObserverMeta(msg2)
+	meta2 := observers.MetaFromStatus(msg2)
 	if meta2 == nil || meta2.BatteryMv == nil || *meta2.BatteryMv != 3501 {
 		t.Errorf("battery_mv rounding: got %v, want 3501", meta2)
 	}
 
 	// Empty message → nil
-	meta3 := extractObserverMeta(map[string]interface{}{})
+	meta3 := observers.MetaFromStatus(map[string]interface{}{})
 	if meta3 != nil {
 		t.Errorf("expected nil for empty message, got %v", meta3)
 	}
@@ -255,7 +256,7 @@ func TestExtractObserverMeta(t *testing.T) {
 		"firmware":       "v9.9.9",
 		"client_version": "3.0.0",
 	}
-	meta4 := extractObserverMeta(msg4)
+	meta4 := observers.MetaFromStatus(msg4)
 	if meta4 == nil || meta4.Firmware == nil || *meta4.Firmware != "v9.9.9" {
 		t.Errorf("Firmware=%v, want v9.9.9", meta4)
 	}
@@ -271,7 +272,7 @@ func TestExtractObserverMeta(t *testing.T) {
 		"client_version":   "1.0.0-legacy",
 		"clientVersion":    "2.0.0-canonical",
 	}
-	meta5 := extractObserverMeta(msg5)
+	meta5 := observers.MetaFromStatus(msg5)
 	if meta5 == nil {
 		t.Fatal("expected non-nil meta for dual-key payload")
 	}
@@ -1169,7 +1170,7 @@ func TestExtractObserverMetaNestedStats(t *testing.T) {
 			"noise_floor": -110.0,
 		},
 	}
-	meta := extractObserverMeta(msg)
+	meta := observers.MetaFromStatus(msg)
 	if meta == nil {
 		t.Fatal("expected non-nil meta")
 	}
@@ -1200,7 +1201,7 @@ func TestExtractObserverMetaNestedStatsPrecedence(t *testing.T) {
 			"noise_floor": -110.5, // nested (correct)
 		},
 	}
-	meta := extractObserverMeta(msg)
+	meta := observers.MetaFromStatus(msg)
 	if meta == nil {
 		t.Fatal("expected non-nil meta")
 	}
@@ -1219,7 +1220,7 @@ func TestExtractObserverMetaFlatFallback(t *testing.T) {
 		"uptime_secs": 86400.0,
 		"noise_floor": -115.5,
 	}
-	meta := extractObserverMeta(msg)
+	meta := observers.MetaFromStatus(msg)
 	if meta == nil {
 		t.Fatal("expected non-nil meta for flat structure")
 	}
@@ -1240,7 +1241,7 @@ func TestExtractObserverMetaEmptyStats(t *testing.T) {
 		"model": "T-Beam",
 		"stats": map[string]interface{}{},
 	}
-	meta := extractObserverMeta(msg)
+	meta := observers.MetaFromStatus(msg)
 	if meta == nil {
 		t.Fatal("expected non-nil meta (model is present)")
 	}
@@ -1258,7 +1259,7 @@ func TestExtractObserverMetaStatsNotAMap(t *testing.T) {
 		"stats":      "invalid",
 		"battery_mv": 3700.0,
 	}
-	meta := extractObserverMeta(msg)
+	meta := observers.MetaFromStatus(msg)
 	if meta == nil {
 		t.Fatal("expected non-nil meta")
 	}
@@ -1274,7 +1275,7 @@ func TestExtractObserverMetaNoiseFloorFloat(t *testing.T) {
 			"noise_floor": -108.75,
 		},
 	}
-	meta := extractObserverMeta(msg)
+	meta := observers.MetaFromStatus(msg)
 	if meta == nil {
 		t.Fatal("expected non-nil meta")
 	}
@@ -1292,7 +1293,7 @@ func TestExtractObserverMetaNestedNilSkipsTopLevel(t *testing.T) {
 			"battery_mv": nil,
 		},
 	}
-	meta := extractObserverMeta(msg)
+	meta := observers.MetaFromStatus(msg)
 	if meta != nil && meta.BatteryMv != nil {
 		t.Error("nested nil should suppress top-level fallback")
 	}
@@ -1533,7 +1534,7 @@ func TestExtractObserverMetaNewFields(t *testing.T) {
 			"recv_errors": 3.0,
 		},
 	}
-	meta := extractObserverMeta(msg)
+	meta := observers.MetaFromStatus(msg)
 	if meta == nil {
 		t.Fatal("expected non-nil meta")
 	}

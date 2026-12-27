@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/payload"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -23,12 +24,12 @@ func handleClientRfSample(ctx context.Context, store *Store, tag, rxPubkey strin
 	if !ok {
 		return // a sample without a position is not a map point
 	}
-	lat, latOK := toFloat64(gps["lat"])
-	lon, lonOK := toFloat64(gps["lon"])
+	lat, latOK := payload.Float(gps["lat"])
+	lon, lonOK := payload.Float(gps["lon"])
 	if !latOK || !lonOK || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
 		return
 	}
-	uptime, uptimeOK := toFloat64(msg["uptime_secs"])
+	uptime, uptimeOK := payload.Float(msg["uptime_secs"])
 	if !uptimeOK {
 		// uptime_secs is the only reboot/wrap detector the delta query has. A
 		// missing value would silently default to 0, making every future sample
@@ -50,7 +51,7 @@ func handleClientRfSample(ctx context.Context, store *Store, tag, rxPubkey strin
 		Lat:        lat, Lon: lon,
 		UptimeSecs: int64(uptime),
 	}
-	if acc, ok := toFloat64(gps["acc_m"]); ok {
+	if acc, ok := payload.Float(gps["acc_m"]); ok {
 		o.PosAccM = &acc
 	}
 	if v, ok := msg["stationary"].(bool); ok {
@@ -83,7 +84,7 @@ func handleClientRfSample(ctx context.Context, store *Store, tag, rxPubkey strin
 // optInt / optInt64 / optFloat return nil when the key is absent, so a missing
 // counter becomes SQL NULL rather than a misleading zero.
 func optInt(m map[string]interface{}, k string) *int {
-	if f, ok := toFloat64(m[k]); ok {
+	if f, ok := payload.Float(m[k]); ok {
 		v := int(f)
 		return &v
 	}
@@ -91,7 +92,7 @@ func optInt(m map[string]interface{}, k string) *int {
 }
 
 func optInt64(m map[string]interface{}, k string) *int64 {
-	if f, ok := toFloat64(m[k]); ok {
+	if f, ok := payload.Float(m[k]); ok {
 		v := int64(f)
 		return &v
 	}
@@ -99,7 +100,7 @@ func optInt64(m map[string]interface{}, k string) *int64 {
 }
 
 func optFloat(m map[string]interface{}, k string) *float64 {
-	if f, ok := toFloat64(m[k]); ok {
+	if f, ok := payload.Float(m[k]); ok {
 		return &f
 	}
 	return nil

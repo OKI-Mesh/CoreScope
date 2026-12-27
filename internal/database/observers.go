@@ -72,6 +72,7 @@ func (db *DB) CreateOrUpdateObserver(ctx context.Context, o observers.Input) (in
 		Iata:          toPgTextIfNotEmpty(types.NewIATA(o.IATA).String()),
 		LastSeen:      o.LastSeen,
 		IngestNow:     o.IngestNow,
+		FromStatus:    o.FromStatus,
 		Model:         toPgTextPtr(meta.Model),
 		Firmware:      toPgTextPtr(meta.Firmware),
 		ClientVersion: toPgTextPtr(meta.ClientVersion),

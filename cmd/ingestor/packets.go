@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
+
 	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
-	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
@@ -59,6 +60,7 @@ func BuildPacketData(msg *MQTTPacketMessage, decoded *decoder.DecodedPacket, obs
 		PathJSON:         pathJSON,
 		DecodedJSON:      decoder.PayloadJSON(&decoded.Payload),
 		ChannelEncrypted: false,
+		DecodeError:      decoded.Payload.Error,
 	}
 
 	// Populate channel_hash for fast channel queries (#762)
@@ -122,4 +124,17 @@ type PacketData struct {
 	FromPubkey        string        // pubkey of the originating node, for exact-match attribution (#1143)
 	Advert            *nodes.Input
 	ChannelEncrypted  bool
+	DecodeError       string // the decoder's structural error for this frame; "" when it decoded
+}
+
+// HopsTransmitted reports whether the nodes on this observation's path have
+// transmitted the frame, which is what makes a hop evidence that the node is
+// alive. On a flood route every forwarder appends its own hash, so each hop
+// has sent it. On a direct route the hops are still to come, and a TRACE
+// carries the route it was asked to take, so neither says anything about a
+// node being awake. A frame the decoder rejected cannot be told apart from one
+// corrupted in transit, whose path bytes are payload bytes, so it is no
+// evidence either.
+func (p *PacketData) HopsTransmitted() bool {
+	return p.RouteType.IsFlood() && packetpath.PathBytesAreHops(p.PayloadType) && p.DecodeError == ""
 }

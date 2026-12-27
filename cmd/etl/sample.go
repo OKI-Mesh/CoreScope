@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/lora"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/jackc/pgx/v5"
@@ -315,8 +316,11 @@ func sampleObservations(ctx context.Context, src *Source, tx pgx.Tx) (diffs []st
 			}
 		}
 
-		expected := []any{transmissionID, observer, ptr(direction.String, direction.Valid), ptr(snr.Float64, snr.Valid),
-			ptr(rssi.Float64, rssi.Valid), ptr(score.Float64, score.Valid), pathHash, time.Unix(timestamp, 0).UTC(), []string(hops), hopNodes, frame}
+		// The load stores the measured signal, so that is what the source row must
+		// match.
+		measured := lora.Signal{SNR: ptr(snr.Float64, snr.Valid), RSSI: ptr(rssi.Float64, rssi.Valid)}.Measured()
+		expected := []any{transmissionID, observer, ptr(direction.String, direction.Valid), measured.SNR,
+			measured.RSSI, ptr(score.Float64, score.Valid), pathHash, time.Unix(timestamp, 0).UTC(), []string(hops), hopNodes, frame}
 
 		var (
 			targetTx                           int64

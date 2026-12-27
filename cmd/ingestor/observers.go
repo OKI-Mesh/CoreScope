@@ -2,9 +2,10 @@ package main
 
 import (
 	"context"
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 )
 
 // UpsertObserver inserts or updates an observer using the current wall-clock
@@ -22,18 +23,30 @@ func (s *Store) UpsertObserver(ctx context.Context, id string, name *string, iat
 // for that field, preventing offline observers from flashing as Online on
 // reconnect.
 func (s *Store) UpsertObserverAt(ctx context.Context, id string, name *string, iata string, meta *observers.Meta, lastSeen time.Time) error {
+	return s.upsertObserver(ctx, id, name, iata, meta, lastSeen, false)
+}
+
+// UpsertObserverStatusAt is UpsertObserverAt for a live status message: the
+// same write, but it adds 0 to packet_count, because a status message is a sign
+// of life and not a packet. An observer first seen through one starts at 0.
+func (s *Store) UpsertObserverStatusAt(ctx context.Context, id string, name *string, iata string, meta *observers.Meta, lastSeen time.Time) error {
+	return s.upsertObserver(ctx, id, name, iata, meta, lastSeen, true)
+}
+
+func (s *Store) upsertObserver(ctx context.Context, id string, name *string, iata string, meta *observers.Meta, lastSeen time.Time, fromStatus bool) error {
 	ingestNow := time.Now().UTC()
 	if lastSeen.IsZero() {
 		lastSeen = ingestNow
 	}
 
 	_, err := s.db.CreateOrUpdateObserver(ctx, observers.Input{
-		ID:        id,
-		Name:      name,
-		IATA:      iata,
-		Meta:      meta,
-		LastSeen:  lastSeen,
-		IngestNow: ingestNow,
+		ID:         id,
+		Name:       name,
+		IATA:       iata,
+		Meta:       meta,
+		LastSeen:   lastSeen,
+		IngestNow:  ingestNow,
+		FromStatus: fromStatus,
 	})
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)

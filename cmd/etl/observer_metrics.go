@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/lora"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -19,6 +20,7 @@ type metricKey struct {
 // lowercased to match observers.pubkey, and a row whose observer was not loaded
 // is skipped because the foreign key would reject it.
 func loadObserverMetrics(ctx context.Context, src *Source, tx pgx.Tx, observers *LoadedObservers, report *Report) error {
+	report.Add("observer_metrics: noise floor 0 set to no reading", 0) // listed even when it changed nothing
 	known := make(map[string]bool, len(observers.Pubkeys))
 	for _, pubkey := range observers.Pubkeys {
 		known[pubkey] = true
@@ -61,7 +63,7 @@ func loadObserverMetrics(ctx context.Context, src *Source, tx pgx.Tx, observers 
 			}
 			seen[key] = true
 			report.Add("observer_metrics: loaded", 1)
-			return []any{id, *at, ptr(noise.Float64, noise.Valid),
+			return []any{id, *at, noiseFloorReading(report, "observer_metrics", noise),
 				ptr(txAir.Int64, txAir.Valid), ptr(rxAir.Int64, rxAir.Valid), ptr(recvErrors.Int64, recvErrors.Valid),
 				ptr(battery.Int64, battery.Valid), ptr(packetsSent.Int64, packetsSent.Valid), ptr(packetsRecv.Int64, packetsRecv.Valid)}, nil
 		}
@@ -72,4 +74,15 @@ func loadObserverMetrics(ctx context.Context, src *Source, tx pgx.Tx, observers 
 		"recv_errors", "battery_mv", "packets_sent", "packets_recv"}
 	_, err = copyStream(ctx, tx, "observer_metrics", columns, next)
 	return err
+}
+
+// noiseFloorReading returns the stored noise floor, or nil when it was never
+// measured. The firmware reports 0 until its first calibration, which is not a
+// reading, and a real floor of exactly 0 dBm is not possible on these radios.
+func noiseFloorReading(report *Report, table string, floor sql.NullFloat64) *float64 {
+	if floor.Valid && !lora.NoiseFloor(floor.Float64).Measured() {
+		report.Add(table+": noise floor 0 set to no reading", 1)
+		return nil
+	}
+	return ptr(floor.Float64, floor.Valid)
 }

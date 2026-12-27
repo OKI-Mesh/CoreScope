@@ -111,3 +111,69 @@ func TestCreateOrUpdateObserver_StoresABatteryReadingBeyond32Bits_DB(t *testing.
 		t.Errorf("stored battery_mv = %d, want 3000000000", stored)
 	}
 }
+
+func TestCreateOrUpdateObserver_StatusMessagesAddNoPacketCount(t *testing.T) {
+	ctx := t.Context()
+	db := dbtest.New(t)
+	now := time.Now().UTC()
+
+	write := func(fromStatus bool) {
+		t.Helper()
+		if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
+			ID:         "count-obs",
+			LastSeen:   now,
+			IngestNow:  now,
+			FromStatus: fromStatus,
+		}); err != nil {
+			t.Fatalf("CreateOrUpdateObserver(fromStatus=%v): %v", fromStatus, err)
+		}
+	}
+	packetCount := func() int64 {
+		t.Helper()
+		var n int64
+		if err := db.Conn().Pool().QueryRow(ctx, `SELECT packet_count FROM observers WHERE pubkey = 'count-obs'`).Scan(&n); err != nil {
+			t.Fatalf("read packet_count: %v", err)
+		}
+		return n
+	}
+
+	write(true)
+	if got := packetCount(); got != 0 {
+		t.Errorf("observer first seen through a status message: packet_count = %d, want 0", got)
+	}
+	write(false)
+	if got := packetCount(); got != 1 {
+		t.Errorf("after one packet: packet_count = %d, want 1", got)
+	}
+	write(true)
+	write(true)
+	if got := packetCount(); got != 1 {
+		t.Errorf("after two more status messages: packet_count = %d, want 1", got)
+	}
+	write(false)
+	if got := packetCount(); got != 2 {
+		t.Errorf("after a second packet: packet_count = %d, want 2", got)
+	}
+}
+
+func TestCreateOrUpdateObserver_FirstPacketStartsAtOne(t *testing.T) {
+	ctx := t.Context()
+	db := dbtest.New(t)
+	now := time.Now().UTC()
+
+	if _, err := db.CreateOrUpdateObserver(ctx, observers.Input{
+		ID:         "packet-first",
+		LastSeen:   now,
+		IngestNow:  now,
+		FromStatus: false,
+	}); err != nil {
+		t.Fatalf("CreateOrUpdateObserver: %v", err)
+	}
+	var n int64
+	if err := db.Conn().Pool().QueryRow(ctx, `SELECT packet_count FROM observers WHERE pubkey = 'packet-first'`).Scan(&n); err != nil {
+		t.Fatalf("read packet_count: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("observer first seen through a packet: packet_count = %d, want 1", n)
+	}
+}

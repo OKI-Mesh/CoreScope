@@ -56,6 +56,41 @@ func TestResolveNamesAUniquePrefixWithoutAGraph(t *testing.T) {
 	}
 }
 
+func TestUniqueNamesAHopOnlyWhenOneNodeCanBeIt(t *testing.T) {
+	r := neighbors.NewResolver(directory(
+		relay("aa11", 1, nil, nil), relay("bb11", 1, nil, nil), relay("bb22", 1, nil, nil), companion("cc11"),
+	), nil)
+	if got, ok := r.Unique("aa"); !ok || got != key("aa11") {
+		t.Errorf("Unique(aa) = %q, %v, want aa11", got, ok)
+	}
+	if got, ok := r.Unique("bb"); ok || got != "" {
+		t.Errorf("Unique(bb) = %q, %v, want no node: two relays start with bb", got, ok)
+	}
+	if got, ok := r.Unique("bb22"); !ok || got != key("bb22") {
+		t.Errorf("Unique(bb22) = %q, %v, want bb22: a longer prefix separates them", got, ok)
+	}
+	if got, ok := r.Unique("cc"); ok {
+		t.Errorf("Unique(cc) = %q: a companion cannot be a hop", got)
+	}
+	if got, ok := r.Unique("dd"); ok {
+		t.Errorf("Unique(dd) = %q: no node starts with dd", got)
+	}
+}
+
+func TestUniquePubkeysSkipsAmbiguousHopsAndRepeats(t *testing.T) {
+	r := neighbors.NewResolver(directory(
+		relay("aa11", 1, nil, nil), relay("bb11", 1, nil, nil), relay("bb22", 1, nil, nil), relay("dd11", 1, nil, nil),
+	), nil)
+	got := r.UniquePubkeys([]string{"aa", "bb", "dd", "aa11", "ee", "dd"})
+	want := []string{key("aa11"), key("dd11")}
+	if !slices.Equal(got, want) {
+		t.Errorf("UniquePubkeys = %v, want %v: bb is shared, ee is unknown, aa and dd repeat", got, want)
+	}
+	if got := r.UniquePubkeys(nil); len(got) != 0 {
+		t.Errorf("UniquePubkeys(nil) = %v, want none", got)
+	}
+}
+
 func TestResolvePrefersTheCandidateTheGraphConnectsToTheContext(t *testing.T) {
 	list := directory(relay("cc00", 1, nil, nil), relay("bb11", 1, nil, nil), relay("bb22", 1, nil, nil))
 	g := neighbors.NewGraph([]neighbors.Link{

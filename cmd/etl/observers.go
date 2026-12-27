@@ -84,6 +84,7 @@ func readObservers(ctx context.Context, src *Source, report *Report) ([]observer
 		"observers: iata trimmed and upper-cased",
 		"observers: blank iata set to NULL",
 		"observers: iata is not three letters, set to NULL",
+		"observers: noise floor 0 set to no reading",
 	} {
 		report.Add(rule, 0) // list every rule in the report, including the ones that changed nothing
 	}
@@ -160,7 +161,7 @@ func readObservers(ctx context.Context, src *Source, report *Report) ([]observer
 			Radio:             cleanText(report, "observers.radio", id, ptr(radio.String, radio.Valid)),
 			BatteryMv:         ptr(battery.Int64, battery.Valid),
 			UptimeSecs:        ptr(uptime.Int64, uptime.Valid),
-			NoiseFloor:        ptr(noiseFloor.Float64, noiseFloor.Valid),
+			NoiseFloor:        noiseFloorReading(report, "observers", noiseFloor),
 			Inactive:          inactive.Int64 != 0,
 			LastPacketAt:      report.Time("observers.last_packet_at", lastPacketAt),
 			ClockSkewSeconds:  ptr(skewSeconds.Int64, skewSeconds.Valid),

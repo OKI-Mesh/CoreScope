@@ -9,23 +9,24 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/ingestorapi"
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
-	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
-	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"log"
-	"math"
 	"net/http"
 	_ "net/http/pprof"
 	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/ingestorapi"
+	"github.com/OKI-Mesh/CoreScope/internal/mqttsub"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/payload"
+	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
@@ -156,6 +157,7 @@ func main() {
 		// registration across reconnects returns the same state so
 		// counters accumulate across the process lifetime.
 		status := RegisterSourceStatus(tag, source.Broker)
+		subs := &mqttsub.Subscriber{}
 
 		opts.SetOnConnectHandler(func(c mqtt.Client) {
 			log.Printf("MQTT [%s] connected to %s as client %s", tag, source.Broker, opts.ClientID)
@@ -169,19 +171,14 @@ func main() {
 			if len(topics) == 0 {
 				topics = []string{"meshcore/#"}
 			}
-			for _, t := range topics {
-				token := c.Subscribe(t, 0, nil)
-				token.Wait()
-				if token.Error() != nil {
-					log.Printf("MQTT [%s] subscribe error for %s: %v", tag, t, token.Error())
-				} else {
-					log.Printf("MQTT [%s] subscribed to %s", tag, t)
-				}
-			}
+			// A subscription the broker refuses in the SUBACK is retried here; the
+			// retries of the previous connection end first.
+			subs.Start(c, tag, topics)
 		})
 
 		opts.SetConnectionLostHandler(func(c mqtt.Client, err error) {
 			log.Printf("MQTT [%s] disconnected from %s: %v", tag, source.Broker, err)
+			subs.Stop()
 			status.MarkDisconnect(time.Now(), err)
 		})
 
@@ -506,6 +503,13 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 
 	topic := m.Topic()
 	parts := strings.Split(topic, "/")
+	// The region and the observer id are chosen by whoever publishes.
+	if len(parts) > 1 {
+		parts[1] = observers.Reported(parts[1]).IATA()
+	}
+	if len(parts) > 2 {
+		parts[2] = observers.Reported(parts[2]).ID()
+	}
 
 	var msg map[string]interface{}
 	if err := json.Unmarshal(m.Payload(), &msg); err != nil {
@@ -598,12 +602,13 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 	if len(parts) >= 4 && parts[3] == "status" {
 		observerID := parts[2]
 		origin, hasOrigin := msg["origin"].(string)
+		origin = observers.Reported(origin).Text()
 		var name *string
 		if hasOrigin {
 			name = &origin
 		}
 		iata := parts[1]
-		meta := extractObserverMeta(msg)
+		meta := observers.MetaFromStatus(msg)
 		// A replayed status message is the broker handing us the observer's
 		// last published snapshot — it is not evidence the observer is alive
 		// now. Stamping last_seen from it resurrects dead observers, so the
@@ -624,7 +629,8 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 		// observer" — fundamentally an ingest-time question. Passing "" makes
 		// UpsertObserverAt use time.Now(), independent of the envelope timestamp
 		// (which can be stale/skewed even when well-formed). See #1465.
-		if err := store.UpsertObserverAt(ctx, observerID, name, iata, meta, time.Now().UTC()); err != nil {
+		// A status message is not a packet, so it must not count toward packet_count.
+		if err := store.UpsertObserverStatusAt(ctx, observerID, name, iata, meta, time.Now().UTC()); err != nil {
 			log.Printf("MQTT [%s] observer status error: %v", tag, err)
 		}
 		// Insert metrics sample from status message
@@ -717,32 +723,32 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 		}
 		// Parse optional region from JSON payload (#788)
 		if v, ok := msg["region"].(string); ok && v != "" {
-			mqttMsg.Region = v
+			mqttMsg.Region = observers.Reported(v).IATA()
 		}
 		if v, ok := msg["SNR"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				mqttMsg.SNR = &f
 			}
 		} else if v, ok := msg["snr"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				mqttMsg.SNR = &f
 			}
 		}
 		if v, ok := msg["RSSI"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				mqttMsg.RSSI = &f
 			}
 		} else if v, ok := msg["rssi"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				mqttMsg.RSSI = &f
 			}
 		}
 		if v, ok := msg["score"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				mqttMsg.Score = &f
 			}
 		} else if v, ok := msg["Score"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				mqttMsg.Score = &f
 			}
 		}
@@ -752,7 +758,7 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 			mqttMsg.Direction = &v
 		}
 		if v, ok := msg["origin"].(string); ok {
-			mqttMsg.Origin = v
+			mqttMsg.Origin = observers.Reported(v).Text()
 		}
 
 		// For ADVERT packets with known coordinates, enforce geo_filter before
@@ -841,6 +847,7 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 		if observerID != "" {
 			var origin *string
 			if v, ok := msg["origin"].(string); ok {
+				v = observers.Reported(v).Text()
 				origin = &v
 			}
 			// Use effective region: payload > topic > source config (#788)
@@ -903,29 +910,29 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 		var snr, rssi, score *float64
 		var direction *string
 		if v, ok := msg["SNR"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				snr = &f
 			}
 		} else if v, ok := msg["snr"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				snr = &f
 			}
 		}
 		if v, ok := msg["RSSI"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				rssi = &f
 			}
 		} else if v, ok := msg["rssi"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				rssi = &f
 			}
 		}
 		if v, ok := msg["score"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				score = &f
 			}
 		} else if v, ok := msg["Score"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				score = &f
 			}
 		}
@@ -995,29 +1002,29 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 		var snr, rssi, score *float64
 		var direction *string
 		if v, ok := msg["SNR"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				snr = &f
 			}
 		} else if v, ok := msg["snr"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				snr = &f
 			}
 		}
 		if v, ok := msg["RSSI"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				rssi = &f
 			}
 		} else if v, ok := msg["rssi"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				rssi = &f
 			}
 		}
 		if v, ok := msg["score"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				score = &f
 			}
 		} else if v, ok := msg["Score"]; ok {
-			if f, ok := toFloat64(v); ok {
+			if f, ok := payload.Float(v); ok {
 				score = &f
 			}
 		}
@@ -1048,189 +1055,6 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 		log.Print(formatDirectMessageLog(tag, firstNonEmpty(sender, "unknown")))
 		return
 	}
-}
-
-func toFloat64(v interface{}) (float64, bool) {
-	switch n := v.(type) {
-	case float64:
-		return n, true
-	case float32:
-		return float64(n), true
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
-	case string:
-		s := strings.TrimSpace(n)
-		s = stripUnitSuffix(s)
-		f, err := strconv.ParseFloat(s, 64)
-		return f, err == nil
-	case uint:
-		return float64(n), true
-	case uint64:
-		return float64(n), true
-	default:
-		return 0, false
-	}
-}
-
-// unitSuffixes lists common RF/signal unit suffixes to strip before parsing.
-var unitSuffixes = []string{"dBm", "dB", "mW", "km", "mi", "m"}
-
-// stripUnitSuffix removes a trailing unit suffix (case-insensitive) from a
-// numeric string so that values like "-110dBm" can be parsed as float64.
-func stripUnitSuffix(s string) string {
-	lower := strings.ToLower(s)
-	for _, suffix := range unitSuffixes {
-		if strings.HasSuffix(lower, strings.ToLower(suffix)) {
-			return strings.TrimSpace(s[:len(s)-len(suffix)])
-		}
-	}
-	return s
-}
-
-// extractObserverMeta extracts hardware metadata from an MQTT status message.
-// Casts battery_mv and uptime_secs to integers (they're always whole numbers).
-func extractObserverMeta(msg map[string]interface{}) *observers.Meta {
-	meta := &observers.Meta{}
-	hasData := false
-
-	if v, ok := msg["model"].(string); ok && v != "" {
-		meta.Model = &v
-		hasData = true
-	}
-	if v, ok := msg["firmware"].(string); ok && v != "" {
-		meta.Firmware = &v
-		hasData = true
-	}
-	if v, ok := msg["firmware_version"].(string); ok && v != "" {
-		meta.Firmware = &v
-		hasData = true
-	}
-	if v, ok := msg["client_version"].(string); ok && v != "" {
-		meta.ClientVersion = &v
-		hasData = true
-	}
-	if v, ok := msg["clientVersion"].(string); ok && v != "" {
-		meta.ClientVersion = &v
-		hasData = true
-	}
-	if v, ok := msg["radio"].(string); ok && v != "" {
-		meta.Radio = &v
-		hasData = true
-	}
-
-	// Stats fields may be nested under a "stats" object or at top level.
-	// Try nested first, fall back to top-level for backward compatibility.
-	stats, _ := msg["stats"].(map[string]interface{})
-
-	if v := nestedOrTopLevel(stats, msg, "battery_mv"); v != nil {
-		if f, ok := toFloat64(v); ok {
-			iv := int(math.Round(f))
-			meta.BatteryMv = &iv
-			hasData = true
-		}
-	}
-	if v := nestedOrTopLevel(stats, msg, "uptime_secs"); v != nil {
-		if f, ok := toFloat64(v); ok {
-			iv := int64(math.Round(f))
-			meta.UptimeSecs = &iv
-			hasData = true
-		}
-	}
-	if v := nestedOrTopLevel(stats, msg, "noise_floor"); v != nil {
-		if f, ok := toFloat64(v); ok {
-			meta.NoiseFloor = &f
-			hasData = true
-		}
-	}
-	if v := nestedOrTopLevel(stats, msg, "tx_air_secs"); v != nil {
-		if f, ok := toFloat64(v); ok {
-			iv := int(math.Round(f))
-			meta.TxAirSecs = &iv
-			hasData = true
-		}
-	}
-	if v := nestedOrTopLevel(stats, msg, "rx_air_secs"); v != nil {
-		if f, ok := toFloat64(v); ok {
-			iv := int(math.Round(f))
-			meta.RxAirSecs = &iv
-			hasData = true
-		}
-	}
-	if v := nestedOrTopLevel(stats, msg, "recv_errors"); v != nil {
-		if f, ok := toFloat64(v); ok {
-			iv := int(math.Round(f))
-			meta.RecvErrors = &iv
-			hasData = true
-		}
-	}
-	if v := nestedOrTopLevel(stats, msg, "packets_sent"); v != nil {
-		if f, ok := toFloat64(v); ok {
-			iv := int(math.Round(f))
-			meta.PacketsSent = &iv
-			hasData = true
-		}
-	}
-	if v := nestedOrTopLevel(stats, msg, "packets_recv"); v != nil {
-		if f, ok := toFloat64(v); ok {
-			iv := int(math.Round(f))
-			meta.PacketsRecv = &iv
-			hasData = true
-		}
-	}
-
-	// Issue #1290: firmware 1.16 publishes a `repeat` flag at the top
-	// level of the /status JSON (MQTTMessageBuilder.cpp:58 — see
-	// agessaman/MeshCore mqtt-bridge-implementation-flex). Accept
-	// either a boolean or a case-insensitive `on|off|true|false|1|0`
-	// string. Missing field → leave CanRelay nil; the writer preserves
-	// the prior column value (default 1, back-compat).
-	if v, ok := msg["repeat"]; ok && v != nil {
-		switch t := v.(type) {
-		case bool:
-			b := t
-			meta.CanRelay = &b
-			hasData = true
-		case string:
-			s := strings.ToLower(strings.TrimSpace(t))
-			switch s {
-			case "on", "true", "1", "yes":
-				b := true
-				meta.CanRelay = &b
-				hasData = true
-			case "off", "false", "0", "no":
-				b := false
-				meta.CanRelay = &b
-				hasData = true
-			}
-		case float64:
-			b := t != 0
-			meta.CanRelay = &b
-			hasData = true
-		}
-	}
-
-	if !hasData {
-		return nil
-	}
-	return meta
-}
-
-// nestedOrTopLevel looks up a key in the nested map first, then the top-level map.
-func nestedOrTopLevel(nested, toplevel map[string]interface{}, key string) interface{} {
-	if nested != nil {
-		if v, ok := nested[key]; ok {
-			return v
-		}
-	}
-	if v, ok := toplevel[key]; ok {
-		return v
-	}
-	return nil
 }
 
 func firstNonEmpty(vals ...string) string {

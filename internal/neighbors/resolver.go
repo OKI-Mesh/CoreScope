@@ -73,6 +73,37 @@ func (r *Resolver) Resolve(hop string, context []string, tiers Tiers, now time.T
 	return r.among(r.directory.Candidates(hop), context, tiers, now, nil)
 }
 
+// Unique names the node hop stands for only when exactly one node that can be a
+// hop starts with it. It never weighs evidence, so the answer is never a pick
+// between nodes: use it where a wrong node does harm, such as deciding which
+// node was heard transmitting.
+func (r *Resolver) Unique(hop string) (string, bool) {
+	candidates := r.directory.Candidates(hop)
+	if len(candidates) != 1 {
+		return "", false
+	}
+	return strings.ToLower(candidates[0]), true
+}
+
+// UniquePubkeys names the nodes the hops can only be, each once and in the order
+// of their first hop. A hop that several nodes could be is skipped.
+func (r *Resolver) UniquePubkeys(hops []string) []string {
+	pubkeys := make([]string, 0, len(hops))
+	seen := make(map[string]struct{}, len(hops))
+	for _, hop := range hops {
+		pubkey, ok := r.Unique(hop)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[pubkey]; dup {
+			continue
+		}
+		seen[pubkey] = struct{}{}
+		pubkeys = append(pubkeys, pubkey)
+	}
+	return pubkeys
+}
+
 // Among picks from candidates rather than from whatever the prefix matches, for
 // a hop whose candidates were fixed when it was stored. Candidates that cannot be
 // a hop any more are dropped.

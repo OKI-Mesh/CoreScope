@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/payload"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -81,11 +82,11 @@ func handleClientRegions(ctx context.Context, store *Store, cfg *Config, tag, rx
 
 	var latPtr, lonPtr, posAccPtr *float64
 	if gps, ok := msg["gps"].(map[string]interface{}); ok {
-		lat, latOK := toFloat64(gps["lat"])
-		lon, lonOK := toFloat64(gps["lon"])
+		lat, latOK := payload.Float(gps["lat"])
+		lon, lonOK := payload.Float(gps["lon"])
 		if latOK && lonOK && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 {
 			latPtr, lonPtr = &lat, &lon
-			if acc, ok := toFloat64(gps["acc_m"]); ok {
+			if acc, ok := payload.Float(gps["acc_m"]); ok {
 				posAccPtr = &acc
 			}
 		}

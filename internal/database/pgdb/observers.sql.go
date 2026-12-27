@@ -37,34 +37,34 @@ VALUES (
     $3,
     $4::timestamptz,
     $4::timestamptz,
-    1,
-    $5,
+    CASE WHEN $5::boolean THEN 0 ELSE 1 END,
     $6,
     $7,
     $8,
     $9,
     $10,
     $11,
-    COALESCE($12::boolean, true),
-    $12::boolean IS NOT NULL
+    $12,
+    COALESCE($13::boolean, true),
+    $13::boolean IS NOT NULL
 )
 ON CONFLICT (pubkey) DO UPDATE SET
     name           = COALESCE($2, observers.name),
     iata           = COALESCE($3, observers.iata),
     last_seen      = GREATEST(
-                         LEAST(observers.last_seen, $13::timestamptz),
+                         LEAST(observers.last_seen, $14::timestamptz),
                          $4::timestamptz
                      ),
-    packet_count   = observers.packet_count + 1,
-    model          = COALESCE($5, observers.model),
-    firmware       = COALESCE($6, observers.firmware),
-    client_version = COALESCE($7, observers.client_version),
-    radio          = COALESCE($8, observers.radio),
-    battery_mv     = COALESCE($9, observers.battery_mv),
-    uptime_secs    = COALESCE($10, observers.uptime_secs),
-    noise_floor    = COALESCE($11, observers.noise_floor),
-    can_relay      = COALESCE($12::boolean, observers.can_relay),
-    can_relay_seen = CASE WHEN $12::boolean IS NULL
+    packet_count   = observers.packet_count + CASE WHEN $5::boolean THEN 0 ELSE 1 END,
+    model          = COALESCE($6, observers.model),
+    firmware       = COALESCE($7, observers.firmware),
+    client_version = COALESCE($8, observers.client_version),
+    radio          = COALESCE($9, observers.radio),
+    battery_mv     = COALESCE($10, observers.battery_mv),
+    uptime_secs    = COALESCE($11, observers.uptime_secs),
+    noise_floor    = COALESCE($12, observers.noise_floor),
+    can_relay      = COALESCE($13::boolean, observers.can_relay),
+    can_relay_seen = CASE WHEN $13::boolean IS NULL
                           THEN observers.can_relay_seen ELSE true END
     RETURNING id
 `
@@ -74,6 +74,7 @@ type CreateOrUpdateObserverParams struct {
 	Name          pgtype.Text
 	Iata          pgtype.Text
 	LastSeen      time.Time
+	FromStatus    bool
 	Model         pgtype.Text
 	Firmware      pgtype.Text
 	ClientVersion pgtype.Text
@@ -91,6 +92,7 @@ func (q *Queries) CreateOrUpdateObserver(ctx context.Context, arg CreateOrUpdate
 		arg.Name,
 		arg.Iata,
 		arg.LastSeen,
+		arg.FromStatus,
 		arg.Model,
 		arg.Firmware,
 		arg.ClientVersion,

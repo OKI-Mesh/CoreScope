@@ -10,6 +10,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
+	"github.com/OKI-Mesh/CoreScope/internal/payload"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -43,13 +44,13 @@ func handleClientPacket(ctx context.Context, store *Store, cfg *Config, tag, rxP
 	if !ok {
 		return // a client packet without a GPS fix is not coverage; drop
 	}
-	lat, latOK := toFloat64(gps["lat"])
-	lon, lonOK := toFloat64(gps["lon"])
+	lat, latOK := payload.Float(gps["lat"])
+	lon, lonOK := payload.Float(gps["lon"])
 	if !latOK || !lonOK {
 		return
 	}
 	var accPtr *float64
-	if acc, ok := toFloat64(gps["acc_m"]); ok {
+	if acc, ok := payload.Float(gps["acc_m"]); ok {
 		accPtr = &acc
 	}
 
@@ -67,11 +68,11 @@ func handleClientPacket(ctx context.Context, store *Store, cfg *Config, tag, rxP
 	}
 
 	var snrPtr *float64
-	if f, ok := toFloat64(firstPresent(msg, "SNR", "snr")); ok {
+	if f, ok := payload.Float(firstPresent(msg, "SNR", "snr")); ok {
 		snrPtr = &f
 	}
 	var rssiPtr *int
-	if f, ok := toFloat64(firstPresent(msg, "RSSI", "rssi")); ok {
+	if f, ok := payload.Float(firstPresent(msg, "RSSI", "rssi")); ok {
 		v := int(f)
 		rssiPtr = &v
 	}

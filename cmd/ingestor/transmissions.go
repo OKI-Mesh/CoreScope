@@ -9,6 +9,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
+	"github.com/OKI-Mesh/CoreScope/internal/lora"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -68,12 +69,13 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 	// keeps a NULL resolved_pubkey rather than a guess.
 	hops := parsePathArray(data.PathJSON)
 	resolved := hopPubkeys(s.pathResolver().Path(hops, data.FromPubkey, neighbors.AffinityOnly, ingestNow))
+	signal := lora.Signal{SNR: data.SNR, RSSI: data.RSSI}.Measured()
 	obs := transmissions.ObservationInput{
 		TransmissionID: txID,
 		ObserverIdx:    observerIdx,
 		Direction:      data.Direction,
-		SNR:            data.SNR,
-		RSSI:           data.RSSI,
+		SNR:            signal.SNR,
+		RSSI:           signal.RSSI,
 		Score:          data.Score,
 		PathHash:       types.HopList(hops).Hash(),
 		Timestamp:      rxTime,
@@ -92,7 +94,16 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 	if inserted {
 		s.Stats.ObservationsInserted.Add(1)
 	}
-	s.touchRelayNodes(ctx, resolvedPubkeys(resolved), rxTime)
+	// Only a flood frame whose hops have transmitted it says those nodes are
+	// alive: tracing or messaging a switched-off repeater must not keep it
+	// looking recently heard. And only a hop that one node can be names a node
+	// that transmitted: observations.resolved_path above may hold a node picked
+	// by neighbor affinity among several that share the prefix, which is a good
+	// way to draw the path and no proof of who was awake. resolved_path is still
+	// written for every observation.
+	if data.HopsTransmitted() {
+		s.touchRelayNodes(ctx, s.pathResolver().UniquePubkeys(hops), rxTime)
+	}
 
 	return isNew, nil
 }

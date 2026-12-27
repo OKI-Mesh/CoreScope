@@ -14,6 +14,10 @@ type Input struct {
 	Meta      *Meta
 	LastSeen  time.Time // envelope/receive time
 	IngestNow time.Time // wall clock at ingest; caps how far last_seen may advance
+	// FromStatus is true for a live status message. A status message is a sign
+	// of life, not a packet, so it adds 0 to packet_count (an observer first seen
+	// through one starts at 0). The zero value counts one packet.
+	FromStatus bool
 }
 
 // MetadataInput carries a retained status message's metadata. Name has

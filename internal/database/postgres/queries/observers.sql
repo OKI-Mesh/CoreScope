@@ -22,7 +22,7 @@ VALUES (
     sqlc.narg(iata),
     sqlc.arg(last_seen)::timestamptz,
     sqlc.arg(last_seen)::timestamptz,
-    1,
+    CASE WHEN sqlc.arg(from_status)::boolean THEN 0 ELSE 1 END,
     sqlc.narg(model),
     sqlc.narg(firmware),
     sqlc.narg(client_version),
@@ -40,7 +40,7 @@ ON CONFLICT (pubkey) DO UPDATE SET
                          LEAST(observers.last_seen, sqlc.arg(ingest_now)::timestamptz),
                          sqlc.arg(last_seen)::timestamptz
                      ),
-    packet_count   = observers.packet_count + 1,
+    packet_count   = observers.packet_count + CASE WHEN sqlc.arg(from_status)::boolean THEN 0 ELSE 1 END,
     model          = COALESCE(sqlc.narg(model), observers.model),
     firmware       = COALESCE(sqlc.narg(firmware), observers.firmware),
     client_version = COALESCE(sqlc.narg(client_version), observers.client_version),

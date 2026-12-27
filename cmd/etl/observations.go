@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/lora"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/jackc/pgx/v5"
@@ -114,6 +115,14 @@ func unixTimestamp(seconds int64) time.Time {
 // builds a stored row (hop_nodes) is skipped for them.
 func loadObservations(ctx context.Context, src *Source, tx pgx.Tx, nodes *LoadedNodes, observers *LoadedObservers,
 	transmissions *LoadedTransmissions, rollups *Rollups, report *Report) error {
+
+	for _, rule := range []string{
+		"observations: wrapped RSSI converted to dBm",
+		"observations: RSSI 0 set to no reading",
+		"observations: SNR 0 beside RSSI 0 set to no reading",
+	} {
+		report.Add(rule, 0) // list every rule in the report, including the ones that changed nothing
+	}
 
 	rows, err := src.db.QueryContext(ctx, observationsQuery)
 	if err != nil {
@@ -227,7 +236,18 @@ func loadObservations(ctx context.Context, src *Source, tx pgx.Tx, nodes *Loaded
 		}
 		seen[key] = id
 
-		snrValue, rssiValue := ptr(snr.Float64, snr.Valid), ptr(rssi.Float64, rssi.Valid)
+		reported := lora.Signal{SNR: ptr(snr.Float64, snr.Valid), RSSI: ptr(rssi.Float64, rssi.Valid)}
+		if reported.HasWrappedRSSI() {
+			report.Add("observations: wrapped RSSI converted to dBm", 1)
+		}
+		if reported.HasNoRSSIReading() {
+			report.Add("observations: RSSI 0 set to no reading", 1)
+		}
+		if reported.HasNoSNRReading() {
+			report.Add("observations: SNR 0 beside RSSI 0 set to no reading", 1)
+		}
+		measured := reported.Measured()
+		snrValue, rssiValue := measured.SNR, measured.RSSI
 		rollups.AddObservation(entry.bucket, observer, snrValue, rssiValue)
 
 		var storedFrame types.RawFrame

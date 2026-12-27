@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/OKI-Mesh/CoreScope/internal/channel"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 	"github.com/OKI-Mesh/CoreScope/internal/sigvalidate"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -513,6 +514,21 @@ func NormalizeChannelName(name string) string {
 	return name
 }
 
+// channelKeyFitsHash reports whether a channel key (32 hex characters) belongs
+// to a packet whose first payload byte is hash. The firmware keeps only the
+// channels whose hash byte matches (BaseChatMesh::searchChannelsByHash) before
+// it checks the 2-byte MAC. Without that filter a key that does not belong to
+// the packet passes the MAC about once in 65,536 tries, and the packet is
+// stored as decrypted under the wrong channel with random text. A key that is
+// not valid hex of the right length cannot decrypt anything and does not fit.
+func channelKeyFitsHash(keyHex string, hash byte) bool {
+	key, err := hex.DecodeString(keyHex)
+	if err != nil || len(key) != 16 {
+		return false
+	}
+	return channel.ChannelHash(key) == hash
+}
+
 func decodeGrpTxt(buf []byte, channelKeys map[string]string) Payload {
 	if len(buf) < 3 {
 		return Payload{Type: "GRP_TXT", Error: "too short", RawHex: hex.EncodeToString(buf)}
@@ -527,6 +543,9 @@ func decodeGrpTxt(buf []byte, channelKeys map[string]string) Payload {
 	// Match Node.js: only attempt decryption if encrypted data >= 5 bytes (10 hex chars)
 	if hasKeys && len(encryptedData) >= 10 {
 		for name, key := range channelKeys {
+			if !channelKeyFitsHash(key, buf[0]) {
+				continue
+			}
 			result, err := decryptChannelMessage(encryptedData, mac, key)
 			if err != nil {
 				continue
@@ -583,6 +602,9 @@ func decodeGrpData(buf []byte, channelKeys map[string]string) Payload {
 	hasKeys := len(channelKeys) > 0
 	if hasKeys && len(encryptedData) >= 10 {
 		for name, key := range channelKeys {
+			if !channelKeyFitsHash(key, buf[0]) {
+				continue
+			}
 			plain, err := decryptChannelBlock(encryptedData, mac, key)
 			if err != nil {
 				continue

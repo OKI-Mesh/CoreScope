@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 )
 
 // Regression test for #1044: observer metadata (model, firmware, battery_mv,
@@ -28,9 +29,9 @@ func TestStatusMessageMetadataPersisted_Issue1044(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 
-	meta := extractObserverMeta(msg)
+	meta := observers.MetaFromStatus(msg)
 	if meta == nil {
-		t.Fatal("extractObserverMeta returned nil for a payload that contains model/firmware/battery_mv")
+		t.Fatal("MetaFromStatus returned nil for a payload that contains model/firmware/battery_mv")
 	}
 	if meta.Model == nil || *meta.Model != "Heltec V3" {
 		t.Errorf("meta.Model = %v, want \"Heltec V3\"", meta.Model)
