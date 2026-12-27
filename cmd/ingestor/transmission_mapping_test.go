@@ -1,11 +1,12 @@
 package main
 
 import (
-	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
@@ -55,6 +56,9 @@ func TestInsertTransmissionMapsEveryPacketDataField(t *testing.T) {
 			RxTime:    given,
 		},
 		ChannelEncrypted: true,
+		// Not stored: it only decides whether the hops count as having
+		// transmitted the frame, which the relay tests cover.
+		DecodeError: "payload shorter than its type needs",
 	}
 	fixture := reflect.ValueOf(*data)
 	for i := 0; i < fixture.NumField(); i++ {
