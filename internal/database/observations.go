@@ -77,16 +77,20 @@ func (db *DB) InsertObservationWithHops(ctx context.Context, obs transmissions.O
 	return obsID, inserted, nil
 }
 
-// RecordNaiveSkew stamps an observer's clock-skew columns. The count resets
-// to 1 when the previous event is older than 24h before now, otherwise it
-// increments. deltaSec is signed: negative means the observer clock is
+// RecordNaiveSkew stamps an observer's clock-skew columns. The count restarts
+// at 1 on the first event of each UTC day and otherwise increments, so it counts
+// the events of the UTC day of clock_last_naive_at. (An observer that keeps
+// sending zone-less timestamps never goes 24 hours without an event, so a count
+// that restarted only after such a gap was a running total: #2649 measured
+// 3.2 million on one.) deltaSec is signed: negative means the observer clock is
 // behind UTC.
 func (db *DB) RecordNaiveSkew(ctx context.Context, pubkey string, deltaSec int32, now time.Time) error {
+	year, month, day := now.UTC().Date()
 	return db.q.RecordNaiveSkew(ctx, pgdb.RecordNaiveSkewParams{
 		Pubkey:           normalizeKey(pubkey),
 		ClockSkewSeconds: pgtype.Int4{Int32: deltaSec, Valid: true},
 		ClockLastNaiveAt: pgtype.Timestamptz{Time: now, Valid: true},
-		Cutoff:           pgtype.Timestamptz{Time: now.Add(-24 * time.Hour), Valid: true},
+		Cutoff:           pgtype.Timestamptz{Time: time.Date(year, month, day, 0, 0, 0, 0, time.UTC), Valid: true},
 	})
 }
 

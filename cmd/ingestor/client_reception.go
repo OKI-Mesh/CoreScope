@@ -85,7 +85,6 @@ func handleClientPacket(ctx context.Context, store *Store, cfg *Config, tag, rxP
 	ingestedAt := time.Now().UTC()
 	rxAt := rxTime.Truncate(time.Second)            // client_receptions key stays second-resolution
 	rxAtMillis := rxTime.Truncate(time.Millisecond) // keeps distinct forwarder copies apart
-	isAdvert := decoded.Header.PayloadTypeName == "ADVERT"
 
 	if cfg.ClientRxObservationsEnabled() {
 		if obs := buildClientRxObservation(direction, rxPubkey, rawHex, rxAtMillis, ingestedAt, decoded, regionSet, snrPtr, rssiPtr, lat, lon, accPtr); obs != nil {
@@ -97,7 +96,7 @@ func handleClientPacket(ctx context.Context, store *Store, cfg *Config, tag, rxP
 
 	rec, ok := buildClientReception(
 		rxPubkey,
-		direction, decoded.Header.RouteType, decoded.Header.PayloadType, decoded.Path.Hops, decoded.Payload.PubKey, isAdvert,
+		direction, decoded.Header.RouteType, decoded.Header.PayloadType, decoded.Path.Hops, decoded.Payload.SenderKey(),
 		snrPtr, rssiPtr, lat, lon, accPtr, rxAt, ingestedAt,
 	)
 	if !ok {
@@ -158,11 +157,18 @@ func stringField(msg map[string]interface{}, key string) string {
 //   - hops present on a DIRECT route → NOT attributable: direct forwarders
 //     consume the next hop from the FRONT (firmware Mesh.cpp removeSelfFromPath),
 //     so path[len-1] is the route's destination-side end, not who was heard.
-//   - hops empty + isAdvert → the 0-hop advertiser, by its full pubkey.
+//   - hops empty + an advert → the 0-hop advertiser, by its full pubkey.
+//   - hops empty + a CONTROL frame that carries its sender's key (a node-discover
+//     response, which is always a direct zero-hop reception) → the responder, by
+//     the 8-byte prefix a prefix-only request asks for or by its full 32-byte key.
+//     Any other length is refused, not truncated. The reply carries the
+//     responder's own identity, which is stronger than an inferred forwarder, and
+//     the key is gone once the frame is, so a reply not recorded cannot be
+//     backfilled (#2111).
 //   - otherwise → not attributable (ok=false).
 //
 // Returns (heardKey lowercased, keylenBytes, src, ok).
-func deriveHeardKey(direction string, routeType types.RouteType, payloadType types.PayloadType, hops []string, advertPubkey string, isAdvert bool) (string, int, string, bool) {
+func deriveHeardKey(direction string, routeType types.RouteType, payloadType types.PayloadType, hops []string, senderKey string) (string, int, string, bool) {
 	if !strings.EqualFold(direction, "rx") {
 		return "", 0, "", false
 	}
@@ -184,9 +190,12 @@ func deriveHeardKey(direction string, routeType types.RouteType, payloadType typ
 		}
 		return last, keylen, "rxlog", true
 	}
-	if isAdvert && advertPubkey != "" {
-		pk := strings.ToLower(strings.TrimSpace(advertPubkey))
+	pk := strings.ToLower(strings.TrimSpace(senderKey))
+	switch {
+	case payloadType == types.PayloadADVERT && pk != "":
 		return pk, len(pk) / 2, "advert", true
+	case payloadType == types.PayloadCONTROL && (len(pk) == 16 || len(pk) == 64):
+		return pk, len(pk) / 2, "discover", true
 	}
 	return "", 0, "", false
 }
@@ -194,7 +203,7 @@ func deriveHeardKey(direction string, routeType types.RouteType, payloadType typ
 // buildClientReception validates inputs and assembles a ClientReception, or
 // returns ok=false when the packet is not attributable / out of range.
 func buildClientReception(
-	rxPubkey, direction string, routeType types.RouteType, payloadType types.PayloadType, hops []string, advertPubkey string, isAdvert bool,
+	rxPubkey, direction string, routeType types.RouteType, payloadType types.PayloadType, hops []string, senderKey string,
 	snr *float64, rssi *int, lat, lon float64, posAccM *float64, rxAt time.Time, ingestedAt time.Time,
 ) (*types.ClientReception, bool) {
 	if rxPubkey == "" || rxAt.IsZero() {
@@ -203,7 +212,7 @@ func buildClientReception(
 	if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
 		return nil, false
 	}
-	heardKey, keylen, src, ok := deriveHeardKey(direction, routeType, payloadType, hops, advertPubkey, isAdvert)
+	heardKey, keylen, src, ok := deriveHeardKey(direction, routeType, payloadType, hops, senderKey)
 	if !ok {
 		return nil, false
 	}

@@ -123,6 +123,11 @@ relayers:
   destination-side end, NOT the node we heard. Attributing it credits the SNR to the wrong (often
   far-away) node. Only FLOOD routes (0,1) are recorded from a path.
 - Packet **with no path** (0 hops) **and** an advert → record the advertiser's full pubkey.
+- Packet **with no path** (0 hops) **and** a CONTROL node-discover response
+  (`CTL_TYPE_NODE_DISCOVER_RESP`) → record the responder's own key from the payload, `src='discover'`.
+  A prefix-only request (what CoreDrive RX sends) is answered with an 8-byte key, otherwise it is the
+  full 32 bytes; any other length is refused, not truncated. A reply that is not recorded cannot be
+  backfilled: `client_rx_observations` keeps no raw bytes.
 - `direction` must be `rx`. 1-byte (2 hex char) prefixes are excluded (collision-prone, like Reach).
 - The RSSI/SNR belong to the directly-received transmission, so they attach to the recorded node.
 - The rest of the path is discarded for coverage.
@@ -140,8 +145,10 @@ client_receptions(
   UNIQUE(rx_pubkey, heard_key, rx_at))   -- idempotent re-ingest
 ```
 
-`heard_keylen` is 32 for a full pubkey (0-hop advert) or 2/3 for a multibyte prefix. `src` is
-`advert` or `rxlog`. No hex cell is stored — binning is computed server-side from lat/lon.
+`heard_keylen` is 32 for a full pubkey (0-hop advert or discover response), 8 for a discover
+response's prefix, or 2/3 for a multibyte prefix. `src` is `advert`, `rxlog` or `discover`. The
+per-node coverage queries match `heard_key` against four candidates: the full key and its 16, 6 and 4
+hex prefixes. No hex cell is stored — binning is computed server-side from lat/lon.
 
 Indexes: a composite `(heard_key, heard_keylen, lat, lon)` and a `(lat, lon)` index back the coverage
 queries; the per-node query matches a sargable `heard_key IN (pubkey, prefix6, prefix4)` list so the

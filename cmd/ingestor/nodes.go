@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
-	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"fmt"
 	"log"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+
 	"github.com/OKI-Mesh/CoreScope/internal/decoder"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 )
 
 // IncrementAdvertCount increments advert_count for a node by public key.
@@ -108,7 +111,11 @@ func (s *Store) UpdateNodeConfiguredScope(ctx context.Context, pubkey, observer,
 	if pubkey == "" || observer == "" {
 		return nil
 	}
-	return s.db.UpsertNeighborsReportRegions(ctx, pubkey, observer, normalizeScopeList(scope), reportedAt, time.Now().UTC())
+	list := scopes.ConfiguredList(normalizeScopeList(scope))
+	if list.IsTooLong() {
+		return fmt.Errorf("scope list for %.8s is %d bytes, over the %d byte cap", pubkey, len(list.String()), scopes.MaxConfiguredLen)
+	}
+	return s.db.UpsertNeighborsReportRegions(ctx, pubkey, observer, list, reportedAt, time.Now().UTC())
 }
 
 func advertNode(payload *decoder.Payload, at time.Time) *nodes.Input {

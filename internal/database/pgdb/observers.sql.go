@@ -470,6 +470,8 @@ type RecordNaiveSkewParams struct {
 	Pubkey           string
 }
 
+// cutoff is the start of the UTC day of the event: the count restarts on the
+// first event of each UTC day.
 func (q *Queries) RecordNaiveSkew(ctx context.Context, arg RecordNaiveSkewParams) error {
 	_, err := q.db.Exec(ctx, recordNaiveSkew,
 		arg.ClockSkewSeconds,

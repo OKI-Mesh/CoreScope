@@ -90,9 +90,9 @@ func (s *Store) UpsertObserverRetained(ctx context.Context, id string, name *str
 // clock_skew_seconds / clock_skew_count_24h / clock_last_naive_at so the
 // server can surface a ⚠️ chip + banner in the UI.
 //
-// The count is reset to 1 (not incremented) if no event has been recorded in
-// the past 24h, otherwise incremented. deltaSec is signed: negative = observer
-// clock is behind UTC, positive = ahead.
+// The count restarts at 1 on the first event of each UTC day, otherwise it is
+// incremented. deltaSec is signed: negative = observer clock is behind UTC,
+// positive = ahead.
 // TODO: Move out of the store
 func (s *Store) RecordNaiveSkew(ctx context.Context, observerID string, deltaSec int64, now time.Time) error {
 	if observerID == "" {

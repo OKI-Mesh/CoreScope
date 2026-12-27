@@ -3,12 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
@@ -36,6 +37,10 @@ type Store struct {
 	// pubkey -> rxTime of the last last_seen write (#1598). Touched only on the ingest
 	// buffer worker (every InsertTransmission call runs there), so it needs no lock.
 	relayTouched map[string]time.Time
+
+	// shifted remembers recent payloads to spot a frame whose path-length byte
+	// was corrupted (#2569). It has its own lock.
+	shifted *packetpath.ShiftedCopies
 }
 
 // relayTouchDebounce is the minimum interval between two last_seen writes
@@ -69,6 +74,7 @@ func OpenStoreWithInterval(ctx context.Context, connStr string, sampleIntervalSe
 	s := &Store{
 		db:                db,
 		sampleIntervalSec: sampleIntervalSec,
+		shifted:           packetpath.NewShiftedCopies(packetpath.ShiftedCapacity),
 	}
 	return s, nil
 }

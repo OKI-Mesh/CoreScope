@@ -7,6 +7,7 @@ package main
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -264,5 +265,106 @@ func TestNormalizeScopeList(t *testing.T) {
 	once := strings.Join(normalizeScopeList("*,dk,#eu"), ",")
 	if twice := strings.Join(normalizeScopeList(once), ","); twice != once {
 		t.Errorf("not idempotent: %q then %q", once, twice)
+	}
+}
+
+// The /neighbors report is unauthenticated (#2122). A report stamped years ahead
+// must be dropped, or it would be stored once and the newest-wins rule would
+// then reject every genuine later report for the node.
+func TestHandleNeighborsReportDropsAFutureStampedReportAndStillTakesTheNextOne(t *testing.T) {
+	store := openNeighborsStore(t)
+	ctx := t.Context()
+	pk := "cd00000000000000000000000000000000000000000000000000000000000001"
+	seedNode(t, store, pk)
+
+	report := func(stamp time.Time, scopes string) map[string]interface{} {
+		return map[string]interface{}{
+			"timestamp": stamp.Format(time.RFC3339),
+			"neighbors": []interface{}{
+				map[string]interface{}{"pubkey": pk, "scopes": scopes, "status": "responded"},
+			},
+		}
+	}
+
+	handleNeighborsReport(ctx, store, "test", "obs", report(time.Now().UTC().AddDate(5, 0, 0), "forged"))
+	if sc, _ := configuredScope(t, store, pk); sc.Valid {
+		t.Fatalf("configured_scope after a report stamped 5 years ahead = %q, want none", sc.String)
+	}
+
+	genuine := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	handleNeighborsReport(ctx, store, "test", "obs", report(genuine, "de"))
+	sc, at := configuredScope(t, store, pk)
+	if !sc.Valid || sc.String != "#de" {
+		t.Errorf("configured_scope after the genuine report = %v, want #de", sc)
+	}
+	if at == nil || !at.Equal(genuine) {
+		t.Errorf("configured_scope_at = %v, want %v", at, genuine)
+	}
+}
+
+func TestHandleNeighborsReportAcceptsOrdinaryClockSkew(t *testing.T) {
+	store := openNeighborsStore(t)
+	ctx := t.Context()
+	pk := "cd00000000000000000000000000000000000000000000000000000000000002"
+	seedNode(t, store, pk)
+
+	handleNeighborsReport(ctx, store, "test", "obs", map[string]interface{}{
+		"timestamp": time.Now().UTC().Add(2 * time.Minute).Format(time.RFC3339),
+		"neighbors": []interface{}{
+			map[string]interface{}{"pubkey": pk, "scopes": "nl", "status": "responded"},
+		},
+	})
+	if sc, _ := configuredScope(t, store, pk); !sc.Valid || sc.String != "#nl" {
+		t.Errorf("configured_scope for a report 2 minutes ahead = %v, want #nl", sc)
+	}
+}
+
+func TestHandleNeighborsReportDropsKeysThatCannotBeANode(t *testing.T) {
+	store := openNeighborsStore(t)
+	ctx := t.Context()
+	stamp := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+
+	// Only a full key can match a nodes row, and a short prefix or a key of
+	// the wrong length must not write against the node it happens to start.
+	full := "ce00000000000000000000000000000000000000000000000000000000000001"
+	seedNode(t, store, full)
+	handleNeighborsReport(ctx, store, "test", "obs", map[string]interface{}{
+		"timestamp": stamp,
+		"origin_id": full[:62],
+		"self":      map[string]interface{}{"scopes": "forged"},
+		"neighbors": []interface{}{
+			map[string]interface{}{"pubkey": full[:62], "scopes": "forged", "status": "responded"},
+			map[string]interface{}{"pubkey": full + "00", "scopes": "forged", "status": "responded"},
+			map[string]interface{}{"pubkey": strings.Repeat("zz", 32), "scopes": "forged", "status": "responded"},
+		},
+	})
+	if sc, _ := configuredScope(t, store, full); sc.Valid {
+		t.Errorf("configured_scope = %q, want none: no report named the full key", sc.String)
+	}
+}
+
+func TestUpdateNodeConfiguredScopeRefusesAListOverTheCap(t *testing.T) {
+	store := openNeighborsStore(t)
+	ctx := t.Context()
+	pk := "cf00000000000000000000000000000000000000000000000000000000000001"
+	seedNode(t, store, pk)
+	at := time.Now().UTC().Add(-time.Minute)
+
+	names := make([]string, 60)
+	for i := range names {
+		names[i] = fmt.Sprintf("region%02d", i)
+	}
+	if err := store.UpdateNodeConfiguredScope(ctx, pk, "obs-1", strings.Join(names, ","), at); err == nil {
+		t.Fatal("a 60-region list was accepted, want an error")
+	}
+	if sc, _ := configuredScope(t, store, pk); sc.Valid {
+		t.Errorf("configured_scope = %q, want none after a refused list", sc.String)
+	}
+
+	if err := store.UpdateNodeConfiguredScope(ctx, pk, "obs-1", strings.Join(names[:5], ","), at); err != nil {
+		t.Fatalf("a 5-region list: %v", err)
+	}
+	if sc, _ := configuredScope(t, store, pk); !sc.Valid || sc.String != "#region00,#region01,#region02,#region03,#region04" {
+		t.Errorf("configured_scope = %v, want the 5 regions", sc)
 	}
 }

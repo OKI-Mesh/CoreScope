@@ -32,6 +32,12 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 		rxTime = ingestNow
 	}
 
+	// Every copy is recorded, so the clean one is known when a shifted copy
+	// arrives: a frame whose path-length byte over-claimed hops reads the first
+	// bytes of its payload as hops (#2569), and those are no evidence of who
+	// transmitted it.
+	shifted := s.shifted.Observe(data.RawHex, rxTime)
+
 	txID, isNew, err := s.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
 		RawHex:           data.RawHex,
 		Hash:             hash,
@@ -101,7 +107,7 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 	// by neighbor affinity among several that share the prefix, which is a good
 	// way to draw the path and no proof of who was awake. resolved_path is still
 	// written for every observation.
-	if data.HopsTransmitted() {
+	if data.HopsTransmitted() && !shifted {
 		s.touchRelayNodes(ctx, s.pathResolver().UniquePubkeys(hops), rxTime)
 	}
 

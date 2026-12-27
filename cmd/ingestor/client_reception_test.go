@@ -27,35 +27,66 @@ func crI(i int) *int         { return &i }
 
 func TestDeriveHeardKey(t *testing.T) {
 	full := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
-	k, l, src, ok := deriveHeardKey("rx", types.RouteFlood, types.PayloadADVERT, nil, strings.ToUpper(full), true)
+	k, l, src, ok := deriveHeardKey("rx", types.RouteFlood, types.PayloadADVERT, nil, strings.ToUpper(full))
 	if !ok || l != 32 || src != "advert" || k != full {
 		t.Fatalf("0-hop advert: got k=%q l=%d src=%q ok=%v", k, l, src, ok)
 	}
-	k, l, src, ok = deriveHeardKey("rx", types.RouteFlood, types.PayloadGRP_TXT, []string{"aa", "bbccdd"}, "", false)
+	k, l, src, ok = deriveHeardKey("rx", types.RouteFlood, types.PayloadGRP_TXT, []string{"aa", "bbccdd"}, "")
 	if !ok || k != "bbccdd" || l != 3 || src != "rxlog" {
 		t.Fatalf("flood path: got k=%q l=%d src=%q ok=%v", k, l, src, ok)
 	}
 	// DIRECT route: path[last] is the route's far end, not the transmitter — must be rejected.
-	if _, _, _, ok = deriveHeardKey("rx", types.RouteDirect, types.PayloadGRP_TXT, []string{"aa", "bbccdd"}, "", false); ok {
+	if _, _, _, ok = deriveHeardKey("rx", types.RouteDirect, types.PayloadGRP_TXT, []string{"aa", "bbccdd"}, ""); ok {
 		t.Fatalf("direct-route path must be rejected")
 	}
-	if _, _, _, ok = deriveHeardKey("rx", types.RouteTransportDirect, types.PayloadGRP_TXT, []string{"aa", "bbccdd"}, "", false); ok {
+	if _, _, _, ok = deriveHeardKey("rx", types.RouteTransportDirect, types.PayloadGRP_TXT, []string{"aa", "bbccdd"}, ""); ok {
 		t.Fatalf("transport-direct-route path must be rejected")
 	}
-	if _, _, _, ok = deriveHeardKey("rx", types.RouteFlood, types.PayloadGRP_TXT, []string{"aa", "bb"}, "", false); ok {
+	if _, _, _, ok = deriveHeardKey("rx", types.RouteFlood, types.PayloadGRP_TXT, []string{"aa", "bb"}, ""); ok {
 		t.Fatalf("1-byte last hop should be rejected")
 	}
-	if _, _, _, ok = deriveHeardKey("tx", types.RouteFlood, types.PayloadGRP_TXT, []string{"aabbcc"}, "", false); ok {
+	if _, _, _, ok = deriveHeardKey("tx", types.RouteFlood, types.PayloadGRP_TXT, []string{"aabbcc"}, ""); ok {
 		t.Fatalf("tx must be rejected")
 	}
-	if _, _, _, ok = deriveHeardKey("rx", types.RouteFlood, types.PayloadGRP_TXT, nil, "", false); ok {
+	if _, _, _, ok = deriveHeardKey("rx", types.RouteFlood, types.PayloadGRP_TXT, nil, ""); ok {
 		t.Fatalf("no hops + non-advert must be rejected")
 	}
 	// TRACE repurposes the header path bytes as per-hop SNR values, not node
 	// hashes — a FLOOD-routed TRACE must never be attributable, even though the
 	// route type and hop shape are otherwise identical to the accepted case above.
-	if _, _, _, ok = deriveHeardKey("rx", types.RouteFlood, types.PayloadTRACE, []string{"aa", "bbccdd"}, "", false); ok {
+	if _, _, _, ok = deriveHeardKey("rx", types.RouteFlood, types.PayloadTRACE, []string{"aa", "bbccdd"}, ""); ok {
 		t.Fatalf("FLOOD-routed TRACE must be rejected (path bytes are SNR values, not node hashes)")
+	}
+
+	// A node-discover response (#2111): 0 hops, the responder's own key.
+	discover32 := strings.Repeat("ab", 32)
+	discover8 := "abcdef0123456789"
+	k, l, src, ok = deriveHeardKey("rx", types.RouteDirect, types.PayloadCONTROL, nil, discover8)
+	if !ok || l != 8 || src != "discover" || k != discover8 {
+		t.Fatalf("8-byte discover key: got k=%q l=%d src=%q ok=%v", k, l, src, ok)
+	}
+	k, l, src, ok = deriveHeardKey("rx", types.RouteDirect, types.PayloadCONTROL, nil, strings.ToUpper(discover32))
+	if !ok || l != 32 || src != "discover" || k != discover32 {
+		t.Fatalf("32-byte discover key: got k=%q l=%d src=%q ok=%v", k, l, src, ok)
+	}
+	// Any other length is refused, not truncated.
+	for _, key := range []string{"", "aabbcc", discover8[:14], discover32[:30], discover32 + "00"} {
+		if _, _, _, ok = deriveHeardKey("rx", types.RouteDirect, types.PayloadCONTROL, nil, key); ok {
+			t.Errorf("discover key %q (%d hex) must be rejected", key, len(key))
+		}
+	}
+	// A key names the sender only in an advert or a discover response: the same
+	// 8 bytes on any other payload type is not attributable.
+	if _, _, _, ok = deriveHeardKey("rx", types.RouteDirect, types.PayloadGRP_TXT, nil, discover8); ok {
+		t.Errorf("a key on a GRP_TXT frame must be rejected")
+	}
+	// A discover response that arrived with hops was relayed: the last hop is
+	// who was heard, as for any flood frame, and a direct one is not attributable.
+	if _, _, _, ok = deriveHeardKey("rx", types.RouteDirect, types.PayloadCONTROL, []string{"aa", "bbccdd"}, discover8); ok {
+		t.Errorf("a direct-route discover response with hops must be rejected")
+	}
+	if _, _, _, ok = deriveHeardKey("tx", types.RouteDirect, types.PayloadCONTROL, nil, discover8); ok {
+		t.Errorf("tx must be rejected for a discover response too")
 	}
 }
 
@@ -64,7 +95,7 @@ func TestBuildClientReception(t *testing.T) {
 	rxAt := time.Date(2026, 6, 9, 12, 0, 0, 0, time.UTC)
 	ingestedAt := rxAt.Add(time.Second)
 
-	rec, ok := buildClientReception("companionpk", "rx", types.RouteFlood, types.PayloadGRP_TXT, []string{"aa", "bbccdd"}, "", false,
+	rec, ok := buildClientReception("companionpk", "rx", types.RouteFlood, types.PayloadGRP_TXT, []string{"aa", "bbccdd"}, "",
 		crF(-7.5), crI(-92), 51.05, 3.72, &acc, rxAt, ingestedAt)
 	if !ok || rec.HeardKey != "bbccdd" || rec.HeardKeyLen != 3 || rec.Src != "rxlog" {
 		t.Fatalf("bad reception: %+v ok=%v", rec, ok)
@@ -72,21 +103,26 @@ func TestBuildClientReception(t *testing.T) {
 	if !rec.RxAt.Equal(rxAt) {
 		t.Errorf("RxAt = %v, want %v", rec.RxAt, rxAt)
 	}
-	if _, ok := buildClientReception("c", "rx", types.RouteDirect, types.PayloadGRP_TXT, []string{"bbccdd"}, "", false,
+	if _, ok := buildClientReception("c", "rx", types.RouteDirect, types.PayloadGRP_TXT, []string{"bbccdd"}, "",
 		crF(-7.5), crI(-92), 51.05, 3.72, nil, rxAt, ingestedAt); ok {
 		t.Fatal("direct-route path must be rejected (not the transmitter)")
 	}
-	if _, ok := buildClientReception("c", "rx", types.RouteFlood, types.PayloadGRP_TXT, []string{"bbccdd"}, "", false,
+	if _, ok := buildClientReception("c", "rx", types.RouteFlood, types.PayloadGRP_TXT, []string{"bbccdd"}, "",
 		nil, nil, 99.0, 3.72, nil, rxAt, ingestedAt); ok {
 		t.Fatal("out-of-range lat must be rejected")
 	}
-	if _, ok := buildClientReception("c", "rx", types.RouteFlood, types.PayloadTRACE, []string{"aa", "bbccdd"}, "", false,
+	if _, ok := buildClientReception("c", "rx", types.RouteFlood, types.PayloadTRACE, []string{"aa", "bbccdd"}, "",
 		crF(-7.5), crI(-92), 51.05, 3.72, nil, rxAt, ingestedAt); ok {
 		t.Fatal("FLOOD-routed TRACE must be rejected (path bytes are SNR values, not node hashes)")
 	}
-	if _, ok := buildClientReception("c", "rx", types.RouteFlood, types.PayloadGRP_TXT, []string{"aa", "bbccdd"}, "", false,
+	if _, ok := buildClientReception("c", "rx", types.RouteFlood, types.PayloadGRP_TXT, []string{"aa", "bbccdd"}, "",
 		crF(-7.5), crI(-92), 51.05, 3.72, nil, time.Time{}, time.Time{}); ok {
 		t.Fatal("zero rx time must be rejected")
+	}
+	discover := strings.Repeat("ab", 32)
+	if rec, ok := buildClientReception("c", "rx", types.RouteDirect, types.PayloadCONTROL, nil, discover,
+		crF(-7.5), crI(-92), 51.05, 3.72, nil, rxAt, ingestedAt); !ok || rec.HeardKey != discover || rec.HeardKeyLen != 32 || rec.Src != "discover" {
+		t.Fatalf("discover reception: %+v ok=%v", rec, ok)
 	}
 }
 
@@ -188,6 +224,49 @@ func TestHandleClientPacketZeroHopAdvertWritesReception(t *testing.T) {
 	}
 	if snr == nil || *snr != -7 || lat != 51.05 || lon != 3.72 {
 		t.Fatalf("gps/snr not captured: snr=%v lat=%f lon=%f", snr, lat, lon)
+	}
+}
+
+// A zero-hop CONTROL DISCOVER_RESP on the client topic (#2111) is attributed to
+// the responder named in its payload. The reply is the live one from the report:
+// a repeater answering a prefix-only request with its 8-byte key. It cannot be
+// backfilled later, because client_rx_observations keeps no raw bytes.
+func TestHandleClientPacketDiscoverRespWritesReception(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	// header 0x2e = DIRECT route (2) + CONTROL (0x0b << 2); path byte 00 = no
+	// hops; body = 0x92 (DISCOVER_RESP, node type 2) | snr -12 | tag LE | 8-byte key.
+	raw := "2e00" + "92f4" + "78563412" + "751a49f0c5dadc70"
+	msg := map[string]interface{}{
+		"raw": raw, "direction": "rx", "timestamp": dbtest.Ago(time.Minute),
+		"origin": "CoreDrive", "SNR": 6.0, "RSSI": -88.0,
+		"gps": map[string]interface{}{"lat": 51.05, "lon": 3.72, "acc_m": 8.0},
+	}
+	handleClientPacket(ctx, s, &Config{}, "test", testCompanionPK, msg, nil, nil)
+
+	var heardKey, src string
+	var keylen int32
+	dbtest.MustScan(t, dbtest.QueryRow(t, s.db,
+		`SELECT heard_key, heard_keylen, src FROM client_receptions WHERE rx_pubkey = $1`, testCompanionPK),
+		&heardKey, &keylen, &src)
+	if heardKey != "751a49f0c5dadc70" || keylen != 8 || src != "discover" {
+		t.Fatalf("discover response: want 751a49f0c5dadc70/8/discover, got %s/%d/%s", heardKey, keylen, src)
+	}
+}
+
+// A discover REQUEST carries no responder, so it records nothing.
+func TestHandleClientPacketDiscoverReqWritesNoReception(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	// 0x80 = DISCOVER_REQ | filter | tag LE | since LE
+	raw := "2e00" + "80" + "04" + "78563412" + "00000000"
+	msg := map[string]interface{}{
+		"raw": raw, "direction": "rx", "timestamp": dbtest.Ago(time.Minute),
+		"gps": map[string]interface{}{"lat": 51.05, "lon": 3.72},
+	}
+	handleClientPacket(ctx, s, &Config{}, "test", testCompanionPK, msg, nil, nil)
+	if n := dbtest.CountRows(t, s.db, "client_receptions"); n != 0 {
+		t.Errorf("client_receptions = %d, want 0 for a discover request", n)
 	}
 }
 

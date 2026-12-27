@@ -58,15 +58,16 @@ func (b BBox) Clamped() BBox {
 }
 
 // HeardKeyCandidates returns the exact heard_key values that identify a node: its
-// full pubkey (stored with heard_keylen 32) and the 2-byte (4 hex) and 3-byte (6
-// hex) prefixes a relay logs. Matching heard_key IN (these) is sargable, so the
+// full pubkey (stored with heard_keylen 32), the 8-byte (16 hex) prefix a node
+// answers a prefix-only discover request with (#2111), and the 2-byte (4 hex) and
+// 3-byte (6 hex) prefixes a relay logs. Matching heard_key IN (these) is sargable, so the
 // (heard_key, …) composite index seeks the few matching rows instead of scanning
 // the bbox (#5).
 func HeardKeyCandidates(pubkey string) []string {
 	pk := strings.ToLower(pubkey)
 	seen := map[string]bool{}
-	out := make([]string, 0, 3)
-	for _, c := range []string{pk, prefixOrEmpty(pk, 6), prefixOrEmpty(pk, 4)} {
+	out := make([]string, 0, 4)
+	for _, c := range []string{pk, prefixOrEmpty(pk, 16), prefixOrEmpty(pk, 6), prefixOrEmpty(pk, 4)} {
 		if c != "" && !seen[c] {
 			seen[c] = true
 			out = append(out, c)

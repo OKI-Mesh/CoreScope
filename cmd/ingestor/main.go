@@ -25,6 +25,7 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/mqttsub"
 	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"github.com/OKI-Mesh/CoreScope/internal/payload"
+	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/telemetry"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
@@ -1221,7 +1222,12 @@ func reportTime(msg map[string]interface{}, now time.Time) time.Time {
 // is lowercase hex, so keys are lowercased before the write. Unknown neighbors
 // store nothing until a later advert creates the node.
 func handleNeighborsReport(ctx context.Context, store *Store, tag string, observerID string, msg map[string]interface{}) {
-	reportedAt := reportTime(msg, time.Now().UTC())
+	now := time.Now().UTC()
+	reportedAt := reportTime(msg, now)
+	if scopes.ReportedAt(reportedAt).IsTooFarAhead(now) {
+		log.Printf("MQTT [%s] neighbors report from %.16q dropped: stamped %s, more than %s ahead of our clock", tag, observerID, reportedAt.Format(time.RFC3339), scopes.MaxReportAhead)
+		return
+	}
 
 	// self: the observer's own configured scopes.
 	originID, _ := msg["origin_id"].(string)
@@ -1229,7 +1235,9 @@ func handleNeighborsReport(ctx context.Context, store *Store, tag string, observ
 		originID = observerID
 	}
 	originID = strings.ToLower(originID)
-	if self, ok := msg["self"].(map[string]interface{}); ok && originID != "" {
+	// Only a full node key can match a nodes row, so anything else is dropped
+	// here instead of running updates that can never match.
+	if self, ok := msg["self"].(map[string]interface{}); ok && targetPubkeyRe.MatchString(originID) {
 		if sc, ok := self["scopes"].(string); ok {
 			if err := store.UpdateNodeConfiguredScope(ctx, originID, originID, sc, reportedAt); err != nil {
 				log.Printf("MQTT [%s] neighbors self scope error: %v", tag, err)
@@ -1249,11 +1257,11 @@ func handleNeighborsReport(ctx context.Context, store *Store, tag string, observ
 		}
 		pubkey, _ := n["pubkey"].(string)
 		pubkey = strings.ToLower(pubkey)
-		if pubkey == "" {
+		if !targetPubkeyRe.MatchString(pubkey) {
 			continue
 		}
-		scopes, _ := n["scopes"].(string)
-		if err := store.UpdateNodeConfiguredScope(ctx, pubkey, originID, scopes, reportedAt); err != nil {
+		scopeList, _ := n["scopes"].(string)
+		if err := store.UpdateNodeConfiguredScope(ctx, pubkey, originID, scopeList, reportedAt); err != nil {
 			log.Printf("MQTT [%s] neighbors scope error for %.8s: %v", tag, pubkey, err)
 		}
 	}

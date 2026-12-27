@@ -57,6 +57,8 @@ ON CONFLICT (pubkey) DO UPDATE SET
 UPDATE observers SET inactive = false WHERE pubkey = $1 AND inactive = true;
 
 -- name: RecordNaiveSkew :exec
+-- cutoff is the start of the UTC day of the event: the count restarts on the
+-- first event of each UTC day.
 UPDATE observers SET
     clock_skew_seconds   = sqlc.arg(clock_skew_seconds),
     clock_last_naive_at  = sqlc.arg(clock_last_naive_at),
