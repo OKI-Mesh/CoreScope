@@ -1,0 +1,133 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "timezone": "America/New_York",
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "dependencyDashboard": true,
+  "dependencyDashboardApproval": true,
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "prConcurrentLimit": 3,
+  "prHourlyLimit": 2,
+  "postUpdateOptions": [
+    "gomodTidy"
+  ],
+  "ignorePaths": [
+    ".squad/**",
+    "reviews/**",
+    "**/node_modules/**"
+  ],
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "schedule": [
+      "at any time"
+    ],
+    "labels": [
+      "security"
+    ],
+    "semanticCommitType": "fix",
+    "prConcurrentLimit": 0,
+    "dependencyDashboardApproval": false
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "GO_VERSION: '(?<currentValue>[^']+)'"
+      ],
+      "depNameTemplate": "golang",
+      "datasourceTemplate": "golang-version",
+      "versioningTemplate": "semver-coerced"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Go modules change the shipped binary, so a bump is a patch release",
+      "matchManagers": [
+        "gomod"
+      ],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "One weekly PR for minor and patch Go module updates",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "go modules"
+    },
+    {
+      "description": "Go toolchain: the go directive, the CI version and the builder image move together",
+      "matchPackageNames": [
+        "go",
+        "golang"
+      ],
+      "groupName": "go toolchain",
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Runtime npm dependencies ship in the image",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchDepTypes": [
+        "dependencies"
+      ],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Test and lint tooling does not ship",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchDepTypes": [
+        "devDependencies"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "npm dev dependencies"
+    },
+    {
+      "description": "Base images change the shipped image",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "semanticCommitType": "fix"
+    },
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "github actions",
+      "semanticCommitType": "ci"
+    },
+    {
+      "description": "The app image built from this repository is not on a registry",
+      "matchPackageNames": [
+        "corescope"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "A PostGIS or Postgres move is a deliberate migration, never a bot PR",
+      "matchPackageNames": [
+        "imresamu/postgis"
+      ],
+      "enabled": false
+    }
+  ]
+}

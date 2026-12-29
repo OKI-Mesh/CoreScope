@@ -1,0 +1,94 @@
+name: PR Checks
+
+# Checks that only make sense on a pull request. The tests and the image build
+# run once, from the push to the branch, in deploy.yml; this workflow holds what
+# needs the pull request itself: its title, its body and its labels.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pr-title:
+    name: "PR title follows conventional commits"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            refactor
+            docs
+            test
+            build
+            ci
+            chore
+            revert
+          requireScope: false
+
+  xss-gate:
+    name: "Preflight XSS gate"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check added lines in public/ for unescaped sinks
+        # The fixture self-test in go-test only asserts the script's behavior
+        # against fixtures. This step runs the gate against the pull request's
+        # own added lines in public/**/*.{js,html}. It is scoped to pull
+        # requests, because a merge commit would let an opt-out slip through.
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PREFLIGHT_PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+        run: |
+          set -e
+          git fetch origin master --depth=50
+          printf '%s' "$PR_BODY" > /tmp/pr-body.md
+          PREFLIGHT_PR_BODY=/tmp/pr-body.md bash scripts/check-xss-sinks.sh --diff origin/master
+
+  version-preview:
+    name: "Release version preview"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the base branch with full history and tags
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+
+      - name: Work out the version this pull request would release
+        env:
+          GITVERSION_IMAGE: gittools/gitversion:6.7.0-alpine.3.23-10.0
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          git config user.name "preview"
+          git config user.email "preview@users.noreply.github.com"
+          git commit --allow-empty -q -m "$PR_TITLE"
+          semver="$(docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e GITHUB_ACTIONS=true \
+            -e GITHUB_REF="refs/heads/$BASE_REF" \
+            -v "$GITHUB_WORKSPACE:/repo" \
+            "$GITVERSION_IMAGE" /repo /nocache /verbosity quiet /showvariable SemVer)"
+          version="v${semver}"
+          if git rev-parse -q --verify "refs/tags/$version" > /dev/null; then
+            line="Merging this pull request will not cut a release: the title \`$PR_TITLE\` does not call for a new version (still $version)."
+          else
+            line="Merging this pull request will release **$version**, from the title \`$PR_TITLE\`."
+          fi
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
