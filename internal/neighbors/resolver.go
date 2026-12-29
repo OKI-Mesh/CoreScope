@@ -117,7 +117,7 @@ func (r *Resolver) Among(candidates, context []string, tiers Tiers, now time.Tim
 // When a hop is unresolved the next has nothing to be judged against.
 func (r *Resolver) Path(hops []string, originator string, tiers Tiers, now time.Time) []string {
 	n := len(hops)
-	if n >= math.MaxInt-1 {
+	if n >= math.MaxInt {
 		return nil
 	}
 

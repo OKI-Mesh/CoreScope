@@ -248,9 +248,9 @@
       // surface that instead of a misleading old "last heard".
       const relayedMs = n.last_relayed ? new Date(n.last_relayed).getTime() : 0;
       if (relayedMs > lastHeardMs) {
-        explanation = 'Last relayed ' + renderNodeTimestampText(n.last_relayed);
+        explanation = 'Last relayed ' + escapeHtml(renderNodeTimestampText(n.last_relayed));
       } else {
-        explanation = 'Last heard ' + (lastHeardTime ? renderNodeTimestampText(lastHeardTime) : 'unknown');
+        explanation = 'Last heard ' + (lastHeardTime ? escapeHtml(renderNodeTimestampText(lastHeardTime)) : 'unknown');
       }
     } else {
       const ageDays = Math.floor(statusAge / 86400000);
@@ -1829,7 +1829,7 @@
       renderDetail(panel, data);
     } catch (e) {
       if (selectedKey !== pubkey || !panel.isConnected) return;
-      panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
+      panel.innerHTML = `<div class="text-muted">Error: ${escapeHtml(e.message)}</div>`;
     }
   }
 
