@@ -1,6 +1,7 @@
 package database
 
 import (
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -25,9 +26,10 @@ func toPgFloat8Ptr(v *float64) pgtype.Float8 {
 	return pgtype.Float8{Float64: *v, Valid: true}
 }
 
-// toPgInt4Ptr converts to a 32-bit column. The caller guarantees the value fits.
+// toPgInt4Ptr converts to a 32-bit column. A value outside the 32-bit range is
+// not a valid reading for any column that uses this, so it becomes NULL.
 func toPgInt4Ptr(v *int) pgtype.Int4 {
-	if v == nil {
+	if v == nil || *v > math.MaxInt32 || *v < math.MinInt32 {
 		return pgtype.Int4{}
 	}
 	return pgtype.Int4{Int32: int32(*v), Valid: true}

@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"log"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
@@ -90,11 +91,21 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		q.Order = "ASC"
 	}
 	if v := qs.Get("type"); v != "" {
-		t, _ := strconv.Atoi(v)
+		t64, err := strconv.ParseInt(v, 10, 32)
+		if err != nil {
+			writeError(w, 400, "invalid type")
+			return
+		}
+		t := int(t64)
 		q.Type = &t
 	}
 	if v := qs.Get("route"); v != "" {
-		t, _ := strconv.Atoi(v)
+		t64, err := strconv.ParseInt(v, 10, 32)
+		if err != nil {
+			writeError(w, 400, "invalid route")
+			return
+		}
+		t := int(t64)
 		q.Route = &t
 	}
 

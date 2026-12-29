@@ -152,9 +152,6 @@ const leaderboardScanCap = 500000
 // receptions it logs. Bucketing + the rarity weight can't be expressed in SQL,
 // so we aggregate the window's rows in Go (bounded by leaderboardScanCap).
 func (s *Server) rxLeaderboard(ctx context.Context, days, limit int) ([]api.RxLeaderboardObserver, error) {
-	if limit < 1 || limit > 100 {
-		limit = 20
-	}
 
 	since := time.Now().UTC().AddDate(0, 0, -days)
 
@@ -239,6 +236,9 @@ func (s *Server) rxLeaderboard(ctx context.Context, days, limit int) ([]api.RxLe
 
 	// Identity hiding parity (#1727 r2): drop observer-blacklisted contributors,
 	// blank node-blacklisted / hidden-prefix names, cap at limit. nil cfg ⇒ no-ops.
+	if limit < 1 || limit > 100 {
+		limit = 20
+	}
 	filtered := make([]api.RxLeaderboardObserver, 0, limit)
 	for _, o := range out {
 		if s.cfg.IsObserverBlacklisted(o.Pubkey) {
