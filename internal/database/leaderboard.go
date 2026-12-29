@@ -18,7 +18,7 @@ func (db *DB) ListLeaderboardSamples(ctx context.Context, since time.Time, limit
 	}
 	rows, err := db.q.ListLeaderboardSamples(ctx, pgdb.ListLeaderboardSamplesParams{
 		Since:   since,
-		MaxRows: int32(limit),
+		MaxRows: int64(limit),
 	})
 	if err != nil {
 		return nil, err

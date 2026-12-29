@@ -22,7 +22,7 @@ func (db *DB) ListTransmissionsChunk(ctx context.Context, q transmissions.ChunkQ
 		AfterID:  q.AfterID,
 		Since:    sinceParam(q.Since),
 		Until:    sinceParam(q.Until),
-		RowLimit: int32(q.Limit),
+		RowLimit: int64(q.Limit),
 	})
 	if err != nil {
 		return nil, err
@@ -86,7 +86,7 @@ func textValue(v pgtype.Text) string {
 func (db *DB) ListObservationsAfterID(ctx context.Context, afterID int64, limit int) ([]transmissions.Observation, error) {
 	rows, err := db.q.ListObservationsAfterID(ctx, pgdb.ListObservationsAfterIDParams{
 		AfterID:  afterID,
-		RowLimit: int32(limit),
+		RowLimit: int64(limit),
 	})
 	if err != nil {
 		return nil, err

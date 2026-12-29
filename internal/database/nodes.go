@@ -247,8 +247,8 @@ func (db *DB) ListNodes(ctx context.Context, p nodes.ListParams) ([]nodes.Node, 
 		ExcludeKeys:    excludeKeys,
 		HiddenPrefixes: hiddenPrefixes,
 		Sort:           sort,
-		RowLimit:       int32(p.Limit),
-		RowOffset:      int32(p.Offset),
+		RowLimit:       int64(p.Limit),
+		RowOffset:      int64(p.Offset),
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("list nodes: %w", err)
@@ -321,7 +321,7 @@ func (db *DB) SearchNodes(ctx context.Context, query string, limit int) ([]nodes
 	}
 	rows, err := db.q.SearchNodes(ctx, pgdb.SearchNodesParams{
 		Query:    query,
-		RowLimit: int32(limit),
+		RowLimit: int64(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("search nodes: %w", err)

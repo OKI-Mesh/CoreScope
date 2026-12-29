@@ -17,7 +17,7 @@ FROM dropped_packets
 WHERE (sqlc.narg(observer_id)::text IS NULL OR observer_id = sqlc.narg(observer_id)::text)
   AND (sqlc.narg(node_pubkey)::text IS NULL OR node_pubkey = sqlc.narg(node_pubkey)::text)
 ORDER BY dropped_at DESC, id DESC
-LIMIT sqlc.arg(max_rows)::int;
+LIMIT sqlc.arg(max_rows)::bigint;
 
 -- name: CountDroppedPackets :one
 SELECT count(*) FROM dropped_packets;

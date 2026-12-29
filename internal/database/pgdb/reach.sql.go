@@ -73,13 +73,13 @@ LEFT JOIN observers obs ON obs.id = o.observer_idx
 WHERE o.timestamp >= $1::timestamptz
   AND o.hop_prefixes && $2::text[]
 ORDER BY o.timestamp DESC, o.id DESC
-LIMIT $3::int
+LIMIT $3::bigint
 `
 
 type ListObservedPathsThroughParams struct {
 	Since    time.Time
 	Tokens   []string
-	RowLimit int32
+	RowLimit int64
 }
 
 type ListObservedPathsThroughRow struct {

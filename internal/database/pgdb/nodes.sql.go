@@ -642,7 +642,7 @@ WITH page AS (
         CASE WHEN $1::text = 'packetCount' THEN n.advert_count END DESC NULLS LAST,
         CASE WHEN $1::text NOT IN ('name', 'packetCount') THEN n.last_seen END DESC,
         n.public_key ASC
-    LIMIT $10 OFFSET $9
+    LIMIT $10::bigint OFFSET $9::bigint
 )
 SELECT v.id, v.public_key, v.name, v.role, v.lat, v.lon, v.last_seen, v.first_seen, v.advert_count, v.foreign_advert, v.default_scope, v.multibyte_sup, v.multibyte_evidence, v.configured_scope, v.configured_scope_at, v.battery_mv, v.temperature_c
 FROM nodes_with_telemetry v
@@ -663,8 +663,8 @@ type ListNodesParams struct {
 	Regions        []string
 	ExcludeKeys    []string
 	HiddenPrefixes []string
-	RowOffset      int32
-	RowLimit       int32
+	RowOffset      int64
+	RowLimit       int64
 }
 
 // Filtered, sorted, paged node list. NULL filter = not applied.
@@ -866,12 +866,12 @@ FROM nodes_with_telemetry
 WHERE strpos(lower(name), lower($1::text)) > 0
    OR starts_with(public_key, lower($1::text))
 ORDER BY last_seen DESC, public_key ASC
-LIMIT $2
+LIMIT $2::bigint
 `
 
 type SearchNodesParams struct {
 	Query    string
-	RowLimit int32
+	RowLimit int64
 }
 
 // Nodes whose name contains the query (case-insensitive) or whose public key

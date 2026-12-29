@@ -7,4 +7,4 @@ LEFT JOIN nodes n ON n.public_key = cr.rx_pubkey
 LEFT JOIN client_observers co ON co.pubkey = cr.rx_pubkey
 WHERE cr.rx_at >= sqlc.arg(since)::timestamptz
 ORDER BY cr.rx_at DESC, cr.rx_pubkey, cr.heard_key
-LIMIT sqlc.arg(max_rows)::int;
+LIMIT sqlc.arg(max_rows)::bigint;

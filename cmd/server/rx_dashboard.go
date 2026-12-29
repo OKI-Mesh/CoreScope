@@ -152,6 +152,10 @@ const leaderboardScanCap = 500000
 // receptions it logs. Bucketing + the rarity weight can't be expressed in SQL,
 // so we aggregate the window's rows in Go (bounded by leaderboardScanCap).
 func (s *Server) rxLeaderboard(ctx context.Context, days, limit int) ([]api.RxLeaderboardObserver, error) {
+	if limit < 1 || limit > 100 {
+		limit = 20
+	}
+
 	since := time.Now().UTC().AddDate(0, 0, -days)
 
 	type agg struct {
@@ -257,9 +261,6 @@ func (s *Server) handleRxLeaderboard(w http.ResponseWriter, r *http.Request) {
 	}
 	days := clampDays(atoiDefault(r.URL.Query().Get("days"), 7))
 	limit := atoiDefault(r.URL.Query().Get("limit"), 20)
-	if limit < 1 || limit > 100 {
-		limit = 20
-	}
 	obs, err := s.rxLeaderboard(r.Context(), days, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query failed")

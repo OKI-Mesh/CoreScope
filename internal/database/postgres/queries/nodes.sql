@@ -143,7 +143,7 @@ WITH page AS (
         CASE WHEN @sort::text = 'packetCount' THEN n.advert_count END DESC NULLS LAST,
         CASE WHEN @sort::text NOT IN ('name', 'packetCount') THEN n.last_seen END DESC,
         n.public_key ASC
-    LIMIT @row_limit OFFSET @row_offset
+    LIMIT sqlc.arg(row_limit)::bigint OFFSET sqlc.arg(row_offset)::bigint
 )
 SELECT v.*
 FROM nodes_with_telemetry v
@@ -195,7 +195,7 @@ FROM nodes_with_telemetry
 WHERE strpos(lower(name), lower(@query::text)) > 0
    OR starts_with(public_key, lower(@query::text))
 ORDER BY last_seen DESC, public_key ASC
-LIMIT @row_limit;
+LIMIT sqlc.arg(row_limit)::bigint;
 
 -- name: FindNodesByKeyPrefix :many
 -- At most two nodes whose public key starts with the prefix; two is enough to

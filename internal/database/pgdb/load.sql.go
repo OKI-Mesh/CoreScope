@@ -29,12 +29,12 @@ FROM observations o
 LEFT JOIN observers obs ON obs.id = o.observer_idx
 WHERE o.id > $1::bigint
 ORDER BY o.id ASC
-LIMIT $2::int
+LIMIT $2::bigint
 `
 
 type ListObservationsAfterIDParams struct {
 	AfterID  int64
-	RowLimit int32
+	RowLimit int64
 }
 
 type ListObservationsAfterIDRow struct {

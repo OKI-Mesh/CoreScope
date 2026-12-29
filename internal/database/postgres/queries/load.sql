@@ -17,4 +17,4 @@ FROM observations o
 LEFT JOIN observers obs ON obs.id = o.observer_idx
 WHERE o.id > sqlc.arg(after_id)::bigint
 ORDER BY o.id ASC
-LIMIT sqlc.arg(row_limit)::int;
+LIMIT sqlc.arg(row_limit)::bigint;

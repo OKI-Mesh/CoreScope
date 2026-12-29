@@ -206,16 +206,16 @@ func (db *DB) pageIDs(ctx context.Context, p transmissions.MultiNodePacketParams
 			Pubkeys:   nonNil(p.Pubkeys),
 			Since:     toPgTimestamptzPtr(p.Since),
 			Until:     toPgTimestamptzPtr(p.Until),
-			RowLimit:  int32(p.Limit),
-			RowOffset: int32(p.Offset),
+			RowLimit:  int64(p.Limit),
+			RowOffset: int64(p.Offset),
 		})
 	}
 	return db.q.PageTransmissionIDsByFromPubkeysDesc(ctx, pgdb.PageTransmissionIDsByFromPubkeysDescParams{
 		Pubkeys:   nonNil(p.Pubkeys),
 		Since:     toPgTimestamptzPtr(p.Since),
 		Until:     toPgTimestamptzPtr(p.Until),
-		RowLimit:  int32(p.Limit),
-		RowOffset: int32(p.Offset),
+		RowLimit:  int64(p.Limit),
+		RowOffset: int64(p.Offset),
 	})
 }
 
@@ -455,7 +455,7 @@ func (db *DB) ListUnmatchedTransmissions(ctx context.Context, since time.Time, r
 	rows, err := db.q.ListUnmatchedTransmissions(ctx, pgdb.ListUnmatchedTransmissionsParams{
 		Since:      since,
 		RouteTypes: rt,
-		RowLimit:   int32(limit),
+		RowLimit:   int64(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list unmatched transmissions: %w", err)
@@ -495,7 +495,7 @@ func (db *DB) ListGroupTextTransmissions(ctx context.Context, afterID int64, lim
 	rows, err := db.q.ListGroupTextTransmissions(ctx, pgdb.ListGroupTextTransmissionsParams{
 		PayloadType: types.PayloadGRP_TXT,
 		AfterID:     afterID,
-		RowLimit:    int32(limit),
+		RowLimit:    int64(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list group text transmissions: %w", err)

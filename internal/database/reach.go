@@ -22,7 +22,7 @@ func (db *DB) ListObservedPathsThrough(ctx context.Context, tokens []string, sin
 		return []transmissions.ObservedPath{}, nil
 	}
 	rows, err := db.q.ListObservedPathsThrough(ctx, pgdb.ListObservedPathsThroughParams{
-		Since: since, Tokens: tokens, RowLimit: int32(limit),
+		Since: since, Tokens: tokens, RowLimit: int64(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list observed paths: %w", err)

@@ -44,7 +44,7 @@ func (db *DB) ListDroppedPackets(ctx context.Context, limit int, observerID, nod
 	rows, err := db.q.ListDroppedPackets(ctx, pgdb.ListDroppedPacketsParams{
 		ObserverID: toPgTextIfNotEmpty(observerID),
 		NodePubkey: toPgTextIfNotEmpty(nodePubkey),
-		MaxRows:    int32(limit),
+		MaxRows:    int64(limit),
 	})
 	if err != nil {
 		return nil, err

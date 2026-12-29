@@ -25,8 +25,8 @@ func (db *DB) ListChannelMessages(ctx context.Context, channelHash string, encry
 	rows, err := db.q.ListChannelMessages(ctx, pgdb.ListChannelMessagesParams{
 		ChannelHash: channelHash,
 		Regions:     nonNil(regions),
-		PageLimit:   int32(limit),
-		PageOffset:  int32(offset),
+		PageLimit:   int64(limit),
+		PageOffset:  int64(offset),
 		Encrypted:   encrypted,
 	})
 	if err != nil {

@@ -48,7 +48,7 @@ WITH page AS (
       )
     )
   ORDER BY a.latest_seen DESC, t.id DESC
-  LIMIT sqlc.arg(page_limit)::int OFFSET sqlc.arg(page_offset)::int
+  LIMIT sqlc.arg(page_limit)::bigint OFFSET sqlc.arg(page_offset)::bigint
 )
 SELECT t.id AS transmission_id,
        t.hash,

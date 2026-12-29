@@ -313,13 +313,13 @@ FROM transmissions
 WHERE payload_type = $1
   AND id > $2
 ORDER BY id
-LIMIT $3
+LIMIT $3::bigint
 `
 
 type ListGroupTextTransmissionsParams struct {
 	PayloadType types.PayloadType
 	AfterID     int64
-	RowLimit    int32
+	RowLimit    int64
 }
 
 type ListGroupTextTransmissionsRow struct {
@@ -760,14 +760,14 @@ WHERE id > $1::bigint
   AND ($2::timestamptz IS NULL OR last_seen >= $2::timestamptz)
   AND ($3::timestamptz IS NULL OR last_seen <  $3::timestamptz)
 ORDER BY id ASC
-LIMIT $4::int
+LIMIT $4::bigint
 `
 
 type ListTransmissionsChunkParams struct {
 	AfterID  int64
 	Since    pgtype.Timestamptz
 	Until    pgtype.Timestamptz
-	RowLimit int32
+	RowLimit int64
 }
 
 type ListTransmissionsChunkRow struct {
@@ -824,13 +824,13 @@ WHERE t.first_seen >= $1
   AND t.scope_match IN ('none', 'ambiguous')
   AND t.route_type = ANY($2::int[])
 ORDER BY t.first_seen DESC, t.id DESC
-LIMIT $3::int
+LIMIT $3::bigint
 `
 
 type ListUnmatchedTransmissionsParams struct {
 	Since      time.Time
 	RouteTypes []int32
-	RowLimit   int32
+	RowLimit   int64
 }
 
 type ListUnmatchedTransmissionsRow struct {
@@ -886,15 +886,15 @@ WHERE t.from_pubkey = ANY($1::text[])
   AND ($2::timestamptz IS NULL OR t.first_seen >= $2::timestamptz)
   AND ($3::timestamptz IS NULL OR t.first_seen <= $3::timestamptz)
 ORDER BY t.id ASC
-LIMIT $5::int OFFSET $4::int
+LIMIT $5::bigint OFFSET $4::bigint
 `
 
 type PageTransmissionIDsByFromPubkeysAscParams struct {
 	Pubkeys   []string
 	Since     pgtype.Timestamptz
 	Until     pgtype.Timestamptz
-	RowOffset int32
-	RowLimit  int32
+	RowOffset int64
+	RowLimit  int64
 }
 
 func (q *Queries) PageTransmissionIDsByFromPubkeysAsc(ctx context.Context, arg PageTransmissionIDsByFromPubkeysAscParams) ([]int64, error) {
@@ -930,15 +930,15 @@ WHERE t.from_pubkey = ANY($1::text[])
   AND ($2::timestamptz IS NULL OR t.first_seen >= $2::timestamptz)
   AND ($3::timestamptz IS NULL OR t.first_seen <= $3::timestamptz)
 ORDER BY t.id DESC
-LIMIT $5::int OFFSET $4::int
+LIMIT $5::bigint OFFSET $4::bigint
 `
 
 type PageTransmissionIDsByFromPubkeysDescParams struct {
 	Pubkeys   []string
 	Since     pgtype.Timestamptz
 	Until     pgtype.Timestamptz
-	RowOffset int32
-	RowLimit  int32
+	RowOffset int64
+	RowLimit  int64
 }
 
 func (q *Queries) PageTransmissionIDsByFromPubkeysDesc(ctx context.Context, arg PageTransmissionIDsByFromPubkeysDescParams) ([]int64, error) {

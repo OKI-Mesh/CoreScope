@@ -73,7 +73,7 @@ WHERE id > sqlc.arg(after_id)::bigint
   AND (sqlc.narg(since)::timestamptz IS NULL OR last_seen >= sqlc.narg(since)::timestamptz)
   AND (sqlc.narg(until)::timestamptz IS NULL OR last_seen <  sqlc.narg(until)::timestamptz)
 ORDER BY id ASC
-LIMIT sqlc.arg(row_limit)::int;
+LIMIT sqlc.arg(row_limit)::bigint;
 
 -- name: CountTransmissionsByFromPubkeys :one
 SELECT COUNT(*)::bigint
@@ -89,7 +89,7 @@ WHERE t.from_pubkey = ANY(sqlc.arg(pubkeys)::text[])
   AND (sqlc.narg(since)::timestamptz IS NULL OR t.first_seen >= sqlc.narg(since)::timestamptz)
   AND (sqlc.narg(until)::timestamptz IS NULL OR t.first_seen <= sqlc.narg(until)::timestamptz)
 ORDER BY t.id DESC
-LIMIT sqlc.arg(row_limit)::int OFFSET sqlc.arg(row_offset)::int;
+LIMIT sqlc.arg(row_limit)::bigint OFFSET sqlc.arg(row_offset)::bigint;
 
 -- name: PageTransmissionIDsByFromPubkeysAsc :many
 SELECT t.id
@@ -98,7 +98,7 @@ WHERE t.from_pubkey = ANY(sqlc.arg(pubkeys)::text[])
   AND (sqlc.narg(since)::timestamptz IS NULL OR t.first_seen >= sqlc.narg(since)::timestamptz)
   AND (sqlc.narg(until)::timestamptz IS NULL OR t.first_seen <= sqlc.narg(until)::timestamptz)
 ORDER BY t.id ASC
-LIMIT sqlc.arg(row_limit)::int OFFSET sqlc.arg(row_offset)::int;
+LIMIT sqlc.arg(row_limit)::bigint OFFSET sqlc.arg(row_offset)::bigint;
 
 -- name: ListPacketsByIDs :many
 SELECT
@@ -146,7 +146,7 @@ WHERE t.first_seen >= sqlc.arg(since)
   AND t.scope_match IN ('none', 'ambiguous')
   AND t.route_type = ANY(sqlc.arg(route_types)::int[])
 ORDER BY t.first_seen DESC, t.id DESC
-LIMIT sqlc.arg(row_limit)::int;
+LIMIT sqlc.arg(row_limit)::bigint;
 
 -- name: NthNewestTransmissionID :one
 SELECT id
@@ -174,7 +174,7 @@ FROM transmissions
 WHERE payload_type = sqlc.arg(payload_type)
   AND id > sqlc.arg(after_id)
 ORDER BY id
-LIMIT sqlc.arg(row_limit);
+LIMIT sqlc.arg(row_limit)::bigint;
 
 -- name: CountPackets :one
 -- The packet list. Every filter is optional: a NULL (or empty observers) turns it off.

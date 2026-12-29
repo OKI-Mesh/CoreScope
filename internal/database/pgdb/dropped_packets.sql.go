@@ -63,13 +63,13 @@ FROM dropped_packets
 WHERE ($1::text IS NULL OR observer_id = $1::text)
   AND ($2::text IS NULL OR node_pubkey = $2::text)
 ORDER BY dropped_at DESC, id DESC
-LIMIT $3::int
+LIMIT $3::bigint
 `
 
 type ListDroppedPacketsParams struct {
 	ObserverID pgtype.Text
 	NodePubkey pgtype.Text
-	MaxRows    int32
+	MaxRows    int64
 }
 
 func (q *Queries) ListDroppedPackets(ctx context.Context, arg ListDroppedPacketsParams) ([]DroppedPacket, error) {

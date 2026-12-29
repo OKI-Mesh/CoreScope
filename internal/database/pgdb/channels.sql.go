@@ -74,7 +74,7 @@ WITH page AS (
       )
     )
   ORDER BY a.latest_seen DESC, t.id DESC
-  LIMIT $5::int OFFSET $4::int
+  LIMIT $5::bigint OFFSET $4::bigint
 )
 SELECT t.id AS transmission_id,
        t.hash,
@@ -115,8 +115,8 @@ type ListChannelMessagesParams struct {
 	ChannelHash string
 	Encrypted   bool
 	Regions     []string
-	PageOffset  int32
-	PageLimit   int32
+	PageOffset  int64
+	PageLimit   int64
 }
 
 type ListChannelMessagesRow struct {

@@ -19,12 +19,12 @@ LEFT JOIN nodes n ON n.public_key = cr.rx_pubkey
 LEFT JOIN client_observers co ON co.pubkey = cr.rx_pubkey
 WHERE cr.rx_at >= $1::timestamptz
 ORDER BY cr.rx_at DESC, cr.rx_pubkey, cr.heard_key
-LIMIT $2::int
+LIMIT $2::bigint
 `
 
 type ListLeaderboardSamplesParams struct {
 	Since   time.Time
-	MaxRows int32
+	MaxRows int64
 }
 
 type ListLeaderboardSamplesRow struct {
