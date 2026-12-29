@@ -239,7 +239,7 @@ func (s *Server) rxLeaderboard(ctx context.Context, days, limit int) ([]api.RxLe
 	if limit < 1 || limit > 100 {
 		limit = 20
 	}
-	filtered := make([]api.RxLeaderboardObserver, 0, limit)
+	filtered := make([]api.RxLeaderboardObserver, 0)
 	for _, o := range out {
 		if s.cfg.IsObserverBlacklisted(o.Pubkey) {
 			continue
