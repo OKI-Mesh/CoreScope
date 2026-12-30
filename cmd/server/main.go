@@ -612,7 +612,7 @@ func spaHandler(root string, fs http.Handler) http.Handler {
 			return
 		}
 
-		path := filepath.Join(root, r.URL.Path)
+		path := filepath.Join(root, filepath.Clean("/"+r.URL.Path))
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			// SPA fallback — serve pre-processed index.html
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")

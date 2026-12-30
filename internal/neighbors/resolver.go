@@ -116,14 +116,10 @@ func (r *Resolver) Among(candidates, context []string, tiers Tiers, now time.Tim
 // node twice, so a node already on the path is not a candidate for a later hop.
 // When a hop is unresolved the next has nothing to be judged against.
 func (r *Resolver) Path(hops []string, originator string, tiers Tiers, now time.Time) []string {
-	n := len(hops)
-	if n >= math.MaxInt {
-		return nil
-	}
-
-	out := make([]string, n)
+	out := make([]string, len(hops))
 	anchor := strings.ToLower(originator)
-	seen := make(map[string]struct{}, n+1)
+	seen := make(map[string]struct{}, len(hops))
+
 	if anchor != "" {
 		seen[anchor] = struct{}{}
 	}

@@ -2393,13 +2393,23 @@
             _setBrandLogoUrl(inp.value || '', null);
             var iconEl = document.querySelector('.brand-icon');
             if (iconEl) {
-              if (inp.value) {
+              var safeLogoUrl = (function (raw) {
+                if (!raw) return '';
+                try {
+                  var parsed = new URL(raw, window.location.href);
+                  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+                } catch (_) {}
+                return '';
+              })(inp.value);
+              if (safeLogoUrl) {
                 var logoImg = document.createElement('img');
                 logoImg.style.height = '24px';
                 logoImg.addEventListener('error', function () { logoImg.style.display = 'none'; });
-                logoImg.src = inp.value;
+                logoImg.src = safeLogoUrl;
                 iconEl.replaceChildren(logoImg);
-              } else iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
+              } else {
+                iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
+              }
             }
           }
           if (section === 'branding' && key === 'faviconUrl') {

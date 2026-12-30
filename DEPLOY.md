@@ -105,11 +105,13 @@ Option B — **Caddy serving TLS itself**: add `docker-compose.caddy.yml` to `CO
 
 CoreScope subscribes to the brokers listed under `mqttSources` in `config.json`. To run a broker with it, add `docker-compose.mosquitto.yml` to `COMPOSE_FILE` and point the source at `mqtt://mosquitto:1883`. The comments in that file show the setting. Observers connect to `PROD_MQTT_PORT` (1883) on the host.
 
-## Deploying from CI
+## Deploying a release
 
-`.github/workflows/deploy-prod.yml` deploys a tagged release to a host that already runs the stack. It pulls the image, takes a `pg_dump`, migrates the schema with `corescope-migrate`, recreates `ingestor`, `analytics` and `prod`, checks that all three are healthy and rolls the images back if they are not. It assumes the compose file on the host references the local tag `corescope:prod` and has services named `ingestor`, `analytics`, `prod` and `postgres`. It never creates the database: the one-time move from SQLite is the cutover in [docs/user-guide/database.md](docs/user-guide/database.md), and no prod deploy should run before it.
+This repository builds and publishes the image and ships the reference `docker-compose.yml`. It does not deploy. Putting a release on a host (backup, schema migration, recreating the services, readiness checks, rollback) is done from the infrastructure repository, which fetches the compose file at the release tag. What that repository relies on is listed in [Contract for deployers](docs/deployment.md#contract-for-deployers).
 
-A failed deploy rolls the images back, not the schema. The dump in `/opt/corescope/backups` is how the data returns to where it was. Write migrations so the previous release still runs against them (add, do not drop or rename) for one release.
+The one-time move from SQLite is the cutover in [docs/user-guide/database.md](docs/user-guide/database.md). No deploy should run before it is done.
+
+A failed deploy rolls the images back, not the schema. Take a `pg_dump` before migrating: it is how the data returns to where it was. Write migrations so the previous release still runs against them (add, do not drop or rename) for one release.
 
 ## Coming from `manage.sh` or the single container
 

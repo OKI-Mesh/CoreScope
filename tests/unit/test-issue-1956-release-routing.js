@@ -184,7 +184,7 @@ function context(ref = 'refs/tags/v9.8.7', event = 'workflow_dispatch', inputs =
 // Honor the real job conditions AND implicit success() for needs. This catches
 // release-artifacts accidentally depending on the skipped image or E2E jobs.
 function route(ctx, failedJob) {
-  for (const name of ['changes', 'go-test', 'e2e-test', 'build-and-publish', 'release-artifacts', 'deploy', 'publish']) {
+  for (const name of ['changes', 'go-test', 'e2e-test', 'build-and-publish', 'release-artifacts', 'publish']) {
     const job = block(deploy, name, 2);
     assert.ok(job, `missing ${name} job`);
     const needs = value(job, 'needs', 4).replace(/[\[\]\s]/g, '').split(',').filter(Boolean);
@@ -228,7 +228,6 @@ for (const [name, edge] of [['matching', 'a'.repeat(40)], ['missing', null], ['m
   assert.equal(jobs['go-test'].result, 'success', `${name}: release still requires Go validation`);
   assert.equal(jobs['e2e-test'].result, matching ? 'skipped' : 'success', `${name}: e2e-test`);
   assert.equal(jobs['build-and-publish'].result, 'success', `${name}: build-and-publish`);
-  assert.equal(jobs.deploy.result, 'skipped');
   assert.equal(jobs.publish.result, 'skipped');
   console.log(`PASS ${name} edge: one artifact dispatch, correct image route`);
 }

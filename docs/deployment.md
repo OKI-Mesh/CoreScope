@@ -10,6 +10,7 @@ Comprehensive guide to deploying and operating CoreScope. For a quick start, see
 - [MQTT Setup](#mqtt-setup)
 - [TLS / HTTPS](#tls--https)
 - [Behind a CDN (Cloudflare, Fastly)](#behind-a-cdn-cloudflare-fastly)
+- [Contract for deployers](#contract-for-deployers)
 - [Monitoring & Health Checks](#monitoring--health-checks)
 - [Backup & Restore](#backup--restore)
 - [Troubleshooting](#troubleshooting)
@@ -492,14 +493,40 @@ the operator-side bypass rule.
 
 ---
 
+## Contract for deployers
+
+Deployment lives in the infrastructure repository, not here. It relies on the following, so changing any of it is a change to that contract.
+
+**Image.** `ghcr.io/oki-mesh/corescope:<tag>`, where a release tag is `vX.Y.Z`. One image runs all three application services; each service sets its own entrypoint (`/app/corescope-ingestor`, `/app/corescope-analytics`, `/app/corescope-server`).
+
+**Compose file.** `docker-compose.yml` at the same git ref defines `postgres`, `ingestor`, `analytics`, `prod` and `proxy`. Its application services use the image `corescope:latest` and `prod` has a `build:` section, so a deployer overrides `image` for `ingestor`, `analytics` and `prod`. The proxy needs `docker/Caddyfile.compose` from the same ref.
+
+**Environment.** `.env` must set `POSTGRES_PASSWORD` (letters and digits only, it is embedded in a URL), `INTERNAL_API_TOKEN` and `TELEMETRY_TOKEN`. `PROD_DATA_DIR`, `PROD_APP_BIND`, `PROD_APP_PORT` and `METRICS_BIND` have defaults.
+
+**Schema migration.** Run `docker compose run --rm --no-deps --entrypoint /app/corescope-migrate prod` before recreating the services, while the old containers still run, so a failed migration leaves the stack as it was. The ingestor also applies pending migrations when it starts. Write migrations that the previous release can still run against.
+
+**Readiness.** Ask each service itself, not Docker's health state:
+
+| Service | Request, from inside its container | Ready when |
+|---------|-----------------------------------|------------|
+| `prod` | `GET http://localhost:3000/api/healthz` | `{"ready":true,...}`; 503 while the packet store loads |
+| `ingestor` | `GET http://localhost:8082/healthz` | HTTP 204 |
+| `analytics` | `GET http://localhost:8081/healthz` | HTTP 204 |
+
+Cold start grows with the database (about 3 minutes at 8 GB and about 9 minutes at 50.9 GB), so do not use a fixed startup deadline. Wait until the service answers, fail on a container exit or a Docker restart, and keep a long hang guard only to stop a container that stays alive but never becomes ready. `GET /api/stats` on `prod` returning an `engine` field is a sufficient smoke test.
+
+**Rollback.** Retagging the images back is enough to roll the application back. The schema is not rolled back, so take `pg_dump -Fc` before migrating and keep it until the release has been verified.
+
+---
+
 ## Monitoring & Health Checks
 
 ### Docker health check
 
-The container includes a built-in health check that hits `/api/stats`:
+The compose file gives `prod` a health check on `/api/healthz`, which returns 503 until the packet store is loaded and `{"ready":true,...}` after, and `ingestor` and `analytics` health checks on their internal `/healthz`:
 
 ```bash
-docker inspect --format='{{.State.Health.Status}}' corescope
+docker inspect --format='{{.State.Health.Status}}' corescope-prod
 ```
 
 Docker reports `healthy` or `unhealthy` automatically. The check runs every 30 seconds.
