@@ -58,13 +58,19 @@
   var THEME_COLOR_KEYS = Object.keys(THEME_CSS_MAP).filter(function (k) { return k !== 'font' && k !== 'mono'; });
 
   // A logo URL is operator or user supplied, so it never goes into markup: only
-  // http(s) URLs and relative paths are accepted, and the <img> is built with
-  // DOM calls. Returns null when there is nothing safe to show.
+  // http(s) URLs, relative paths and data:image URLs are accepted, and the <img>
+  // is built with DOM calls. A data:image URL is inert in an <img> or a favicon
+  // (scripts in an SVG do not run when it is loaded as an image), so operators can
+  // embed a small logo; any other data: type is refused. Returns '' when there is
+  // nothing safe to show.
+  var DATA_IMAGE_URL = /^data:image\/(png|jpeg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon)[;,]/i;
+
   function _safeLogoUrl(raw) {
     if (!raw) return '';
     try {
       var parsed = new URL(raw, window.location.href);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+      if (parsed.protocol === 'data:' && DATA_IMAGE_URL.test(parsed.href)) return parsed.href;
     } catch (_) {}
     return '';
   }
@@ -694,7 +700,7 @@
     // that defeats cb-presets propagation by trapping the legacy palette in
     // the _roleOverrides map (where the live getter prefers it over the
     // --mc-role-X CSS vars that presets actually write). User-chosen
-    // overrides still flow through setRoleColorOverride() in customize.js.
+    // overrides still flow through setRoleColorOverride() in roles.js.
     var nc = effectiveConfig.nodeColors;
     if (nc) {
       // #1438 final: scope --mc-role-{role} writes to USER overrides only,
