@@ -677,7 +677,7 @@
     }
   }
 
-  function esc(s) { var d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+  function esc(s) { return escAttr(s || ''); }
   function escAttr(s) {
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;')
