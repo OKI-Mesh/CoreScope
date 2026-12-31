@@ -687,21 +687,34 @@
       .replace(/'/g, '&#39;');
   }
 
-  // Colours come from localStorage and the server config. A value that is not a hex
-  // colour is replaced by the fallback. A valid one is rebuilt from its numbers as
-  // #rrggbb, which is the only form a colour input accepts, so no part of the
-  // original text reaches the markup.
-  function hexColor(value, fallback) {
-    var m = typeof value === 'string' ? /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(value) : null;
-    if (!m) return fallback;
-    var h = m[1];
-    if (h.length === 3) h = h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
-    var out = '#';
-    for (var i = 0; i < 6; i += 2) {
-      var n = parseInt(h.substr(i, 2), 16);
-      out += (n < 16 ? '0' : '') + n.toString(16);
+  // Colours and font stacks come from localStorage and the server config. Both are
+  // rebuilt one character at a time from a fixed set of allowed characters, so only
+  // those characters can reach the markup. A colour that is not a hex colour is
+  // replaced by the fallback; a colour is returned as #rrggbb, the only form a colour
+  // input accepts.
+  var HEX_DIGITS = '0123456789abcdef';
+  var FONT_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ,-_.\'"';
+
+  function allowedChars(value, allowed) {
+    var out = '';
+    for (var i = 0; i < value.length; i++) {
+      var at = allowed.indexOf(value.charAt(i));
+      if (at !== -1) out += allowed.charAt(at);
     }
     return out;
+  }
+
+  function hexColor(value, fallback) {
+    if (typeof value !== 'string' || !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(value)) return fallback;
+    var digits = value.slice(1).toLowerCase();
+    if (digits.length === 3) {
+      digits = digits.charAt(0) + digits.charAt(0) + digits.charAt(1) + digits.charAt(1) + digits.charAt(2) + digits.charAt(2);
+    }
+    return '#' + allowedChars(digits.slice(0, 6), HEX_DIGITS);
+  }
+
+  function fontStack(value, fallback) {
+    return typeof value === 'string' ? allowedChars(value, FONT_CHARS) : fallback;
   }
 
   function injectStyles() {
@@ -867,7 +880,7 @@
 
   function renderColorRow(key, val, def, dataAttr) {
     var isFont = key === 'font' || key === 'mono';
-    if (!isFont) val = hexColor(val, hexColor(def, '#000000'));
+    val = isFont ? fontStack(val, '') : hexColor(val, hexColor(def, '#000000'));
     var inputHtml = isFont
       ? '<input type="text" id="cust-' + dataAttr + '-' + key + '" data-' + dataAttr + '="' + key + '" value="' + escAttr(val) + '" style="width:160px;font-size:11px;font-family:var(--mono);padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--input-bg);color:var(--text)">'
       : '<input type="color" id="cust-' + dataAttr + '-' + key + '" data-' + dataAttr + '="' + key + '" value="' + val + '">' +
