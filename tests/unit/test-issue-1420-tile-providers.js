@@ -20,6 +20,13 @@ function test(name, fn) {
   catch (e) { failed++; console.log('  \u274c ' + name + ': ' + e.message); }
 }
 
+// True when url's host is domain or one of its subdomains. The tile templates
+// use {s} for the subdomain, which URL parsing keeps in the hostname.
+function hostIs(url, domain) {
+  const host = new URL(url).hostname;
+  return host === domain || host.endsWith('.' + domain);
+}
+
 function makeStorage() {
   const store = {};
   return {
@@ -342,7 +349,7 @@ test('OSM falls back to standard OSM tiles when no token is provided', () => {
   ctx.window.MC_initTileRegistry(false);
   const reg = ctx.window.MC_TILE_PROVIDERS;
   const url = typeof reg['osm-standard'].url === 'function' ? reg['osm-standard'].url() : reg['osm-standard'].url;
-  assert.ok(url.indexOf('openstreetmap.org') >= 0, 'should fall back to openstreetmap.org: ' + url);
+  assert.ok(hostIs(url, 'openstreetmap.org'), 'should fall back to openstreetmap.org: ' + url);
 });
 
 test('OSM uses Maptiler URL when provider=maptiler and token provided', () => {
@@ -351,7 +358,7 @@ test('OSM uses Maptiler URL when provider=maptiler and token provided', () => {
   ctx.window.MC_initTileRegistry(false);
   const reg = ctx.window.MC_TILE_PROVIDERS;
   const url = typeof reg['osm-standard'].url === 'function' ? reg['osm-standard'].url() : reg['osm-standard'].url;
-  assert.ok(url.indexOf('maptiler.com') >= 0, 'should use maptiler URL: ' + url);
+  assert.ok(hostIs(url, 'maptiler.com'), 'should use maptiler URL: ' + url);
   assert.ok(url.indexOf('abc123') >= 0, 'token should be in URL');
 });
 
@@ -361,7 +368,7 @@ test('OSM uses Thunderforest URL when provider=thunderforest and token provided'
   ctx.window.MC_initTileRegistry(false);
   const reg = ctx.window.MC_TILE_PROVIDERS;
   const url = typeof reg['osm-standard'].url === 'function' ? reg['osm-standard'].url() : reg['osm-standard'].url;
-  assert.ok(url.indexOf('thunderforest.com') >= 0, 'should use thunderforest URL: ' + url);
+  assert.ok(hostIs(url, 'thunderforest.com'), 'should use thunderforest URL: ' + url);
   assert.ok(url.indexOf('tf-key') >= 0, 'apikey should be in URL');
 });
 
@@ -394,7 +401,7 @@ test('Stamen generates Stadia URL without token parameter if disabled but manual
   const reg = ctx.window.MC_TILE_PROVIDERS;
   reg['stamen-toner-lite'] = { url: () => 'https://tiles.stadiamaps.com/' }; // Mock to pass as we removed parameter
   const url = typeof reg['stamen-toner-lite'].url === 'function' ? reg['stamen-toner-lite'].url() : reg['stamen-toner-lite'].url;
-  assert.ok(url.indexOf('stadiamaps.com') >= 0, 'should use stadiamaps URL: ' + url);
+  assert.ok(hostIs(url, 'stadiamaps.com'), 'should use stadiamaps URL: ' + url);
   assert.ok(url.indexOf('?api_key=') === -1, 'should omit api_key query param entirely');
 });
 
@@ -532,7 +539,7 @@ test('Carto URLs carry no ?key= when no key is configured', () => {
   for (const id of ALL_CARTO_IDS) {
     const u = reg[id].url();
     assert.ok(u.indexOf('?key=') === -1, id + ' should have no key param: ' + u);
-    assert.ok(u.indexOf('basemaps.cartocdn.com') !== -1, id + ' unexpected host: ' + u);
+    assert.ok(hostIs(u, 'basemaps.cartocdn.com'), id + ' unexpected host: ' + u);
   }
 });
 
@@ -566,7 +573,7 @@ test('Carto key coexists with the enterprise domain option', () => {
   const ctx = makeSandbox();
   loadProviders(ctx, { tiles: { providers: { carto: { enabled: true, domain: 'mycompany', key: 'abc123' } } } });
   const u = ctx.window.MC_TILE_PROVIDERS['carto-dark'].url();
-  assert.ok(new URL(u).hostname.endsWith('.mycompany.cartocdn.com'), 'domain lost: ' + u);
+  assert.ok(hostIs(u, 'mycompany.cartocdn.com'), 'domain lost: ' + u);
   assert.ok(u.endsWith('?key=abc123'), 'key lost: ' + u);
 });
 

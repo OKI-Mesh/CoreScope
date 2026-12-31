@@ -280,7 +280,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     } catch (e) {
       if (myId !== _loadObserversReqId) return; // discard stale error too
       document.getElementById('obsContent').innerHTML =
-        `<div class="text-muted" role="alert" aria-live="polite" style="padding:40px">Error loading observers: ${e.message}</div>`;
+        `<div class="text-muted" role="alert" aria-live="polite" style="padding:40px">Error loading observers: ${escapeHtml(e.message)}</div>`;
     }
   }
 

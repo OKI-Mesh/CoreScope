@@ -1142,7 +1142,8 @@
         }
         if (inp.dataset.key === 'branding.faviconUrl') {
           var link = document.querySelector('link[rel="icon"]');
-          if (link && inp.value) link.href = inp.value;
+          var favUrl = _v1SafeLogoUrl(inp.value);
+          if (link && favUrl) link.href = favUrl;
         }
       });
     });
@@ -1586,7 +1587,8 @@
           }
           if (userTheme.branding.faviconUrl) {
             const link = document.querySelector('link[rel="icon"]');
-            if (link) link.href = userTheme.branding.faviconUrl;
+            var favSaved = _v1SafeLogoUrl(userTheme.branding.faviconUrl);
+            if (link && favSaved) link.href = favSaved;
           }
         }
       }

@@ -826,7 +826,8 @@
       }
       if (br.faviconUrl) {
         var fav = document.querySelector('link[rel="icon"]');
-        if (fav) fav.href = br.faviconUrl;
+        var favUrl = _safeLogoUrl(br.faviconUrl);
+        if (fav && favUrl) fav.href = favUrl;
       }
       // #1518 — apply validated homeUrl override to .nav-brand[href].
       // Always call: invalid/empty restores '#/' so a cleared override visibly

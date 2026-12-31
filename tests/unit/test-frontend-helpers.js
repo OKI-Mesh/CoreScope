@@ -7448,7 +7448,7 @@ console.log('\n=== scope-audit.js: emptyStateHtml ===');
   });
 
   test('links to both so the reader can act on it', () => {
-    assert.ok(linkHosts(empty).includes('observer.gessaman.com'), 'observer firmware link');
+    assert.ok(linkHosts(empty).some(h => h === 'observer.gessaman.com'), 'observer firmware link');
     // Upstream links the repo; a fork may link its own hosted instance.
     assert.ok(/rx\.on8ar\.eu|coredrive-rx/.test(empty), 'companion app link');
   });
@@ -7498,7 +7498,7 @@ console.log('\n=== scope-audit.js: sourcesLineHtml ===');
 
   test('carries a link for each collector, not just their names', () => {
     assert.strictEqual((line.match(/<a /g) || []).length, 2, 'both collectors must be linked');
-    assert.ok(linkHosts(line).includes('observer.gessaman.com'), 'observer firmware link');
+    assert.ok(linkHosts(line).some(h => h === 'observer.gessaman.com'), 'observer firmware link');
     assert.ok(/rx\.on8ar\.eu|coredrive-rx/.test(line), 'companion app link');
   });
 
