@@ -678,12 +678,30 @@
   }
 
   function esc(s) { var d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
-  function escAttr(s) { return (s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+  function escAttr(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
-  // Colours come from localStorage and the server config. Anything that is not a
-  // plain hex colour is replaced by the default, so it cannot reach the markup.
+  // Colours come from localStorage and the server config. A value that is not a hex
+  // colour is replaced by the fallback. A valid one is rebuilt from its numbers as
+  // #rrggbb, which is the only form a colour input accepts, so no part of the
+  // original text reaches the markup.
   function hexColor(value, fallback) {
-    return (typeof value === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(value)) ? value : fallback;
+    var m = typeof value === 'string' ? /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(value) : null;
+    if (!m) return fallback;
+    var h = m[1];
+    if (h.length === 3) h = h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
+    var out = '#';
+    for (var i = 0; i < 6; i += 2) {
+      var n = parseInt(h.substr(i, 2), 16);
+      out += (n < 16 ? '0' : '') + n.toString(16);
+    }
+    return out;
   }
 
   function injectStyles() {
