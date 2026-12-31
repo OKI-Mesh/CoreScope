@@ -196,6 +196,23 @@ func (b *IngestBuffer) Stop() {
 	b.stopOnce.Do(func() { close(b.stop) })
 }
 
+// StopAndWait is the shutdown path: it stops the consumer and waits up to
+// budget for it to write what is already queued. It returns the number of
+// jobs still queued when it gave up, and whether the consumer finished. The
+// caller must stop the sources of new jobs first; a job submitted after the
+// consumer has finished is never run.
+func (b *IngestBuffer) StopAndWait(budget time.Duration) (left int, finished bool) {
+	b.Stop()
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case <-b.done:
+		return b.Pending(), true
+	case <-timer.C:
+		return b.Pending(), false
+	}
+}
+
 // Done returns a channel that is closed after the consumer goroutine has
 // exited. If Start() was never called, Done() never closes.
 func (b *IngestBuffer) Done() <-chan struct{} {

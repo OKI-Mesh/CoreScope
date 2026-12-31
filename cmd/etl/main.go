@@ -15,7 +15,7 @@ func main() {
 	sqlitePath := flag.String("sqlite", "", "path to the SQLite snapshot (a .backup file, never the live WAL-mode file)")
 	dsn := flag.String("dsn", os.Getenv("DATABASE_URL"), "Postgres connection string (default: $DATABASE_URL)")
 	commit := flag.Bool("commit", false, "commit the load; without it the load runs in full and is rolled back")
-	since := flag.String("since", "", "load only transmissions last heard at or after this UTC midnight (RFC3339) and roll up every earlier hour; default: load everything")
+	since := flag.String("since", "", "load only the transmissions last heard at or after this UTC midnight (RFC3339); everything older is not loaded as rows, and only its hourly rollups are kept. Nodes, observers, observer metrics and dropped packets always load in full. Default: load everything")
 	flag.Parse()
 
 	cutoff, err := ParseCutoff(*since)
@@ -72,6 +72,9 @@ func load(ctx context.Context, src *Source, tx pgx.Tx, cutoff Cutoff, report *Re
 		return err
 	}
 	if err := requireEmptyClientTables(ctx, src); err != nil {
+		return err
+	}
+	if err := reportUnloadedTables(ctx, src, report); err != nil {
 		return err
 	}
 	nodes, err := loadNodes(ctx, src, tx, report)

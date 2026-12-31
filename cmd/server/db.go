@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+
 	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 
 	"github.com/OKI-Mesh/CoreScope/api"
@@ -11,10 +12,10 @@ import (
 
 func ptr[T any](v T) *T { return &v }
 
-// OpenDB opens the server's read-only Postgres handle and refuses to start
+// OpenDB opens the server's read-only Postgres handle (30 s statement timeout) and refuses to start
 // unless the schema is fully migrated (AssertReady).
 func OpenDB(ctx context.Context, dsn string) (*database.DB, error) {
-	pgConn, err := dbconn.OpenReadOnly(ctx, dsn)
+	pgConn, err := dbconn.OpenServer(ctx, dsn)
 	if err != nil {
 		return nil, err
 	}

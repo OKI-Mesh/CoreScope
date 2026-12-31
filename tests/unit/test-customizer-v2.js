@@ -25,6 +25,7 @@ function makeSandbox() {
       dispatchEvent: () => {},
       SITE_CONFIG: {},
       _SITE_CONFIG_ORIGINAL_HOME: null,
+      location: { href: 'https://mesh.example/' },
     },
     document: {
       readyState: 'loading',
@@ -49,7 +50,7 @@ function makeSandbox() {
     localStorage,
     setTimeout: (fn) => fn(),
     clearTimeout: () => {},
-    Date, Math, Array, Object, JSON, String, Number, Boolean,
+    Date, Math, Array, Object, JSON, String, Number, Boolean, URL,
     parseInt, parseFloat, isNaN, Infinity, NaN, undefined,
     MutationObserver: class { observe() {} },
     HashChangeEvent: class {},
@@ -578,6 +579,49 @@ test('validateShape rejects non-array myNodes', () => {
   api.init({});
   const result = api.validateShape({ myNodes: 'not-an-array' });
   assert.ok(!result.valid, 'non-array myNodes should be invalid');
+});
+
+// ── Logo URL is never put into markup ──
+console.log('logo URL safety:');
+test('safeLogoUrl accepts http, https and relative URLs', () => {
+  const { api } = loadCustomizer();
+  assert.ok(api.safeLogoUrl('https://example.org/logo.png').startsWith('https://example.org/'));
+  assert.ok(api.safeLogoUrl('http://example.org/logo.png').startsWith('http://example.org/'));
+  assert.ok(api.safeLogoUrl('img/logo.svg').endsWith('img/logo.svg'));
+});
+
+test('safeLogoUrl rejects script and data URLs and attribute breakouts', () => {
+  const { api } = loadCustomizer();
+  for (const raw of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,<script>1</script>', 'vbscript:x', '']) {
+    assert.strictEqual(api.safeLogoUrl(raw), '', raw);
+  }
+  const broken = api.safeLogoUrl('x" onerror="alert(1)');
+  assert.ok(!broken.includes('"'), 'a quote must come back percent-encoded: ' + broken);
+});
+
+test('setBrandIcon builds an img with DOM calls for a URL', () => {
+  const { api } = loadCustomizer();
+  const seen = { markup: [], child: null };
+  const iconEl = {
+    set innerHTML(v) { seen.markup.push(v); },
+    replaceChildren(node) { seen.child = node; },
+  };
+  api.setBrandIcon(iconEl, 'https://example.org/a.png');
+  assert.deepStrictEqual(seen.markup, []);
+  assert.strictEqual(seen.child.src, 'https://example.org/a.png');
+});
+
+test('setBrandIcon falls back to the bundled icon for an unsafe URL', () => {
+  const { api } = loadCustomizer();
+  const seen = { markup: [], child: null };
+  const iconEl = {
+    set innerHTML(v) { seen.markup.push(v); },
+    replaceChildren(node) { seen.child = node; },
+  };
+  api.setBrandIcon(iconEl, 'javascript:alert(1)');
+  assert.strictEqual(seen.child, null);
+  assert.strictEqual(seen.markup.length, 1);
+  assert.ok(!/javascript/i.test(seen.markup[0]), seen.markup[0]);
 });
 
 // ── Summary ──

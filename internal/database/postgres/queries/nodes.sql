@@ -123,14 +123,11 @@ WITH page AS (
       AND (sqlc.narg(heard_since)::timestamptz IS NULL OR n.last_seen > sqlc.narg(heard_since)::timestamptz)
       AND (COALESCE(cardinality(sqlc.narg(regions)::text[]), 0) = 0
            OR EXISTS (
-                -- #1143: from_pubkey is the indexed column set at ingest for ADVERT rows
+                -- node_regions is kept by the analytics job and outlives the adverts it came from
                 SELECT 1
-                FROM transmissions t
-                JOIN observations o ON o.transmission_id = t.id
-                JOIN observers obs ON obs.id = o.observer_idx
-                WHERE t.from_pubkey = n.public_key
-                  AND t.payload_type = 4
-                  AND obs.iata = ANY(sqlc.narg(regions)::text[])
+                FROM node_regions nr
+                WHERE nr.node_pubkey = n.public_key
+                  AND nr.iata = ANY(sqlc.narg(regions)::text[])
            ))
       AND n.public_key <> ALL(COALESCE(sqlc.narg(exclude_keys)::text[], '{}'))
       AND NOT EXISTS (
@@ -172,12 +169,9 @@ WHERE (sqlc.narg(role)::text IS NULL OR n.role = sqlc.narg(role)::text)
   AND (COALESCE(cardinality(sqlc.narg(regions)::text[]), 0) = 0
        OR EXISTS (
             SELECT 1
-            FROM transmissions t
-            JOIN observations o ON o.transmission_id = t.id
-            JOIN observers obs ON obs.id = o.observer_idx
-            WHERE t.from_pubkey = n.public_key
-              AND t.payload_type = 4
-              AND obs.iata = ANY(sqlc.narg(regions)::text[])
+            FROM node_regions nr
+            WHERE nr.node_pubkey = n.public_key
+              AND nr.iata = ANY(sqlc.narg(regions)::text[])
        ));
 
 -- name: ListNodeCoordinates :many

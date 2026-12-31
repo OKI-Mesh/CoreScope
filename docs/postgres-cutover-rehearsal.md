@@ -18,15 +18,25 @@ sections 4 to 8 on the new build before the real cutover.
 - Never point `-dsn`, `DATABASE_URL` or `db.connectionString` at the production
   Postgres. The ETL refuses a non-empty target, but the analytics, ingestor and
   server do not refuse anything. Use a database named `rehearsal_YYYYMMDD`.
-- Never open the live SQLite file. Only a `.backup` copy.
+- Never open the live SQLite file for anything but taking the copy. Only a `VACUUM INTO` or `.backup` copy is ever read.
 - Do not run the ingestor against the production MQTT brokers. A second
   subscriber with the same client id kicks the real one off.
+- Never run the dry run in the database you will commit into. A dry run rolls back
+  its rows, and the dead space it leaves in the tables and indexes is only partly
+  reused by the committed load: the rehearsal database came out at 57 GB, with a
+  `observations_pkey` of 4 GB where about 1.3 GB would do. Give the dry run its own
+  database, or drop and recreate the target between the two runs.
+- On the TrueNAS host the repository folder is not writable by `truenas_admin`, so
+  redirect logs and the rehearsal config to `/tmp` (a `>` redirect runs as you, so
+  `sudo` in front of the command does not help; use `| sudo tee`). Run `psql` as
+  `sudo docker exec -i rehearsal-pg psql -U corescope ...`. A copy of the production
+  config made for the rehearsal holds real keys: delete it with `sudo rm` when done.
 - Write every number in section 10 down as you go. A rehearsal that is not
   recorded has to be repeated.
 
 ## 1. Before you start
 
-- [ ] Tarballs 22 to 25 are applied and the full suite is green on Postgres 18
+- [ ] The checkout is the commit you will deploy and the full suite is green on Postgres 18
       (`go vet ./...`, `go test -race ./cmd/ingestor ./cmd/analytics ./internal/...`,
       `cd cmd/server && go test -race ./...`, `bash scripts/check-db-boundary.sh`).
 - [ ] `sqlc generate` leaves no diff.
@@ -78,9 +88,20 @@ go build -o bin/corescope-ingestor  ./cmd/ingestor
 
 ## 3. Take the snapshot and check it
 
-On the production host, off-peak. `.backup` reads the database while the ingestor
-keeps writing, so it is safe, but it reads the whole file; note how long it takes
-and how it affects the live server.
+On the production host, off-peak. Both ways read the whole file, so note how long
+it takes, how it affects the live server, and check free space first: the copy is
+about as large as the database (`df -h` on the target directory).
+
+For the rehearsal, while production keeps running, `VACUUM INTO` writes a compacted,
+consistent copy from a read transaction:
+
+```bash
+time sqlite3 /path/to/meshcore.db "VACUUM INTO '${SNAPSHOT}'"
+sqlite3 "$SNAPSHOT" "PRAGMA integrity_check;"                   # ok
+```
+
+The real cutover stops the ingestor first and uses `.backup`, so nothing writes
+while the copy is taken:
 
 ```bash
 time sqlite3 /path/to/meshcore.db ".backup ${SNAPSHOT}"
@@ -118,6 +139,20 @@ sqlite3 "$SNAPSHOT" "SELECT iata, count(*) FROM observers
 The decided path loads the full history, lets the analytics job roll it up, then
 prunes. That means `-since` is left out.
 
+The dry run belongs to the rehearsal only. The real cutover runs `-commit` once,
+because the rehearsal has already shown that the load reconciles, and a dry run
+costs a full load of downtime. Whenever a load stops before it commits, for any
+reason, recreate the target before the next attempt: a rolled-back load leaves dead
+space that the next load only partly reuses. Recreate means drop the database, create
+it again and migrate it again (the first migration creates the PostGIS extension):
+
+```bash
+docker exec -i rehearsal-pg psql -U corescope -d postgres \
+  -c "DROP DATABASE ${REHEARSAL_DB} WITH (FORCE)" \
+  -c "CREATE DATABASE ${REHEARSAL_DB}"
+./bin/corescope-migrate -dsn "$DATABASE_URL"
+```
+
 ```bash
 # dry run: the load runs in full and rolls back
 /usr/bin/time -v ./bin/corescope-etl -sqlite "$SNAPSHOT" -dsn "$DATABASE_URL" 2>&1 | tee etl-dry-run.txt
@@ -126,17 +161,43 @@ prunes. That means `-since` is left out.
 grep -iE "problem|mismatch|differs|unexplained" etl-dry-run.txt
 
 # ground truth against the snapshot
-ETL_SNAPSHOT="$SNAPSHOT" go test ./cmd/etl -run GroundTruth -count=1
+# cmd/etl is its own Go module, so run the test from inside it. It needs Docker, or TEST_PG_DSN
+# pointing at a scratch Postgres.
+(cd cmd/etl && ETL_SNAPSHOT="$SNAPSHOT" go test -run GroundTruth -count=1 .)
 
-# the real load
+# recreate and migrate the target (the commands above) before the load, then the real load
 /usr/bin/time -v ./bin/corescope-etl -sqlite "$SNAPSHOT" -dsn "$DATABASE_URL" -commit 2>&1 | tee etl-commit.txt
 ```
 
 Pass criteria: the sampled comparison reports zero unexplained differences, the
 reconciliation balances for every table, there is no `stored hash differs` line, and
-the two non-hex observers (`DEVICE`, `NEGUS_ETHERMESH_1W`) and two bad IATA values
-are named in the report. From `/usr/bin/time -v` record "Elapsed (wall clock)" and
-"Maximum resident set size" for both runs.
+the three non-hex observers (`DEVICE`, `NEGUS_ETHERMESH_1W`, `neonhub`, none with
+observations) and the IATA fixes (one value that is not three letters set to NULL,
+one trimmed and upper-cased) are named in the report. From `/usr/bin/time -v`
+record "Elapsed (wall clock)" and "Maximum resident set size" for both runs.
+
+After the committed load, before the analytics job, give the planner statistics and
+check that it will use the index for a day of observations. `observations.transmission_id`
+carries `n_distinct = -0.077` from the base migration, because ANALYZE alone
+estimated 37 thousand distinct values where there are about four million, and the
+planner then scanned the whole table for every day of the rollup:
+
+```sql
+VACUUM (ANALYZE, VERBOSE);
+
+SELECT attname, n_distinct FROM pg_stats
+WHERE tablename = 'observations' AND attname = 'transmission_id';   -- -0.077
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT date_trunc('hour', t.first_seen, 'UTC'), t.payload_type, cardinality(o.hop_prefixes), count(*)
+FROM observations o JOIN transmissions t ON t.id = o.transmission_id
+WHERE t.first_seen >= '<a day inside the data>' AND t.first_seen < '<the next day>'
+GROUP BY 1, 2, 3;
+```
+
+The plan must use `Index Scan using idx_observations_tx_ts` and finish in about a
+second. A `Parallel Seq Scan on observations` means the statistic is missing, and
+the rollup would take hours.
 
 Optional comparison run: the same load with the production cutoff
 (`-since $(date -u -d "${PACKET_DAYS} days ago" +%Y-%m-%dT00:00:00Z)`) into a second
@@ -160,6 +221,24 @@ JSON
 /usr/bin/time -v ./bin/corescope-analytics -config rehearsal-config.json -once 2>&1 | tee analytics-once.txt
 ```
 
+The rollup prints nothing until it finishes. To see it work, run these from another
+terminal. Each day deletes and reinserts its rows, so the counters show the pace;
+a run that fails keeps the days it finished final and the next run resumes there:
+
+```sql
+SELECT now(), n_tup_ins, n_tup_del FROM pg_stat_user_tables WHERE relname = 'hop_stats_hourly';
+SELECT pid, state, wait_event_type, now() - query_start AS running, left(query, 70)
+FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle';
+```
+
+Measured pace: with the statistic in place the rollup of a recent window took 23 minutes
+18 seconds. After the planner and query fixes (the `n_distinct` statistic, a materialized
+`keys` CTE in the discovery responders and stats queries, and cheaper hex checks in the
+neighbor links) the same window took 6 minutes 17 seconds. A full year has not been timed
+since; an estimate from that ratio is 1.3 to 1.9 hours, and the prune of the rows older than
+`packetDays` took 49 minutes to 1 hour 14 minutes on the two copies it was tried on. Time the
+full run on the final build and replace these numbers.
+
 Read `analytics-once.txt`:
 
 - The `[rollup]` lines come first and report the hours rolled and `rolled_through`.
@@ -179,12 +258,14 @@ Lifetime totals must survive the prune: the rollup tables now hold history for r
 that no longer exist.
 
 ```sql
--- rolled_through is the cutoff day or later, and older than the oldest raw row
+-- rolled_through is at the cutoff day (today minus the rollup window) or later
 SELECT name, rolled_through, updated_at FROM rollup_state;
-SELECT min(first_seen), max(first_seen), count(*) FROM transmissions;
+SELECT min(last_seen), max(last_seen), count(*) FROM transmissions;
 
--- the raw window is about packetDays wide (14 here)
-SELECT min(first_seen) >= now() - interval '15 days' AS window_ok FROM transmissions;
+-- the raw window is about packetDays wide (14 here). The prune keeps a transmission
+-- whose last_seen is still inside the window, even when its first_seen is older, so a
+-- few thousand older rows remain by design: judge the window by last_seen.
+SELECT min(last_seen) >= now() - interval '15 days' AS window_ok FROM transmissions;
 
 -- lifetime totals from the rollups equal the SQLite totals from section 3,
 -- minus rows the ETL report counted as dropped, skipped or merged
@@ -194,7 +275,7 @@ FROM packet_stats_hourly;
 
 Also check and write down:
 
-- Row counts of `nodes`, `observers`, `neighbor_edges` and `observer_metrics`
+- Row counts of `nodes`, `observers`, `neighbor_links_daily` and `observer_metrics`
   against the ETL report.
 - `SELECT count(*) FROM nodes WHERE default_scope IS NULL` against the snapshot.
 - Table sizes after the prune:
@@ -283,12 +364,12 @@ Then compare the row counts of the large tables, and `sum(transmissions)` from
 
 | Item | Value |
 |---|---|
-| `.backup` of the snapshot: seconds, file size, effect on the live server | |
+| `VACUUM INTO` or `.backup` of the snapshot: seconds, file size, effect on the live server | |
 | ETL dry run: wall clock, peak RSS | |
 | ETL committed run: wall clock, peak RSS | |
 | ETL report: every `Problem` line, dropped, skipped and merged counts | |
 | `corescope-analytics -once`: wall clock (rollup, prune) | |
-| Rows pruned, `rolled_through`, oldest raw `first_seen` | |
+| Rows pruned, `rolled_through`, oldest raw `last_seen` | |
 | Lifetime totals: SQLite against `packet_stats_hourly` | |
 | Table sizes after the prune; `n_dead_tup` at 0 and 30 minutes | |
 | Server cold start (time to ready), server RSS | |
@@ -304,7 +385,9 @@ start, smoke test. Add the measured times and a margin of at least 50%.
 
 1. Announce. Pull the rollback image tag (section 1) onto the host and keep it.
 2. Stop the ingestor. Take the `.backup` (section 3).
-3. Create the empty Postgres, migrate it (section 2), run the committed ETL (section 4).
+3. Create the empty Postgres, migrate it (section 2), run the committed ETL (section 4)
+   with `-commit` straight away: no dry run. If it stops before it commits, drop and
+   create the database and migrate it again before you retry.
 4. Run `corescope-analytics -once` with the production config (section 5).
 5. Validate (section 6). Roll back if any pass criterion fails.
 6. Set `retention.packetDays` and the DSN in the production config, then start the
@@ -318,4 +401,4 @@ start, smoke test. Add the measured times and a margin of at least 50%.
 
 The first prune after go-live happens about `PACKET_DAYS` later. On that day check
 that `/api/stats` lifetime totals changed only by the traffic that arrived and that
-`rollup_state.rolled_through` is older than the oldest raw `first_seen` day.
+`rollup_state.rolled_through` has advanced by the days since go-live.

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"math"
 	"net/http"
@@ -19,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 
 	"github.com/OKI-Mesh/CoreScope/internal/config"
 
@@ -1213,7 +1214,7 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleChannelMessages(w http.ResponseWriter, r *http.Request) {
 	hash := mux.Vars(r)["hash"]
 	limit := queryLimit(r, 100, s.cfg.ListLimits.ChannelMessagesMax)
-	offset := queryInt(r, "offset", 0)
+	offset := queryOffset(r)
 	region := r.URL.Query().Get("region")
 	// The database has the full history; the in-memory store has limited retention.
 	messages, total, err := s.getChannelMessages(r.Context(), hash, false, limit, offset, region)

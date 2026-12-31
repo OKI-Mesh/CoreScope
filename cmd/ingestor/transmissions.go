@@ -38,21 +38,29 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 	// transmitted it.
 	shifted := s.shifted.Observe(data.RawHex, rxTime)
 
-	txID, isNew, err := s.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
-		RawHex:           data.RawHex,
-		Hash:             hash,
-		RouteType:        data.RouteType,
-		PayloadType:      data.PayloadType,
-		PayloadVersion:   data.PayloadVersion,
-		DecodedJSON:      data.DecodedJSON,
-		ChannelHash:      data.ChannelHash,
-		ChannelEncrypted: data.ChannelEncrypted,
-		ScopeMatch:       data.ScopeMatch,
-		ScopeName:        scopeNameForDB(data),
-		Code1:            data.Code1,
-		Code2:            data.Code2,
-		Advert:           data.Advert,
-	}, rxTime)
+	var (
+		txID  int64
+		isNew bool
+	)
+	err := retryOnConnection(ctx, "insert transmission", func() error {
+		var err error
+		txID, isNew, err = s.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
+			RawHex:           data.RawHex,
+			Hash:             hash,
+			RouteType:        data.RouteType,
+			PayloadType:      data.PayloadType,
+			PayloadVersion:   data.PayloadVersion,
+			DecodedJSON:      data.DecodedJSON,
+			ChannelHash:      data.ChannelHash,
+			ChannelEncrypted: data.ChannelEncrypted,
+			ScopeMatch:       data.ScopeMatch,
+			ScopeName:        scopeNameForDB(data),
+			Code1:            data.Code1,
+			Code2:            data.Code2,
+			Advert:           data.Advert,
+		}, rxTime)
+		return err
+	})
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)
 		return false, fmt.Errorf("insert transmission: %w", err)
@@ -88,7 +96,12 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 		RawHex:         data.RawHex,
 	}
 
-	_, inserted, err := s.db.InsertObservationWithHops(ctx, obs, hops, resolved)
+	var inserted bool
+	err = retryOnConnection(ctx, "insert observation", func() error {
+		var err error
+		_, inserted, err = s.db.InsertObservationWithHops(ctx, obs, hops, resolved)
+		return err
+	})
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)
 		log.Printf("[db] observation+hops insert failed, rolled back: %v", err)

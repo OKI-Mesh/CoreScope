@@ -46,7 +46,7 @@ pg_restore --dbname="$TARGET_DATABASE_URL" corescope.dump
 
 ## Moving from SQLite
 
-This is a one-time conversion. `cmd/etl` reads a snapshot of the SQLite file (never the live file) and loads it into an empty, migrated Postgres database in a single transaction. Without `-commit` the load runs in full and rolls back, so every first run is a dry run. Rehearse the whole procedure on a copy of production first: [postgres-cutover-rehearsal.md](../postgres-cutover-rehearsal.md) has the pass criteria and the places where it is slow.
+This is a one-time conversion. `cmd/etl` reads a snapshot of the SQLite file (never the live file) and loads it into an empty, migrated Postgres database in a single transaction. Without `-commit` the load runs in full and rolls back, so a run without the flag is a dry run. Dry runs are for the rehearsal; the real cutover runs `-commit` once. Rehearse the whole procedure on a copy of production first: [postgres-cutover-rehearsal.md](postgres-cutover-rehearsal.md) has the pass criteria and the places where it is slow.
 
 The ETL is in the image as `/app/corescope-etl`, so every command below runs from the compose stack, with the database address already in its environment. It is a one-time tool and will be removed from the image once the last SQLite database has been converted.
 
@@ -65,19 +65,15 @@ The ETL is in the image as `/app/corescope-etl`, so every command below runs fro
    sqlite3 /path/to/snapshots/snapshot.db "PRAGMA integrity_check;"      # ok
    ```
 
-4. **Dry run, then commit.** The container needs the snapshot, so mount its directory. Mount the directory rather than the file, and not read-only: the ETL opens the snapshot read-only, but SQLite may still create a `-shm` file beside a snapshot that was taken from a WAL-mode database. `-T` stops compose attaching a terminal so the output can be piped.
+4. **Load with `-commit`.** The rehearsal already ran the dry run, so the real load commits at once. The container needs the snapshot, so mount its directory. Mount the directory rather than the file, and not read-only: the ETL opens the snapshot read-only, but SQLite may still create a `-shm` file beside a snapshot that was taken from a WAL-mode database. `-T` stops compose attaching a terminal so the output can be piped.
 
    ```bash
-   etl() {
-     docker compose run --rm --no-deps -T -v /path/to/snapshots:/snapshots \
-       --entrypoint /app/corescope-etl prod -sqlite /snapshots/snapshot.db "$@"
-   }
-   etl 2>&1 | tee etl-dry-run.txt                       # rolls back
-   grep -iE "problem|mismatch|differs|unexplained" etl-dry-run.txt
-   etl -commit 2>&1 | tee etl-commit.txt
+   docker compose run --rm --no-deps -T -v /path/to/snapshots:/snapshots \
+     --entrypoint /app/corescope-etl prod -sqlite /snapshots/snapshot.db -commit 2>&1 | tee etl-commit.txt
+   grep -iE "problem|mismatch|differs|unexplained" etl-commit.txt
    ```
 
-   The dry run must report no unexplained differences and no `stored hash differs`, and the reconciliation must balance for every table. A dry run leaves dead space behind, so if you rehearse on the same database that you will commit into, drop and recreate it between the two runs.
+   The report must show no unexplained differences and no `stored hash differs`, and the reconciliation must balance for every table. The load is one transaction, so a failure commits nothing, but it leaves dead space behind. Before you retry, recreate the database: drop it, create it again and run the migration (step 2) again. To run a dry run anyway (without `-commit`), do it in a database of its own, never in the one you will commit into.
 5. **Give the planner statistics.** Without this the rollup plans a full scan of `observations` for every day.
 
    ```bash

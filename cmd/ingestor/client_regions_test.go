@@ -34,7 +34,7 @@ func TestHandleClientRegionsWritesRow(t *testing.T) {
 		"truncated": false,
 		"gps":       map[string]interface{}{"lat": 51.05, "lon": 3.72, "acc_m": 8.0},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	if n := declaredRegionsCount(t, s); n != 1 {
 		t.Fatalf("rows = %d, want 1", n)
@@ -69,7 +69,7 @@ func TestHandleClientRegionsInvalidTopicPubkeyDropped(t *testing.T) {
 		"target":    testTargetPK,
 		"regions":   []interface{}{"be"},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", "NOT-HEX!", msg)
+	handleClientRegions(ctx, s, "test", "NOT-HEX!", msg)
 
 	if n := declaredRegionsCount(t, s); n != 0 {
 		t.Fatalf("rows = %d, want 0 for an invalid topic pubkey", n)
@@ -89,15 +89,15 @@ func TestHandleClientRegionsRejectsInvalidTarget(t *testing.T) {
 	}
 
 	missing := base()
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, missing)
+	handleClientRegions(ctx, s, "test", testCompanionPK, missing)
 
 	invalid := base()
 	invalid["target"] = "not-hex!"
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, invalid)
+	handleClientRegions(ctx, s, "test", testCompanionPK, invalid)
 
 	empty := base()
 	empty["target"] = ""
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, empty)
+	handleClientRegions(ctx, s, "test", testCompanionPK, empty)
 
 	if n := declaredRegionsCount(t, s); n != 0 {
 		t.Fatalf("rows = %d, want 0 — all three target values must be rejected", n)
@@ -121,7 +121,7 @@ func TestHandleClientRegionsRejectsWrongLengthTarget(t *testing.T) {
 		"target":    testTargetPK[:8], // valid hex, but only 8 of the required 64 chars
 		"regions":   []interface{}{"be"},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	if n := declaredRegionsCount(t, s); n != 0 {
 		t.Fatalf("rows = %d, want 0 — a target shorter than 64 hex chars must be rejected", n)
@@ -139,7 +139,7 @@ func TestHandleClientRegionsEmptyListIsValid(t *testing.T) {
 		"target":    testTargetPK,
 		"regions":   []interface{}{},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	if n := declaredRegionsCount(t, s); n != 1 {
 		t.Fatalf("rows = %d, want 1 — an empty regions list is a valid observation", n)
@@ -171,15 +171,15 @@ func TestHandleClientRegionsMalformedPayloadDropped(t *testing.T) {
 	}
 
 	missing := base()
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, missing)
+	handleClientRegions(ctx, s, "test", testCompanionPK, missing)
 
 	wrongType := base()
 	wrongType["regions"] = "be,be-vlg"
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, wrongType)
+	handleClientRegions(ctx, s, "test", testCompanionPK, wrongType)
 
 	badElement := base()
 	badElement["regions"] = []interface{}{"be", 42.0}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, badElement)
+	handleClientRegions(ctx, s, "test", testCompanionPK, badElement)
 
 	if n := declaredRegionsCount(t, s); n != 0 {
 		t.Fatalf("rows = %d, want 0 — all three malformed payloads must be dropped, not half-stored", n)
@@ -197,7 +197,7 @@ func TestHandleClientRegionsNoGPSStoresNullLatLon(t *testing.T) {
 		"target":    testTargetPK,
 		"regions":   []interface{}{"be"},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	if n := declaredRegionsCount(t, s); n != 1 {
 		t.Fatalf("rows = %d, want 1 — no GPS must not drop the observation", n)
@@ -226,7 +226,7 @@ func TestHandleClientRegionsTruncatedCarriedThrough(t *testing.T) {
 		"regions":   []interface{}{"be"},
 		"truncated": true,
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	cur, err := s.CurrentDeclaredRegions(ctx, testTargetPK)
 	if err != nil {
@@ -251,7 +251,7 @@ func TestHandleClientRegionsRepeaterClockRoundTrips(t *testing.T) {
 		"regions":        []interface{}{"be"},
 		"repeater_clock": 1755518096.0,
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	cur, err := s.CurrentDeclaredRegions(ctx, testTargetPK)
 	if err != nil {
@@ -276,7 +276,7 @@ func TestHandleClientRegionsOmittedRepeaterClockIsNull(t *testing.T) {
 		"target":    testTargetPK,
 		"regions":   []interface{}{"be"},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	cur, err := s.CurrentDeclaredRegions(ctx, testTargetPK)
 	if err != nil {
@@ -302,7 +302,7 @@ func TestHandleClientRegionsPosAccMRoundTrips(t *testing.T) {
 		"regions":   []interface{}{"be"},
 		"gps":       map[string]interface{}{"lat": 51.05, "lon": 3.72, "acc_m": 8.5},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	cur, err := s.CurrentDeclaredRegions(ctx, testTargetPK)
 	if err != nil {
@@ -327,7 +327,7 @@ func TestHandleClientRegionsOmittedPosAccMIsNull(t *testing.T) {
 		"regions":   []interface{}{"be"},
 		"gps":       map[string]interface{}{"lat": 51.05, "lon": 3.72},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	cur, err := s.CurrentDeclaredRegions(ctx, testTargetPK)
 	if err != nil {
@@ -353,7 +353,7 @@ func TestHandleClientRegionsRejectedPositionDropsPosAccM(t *testing.T) {
 		"regions":   []interface{}{"be"},
 		"gps":       map[string]interface{}{"lat": 151.05, "lon": 3.72, "acc_m": 8.5},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	cur, err := s.CurrentDeclaredRegions(ctx, testTargetPK)
 	if err != nil {
@@ -504,7 +504,7 @@ func TestHandleClientRegionsTrimsBlockPadding(t *testing.T) {
 		"target":    testTargetPK,
 		"regions":   []interface{}{"*", "be", "be-vli\x00\x00\x00"},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	cur, err := s.CurrentDeclaredRegions(ctx, testTargetPK)
 	if err != nil {
@@ -528,7 +528,7 @@ func TestHandleClientRegionsPaddingOnlyEntryDropped(t *testing.T) {
 		"target":    testTargetPK,
 		"regions":   []interface{}{"*", "\x00\x00\x00\x00"},
 	}
-	handleClientRegions(ctx, s, &Config{}, "test", testCompanionPK, msg)
+	handleClientRegions(ctx, s, "test", testCompanionPK, msg)
 
 	cur, err := s.CurrentDeclaredRegions(ctx, testTargetPK)
 	if err != nil {

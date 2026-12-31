@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 	"github.com/jackc/pgx/v5"
@@ -24,6 +25,20 @@ const (
 	maxConnsReadOnly  = 10
 )
 
+// Server-side limits, set as Postgres session parameters so a stuck client
+// cannot hold a connection (and its locks) forever. A statement timeout applies
+// only to the web server: the ingestor and analytics run rollups that
+// legitimately take minutes.
+const (
+	// ServerStatementTimeout caps one statement on the web server's pool.
+	ServerStatementTimeout = 30 * time.Second
+	// serverIdleInTransactionTimeout ends a server transaction that sits idle.
+	serverIdleInTransactionTimeout = 60 * time.Second
+	// writerIdleInTransactionTimeout ends a writer transaction that sits idle.
+	// It is longer because a rollup does Go work between its statements.
+	writerIdleInTransactionTimeout = 5 * time.Minute
+)
+
 // Conn is a pool of connections to one Postgres database.
 type Conn struct {
 	pool *pgxpool.Pool
@@ -39,21 +54,50 @@ func OpenReadWrite(ctx context.Context, connStr string) (*Conn, error) {
 		return nil, fmt.Errorf("parsing connection string: %w", err)
 	}
 	cfg.MaxConns = maxConnsReadWrite
+	setMilliseconds(cfg, "idle_in_transaction_session_timeout", writerIdleInTransactionTimeout)
 	return open(ctx, cfg)
 }
 
 // OpenReadOnly opens connStr as a read-only Postgres connection pool: Postgres
-// rejects any write on it (default_transaction_read_only = on). Does not assert
+// rejects any write on it (default_transaction_read_only = on). It has no
+// statement timeout, for tools that scan a whole table. Does not assert
 // readiness: callers needing that guarantee compose this with
 // database.AssertReady.
 func OpenReadOnly(ctx context.Context, connStr string) (*Conn, error) {
+	cfg, err := readOnlyConfig(connStr)
+	if err != nil {
+		return nil, err
+	}
+	return open(ctx, cfg)
+}
+
+// OpenServer is OpenReadOnly for the web server: every statement is capped at
+// ServerStatementTimeout and an idle transaction is ended after a minute, so a
+// slow query or a stuck request cannot pin a connection.
+func OpenServer(ctx context.Context, connStr string) (*Conn, error) {
+	cfg, err := readOnlyConfig(connStr)
+	if err != nil {
+		return nil, err
+	}
+	setMilliseconds(cfg, "statement_timeout", ServerStatementTimeout)
+	setMilliseconds(cfg, "idle_in_transaction_session_timeout", serverIdleInTransactionTimeout)
+	return open(ctx, cfg)
+}
+
+func readOnlyConfig(connStr string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(connStr)
 	if err != nil {
 		return nil, fmt.Errorf("parsing connection string: %w", err)
 	}
 	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
 	cfg.MaxConns = maxConnsReadOnly
-	return open(ctx, cfg)
+	return cfg, nil
+}
+
+// setMilliseconds sets a Postgres duration parameter on every connection the
+// pool opens. Postgres reads a bare number as milliseconds.
+func setMilliseconds(cfg *pgxpool.Config, name string, d time.Duration) {
+	cfg.ConnConfig.RuntimeParams[name] = fmt.Sprintf("%d", d.Milliseconds())
 }
 
 func open(ctx context.Context, cfg *pgxpool.Config) (*Conn, error) {

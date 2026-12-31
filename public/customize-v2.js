@@ -57,6 +57,32 @@
 
   var THEME_COLOR_KEYS = Object.keys(THEME_CSS_MAP).filter(function (k) { return k !== 'font' && k !== 'mono'; });
 
+  // A logo URL is operator or user supplied, so it never goes into markup: only
+  // http(s) URLs and relative paths are accepted, and the <img> is built with
+  // DOM calls. Returns null when there is nothing safe to show.
+  function _safeLogoUrl(raw) {
+    if (!raw) return '';
+    try {
+      var parsed = new URL(raw, window.location.href);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+    } catch (_) {}
+    return '';
+  }
+
+  function _setBrandIcon(iconEl, raw) {
+    if (!iconEl) return;
+    var safe = _safeLogoUrl(raw);
+    if (!safe) {
+      iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
+      return;
+    }
+    var img = document.createElement('img');
+    img.style.height = '24px';
+    img.addEventListener('error', function () { img.style.display = 'none'; });
+    img.src = safe;
+    iconEl.replaceChildren(img);
+  }
+
   // ── Brand logo swap helper (PR #1137) ──
   // The default navbar brand logo is an inline <svg class="brand-logo"> so it
   // inherits page CSS vars (--logo-text / --logo-accent / etc.). When an
@@ -795,8 +821,7 @@
       }
       if (br.logoUrl) {
         _setBrandLogoUrl(br.logoUrl, br.siteName || null);
-        var iconEl = document.querySelector('.brand-icon');
-        if (iconEl) iconEl.innerHTML = '<img src="' + br.logoUrl + '" style="height:24px" onerror="this.style.display=\'none\'">';
+        _setBrandIcon(document.querySelector('.brand-icon'), br.logoUrl);
       }
       if (br.faviconUrl) {
         var fav = document.querySelector('link[rel="icon"]');
@@ -2391,26 +2416,7 @@
           }
           if (section === 'branding' && key === 'logoUrl') {
             _setBrandLogoUrl(inp.value || '', null);
-            var iconEl = document.querySelector('.brand-icon');
-            if (iconEl) {
-              var safeLogoUrl = (function (raw) {
-                if (!raw) return '';
-                try {
-                  var parsed = new URL(raw, window.location.href);
-                  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
-                } catch (_) {}
-                return '';
-              })(inp.value);
-              if (safeLogoUrl) {
-                var logoImg = document.createElement('img');
-                logoImg.style.height = '24px';
-                logoImg.addEventListener('error', function () { logoImg.style.display = 'none'; });
-                logoImg.src = safeLogoUrl;
-                iconEl.replaceChildren(logoImg);
-              } else {
-                iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
-              }
-            }
+            _setBrandIcon(document.querySelector('.brand-icon'), inp.value);
           }
           if (section === 'branding' && key === 'faviconUrl') {
             var link = document.querySelector('link[rel="icon"]');
@@ -2768,8 +2774,7 @@
       }
       if (overrides.branding.logoUrl) {
         _setBrandLogoUrl(overrides.branding.logoUrl, overrides.branding.siteName || null);
-        var iconEl = document.querySelector('.brand-icon');
-        if (iconEl) iconEl.innerHTML = '<img src="' + overrides.branding.logoUrl + '" style="height:24px" onerror="this.style.display=\'none\'">';
+        _setBrandIcon(document.querySelector('.brand-icon'), overrides.branding.logoUrl);
       }
       if (overrides.branding.faviconUrl) {
         var link = document.querySelector('link[rel="icon"]');
@@ -2915,6 +2920,8 @@
    * Sets server defaults and runs the full pipeline.
    */
   window._customizerV2 = {
+    safeLogoUrl: _safeLogoUrl,
+    setBrandIcon: _setBrandIcon,
     init: function (serverConfig) {
       _serverDefaults = serverConfig || {};
       _cleanPhantomOverrides();

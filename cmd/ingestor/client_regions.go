@@ -37,7 +37,7 @@ var targetPubkeyRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // GPS is optional here, unlike client coverage: a declared-regions answer is
 // meaningful without a position, so a missing/invalid fix stores NULL
 // lat/lon instead of dropping the row.
-func handleClientRegions(ctx context.Context, store *Store, cfg *Config, tag, rxPubkey string, msg map[string]interface{}) {
+func handleClientRegions(ctx context.Context, store *Store, tag, rxPubkey string, msg map[string]interface{}) {
 	rxPubkey = strings.ToLower(strings.TrimSpace(rxPubkey))
 	if !clientPubkeyRe.MatchString(rxPubkey) {
 		log.Printf("MQTT [%s] regions: invalid pubkey %.8q, dropping", tag, rxPubkey)

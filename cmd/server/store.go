@@ -947,7 +947,7 @@ func (s *PacketStore) loadChunk(ctx context.Context, from, to time.Time) error {
 					// so the older window keeps relay-node history across a
 					// restart. byNode ONLY (#1352). PR #1643 R1 munger #1:
 					// unique_prefix-only gate.
-					rp := resolvePathForObsColdLoad(pj, obs.ObserverID, tx, relayPM, &coldLoadAmbiguousHopsSkipped)
+					rp := resolvePathForObsColdLoad(pj, relayPM, &coldLoadAmbiguousHopsSkipped)
 					accumulateDedup(localByNodePKsByTx, localByNodeSeenByTx, txID, extractResolvedPubkeys(rp))
 				}
 			}
@@ -1477,45 +1477,52 @@ func (s *PacketStore) QueryPackets(ctx context.Context, q PacketListRequest) (*a
 		q.Order = "DESC"
 	}
 
-	// Phase 1 (lock): filter, sort and pick the page.
-	s.mu.RLock()
-	results := s.filterPackets(ctx, q)
-	total := len(results)
+	// Phase 1 (lock): filter, sort and pick the page. The closure releases the
+	// lock with defer, so a panic here cannot leave the read lock held.
+	scope := s.packetScopeFor(ctx, q)
+	page, total := func() ([]*StoreTx, int) {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		results := s.filterPackets(q, scope)
+		total := len(results)
 
-	// #1345: order by ingest id, not insertion-into-s.packets order (see the
-	// earlier comment): sort so "page 0" is the most-recently-ingested.
-	sortedByID := make([]*StoreTx, len(results))
-	copy(sortedByID, results)
-	sort.Slice(sortedByID, func(i, j int) bool {
-		return sortedByID[i].ID < sortedByID[j].ID
-	})
-	results = sortedByID
+		// #1345: order by ingest id, not insertion-into-s.packets order (see the
+		// earlier comment): sort so "page 0" is the most-recently-ingested.
+		sortedByID := make([]*StoreTx, len(results))
+		copy(sortedByID, results)
+		sort.Slice(sortedByID, func(i, j int) bool {
+			return sortedByID[i].ID < sortedByID[j].ID
+		})
+		results = sortedByID
 
-	start := q.Offset
-	if start >= total {
-		s.mu.RUnlock()
+		start := q.Offset
+		if start >= total {
+			return nil, total
+		}
+		pageSize := q.Limit
+		if start+pageSize > total {
+			pageSize = total - start
+		}
+
+		// results is oldest-first (ASC). For DESC (default) read backwards from the tail.
+		page := make([]*StoreTx, 0, pageSize)
+		if q.Order == "ASC" {
+			page = append(page, results[start:start+pageSize]...)
+		} else {
+			endIdx := total - start
+			startIdx := endIdx - pageSize
+			if startIdx < 0 {
+				startIdx = 0
+			}
+			for i := endIdx - 1; i >= startIdx; i-- {
+				page = append(page, results[i])
+			}
+		}
+		return page, total
+	}()
+	if page == nil {
 		return &api.PacketListResponse{Packets: []api.Packet{}, Total: total}, nil
 	}
-	pageSize := q.Limit
-	if start+pageSize > total {
-		pageSize = total - start
-	}
-
-	// results is oldest-first (ASC). For DESC (default) read backwards from the tail.
-	page := make([]*StoreTx, 0, pageSize)
-	if q.Order == "ASC" {
-		page = append(page, results[start:start+pageSize]...)
-	} else {
-		endIdx := total - start
-		startIdx := endIdx - pageSize
-		if startIdx < 0 {
-			startIdx = 0
-		}
-		for i := endIdx - 1; i >= startIdx; i-- {
-			page = append(page, results[i])
-		}
-	}
-	s.mu.RUnlock()
 
 	// Phases 2 and 3: resolved paths, then the responses.
 	packets, err := s.responsesFor(ctx, page, q.ExpandObservations)
@@ -1555,9 +1562,11 @@ func (s *PacketStore) QueryGroupedPackets(ctx context.Context, q PacketListReque
 	}
 	s.groupedCacheMu.Unlock()
 
-	// Collect StoreTx pointers under read lock; sort outside it.
+	// Collect StoreTx pointers under read lock; sort outside it. The region and
+	// area are resolved first, outside the lock.
+	scope := s.packetScopeFor(ctx, q)
 	s.mu.RLock()
-	results := s.filterPackets(ctx, q)
+	results := s.filterPackets(q, scope)
 	txs := make([]*StoreTx, len(results))
 	copy(txs, results)
 	s.mu.RUnlock()
@@ -2268,57 +2277,63 @@ func (s *PacketStore) QueryMultiNodePackets(ctx context.Context, pubkeys []strin
 	since = since.Truncate(time.Millisecond)
 	until = until.Truncate(time.Millisecond)
 
-	// Phase 1 (lock): collect, order and page.
-	s.mu.RLock()
-	// Use the byNode index instead of scanning all packets.
-	hashSet := make(map[string]bool)
-	var filtered []*StoreTx
-	for _, in := range pubkeys {
-		for _, tx := range s.byNode[resolved[in]] {
-			if hashSet[tx.Hash] {
-				continue
+	// Phase 1 (lock): collect, order and page. The closure releases the lock
+	// with defer, so a panic here cannot leave the read lock held.
+	page, total := func() ([]*StoreTx, int) {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		// Use the byNode index instead of scanning all packets.
+		hashSet := make(map[string]bool)
+		var filtered []*StoreTx
+		for _, in := range pubkeys {
+			for _, tx := range s.byNode[resolved[in]] {
+				if hashSet[tx.Hash] {
+					continue
+				}
+				first := tx.FirstSeen.Truncate(time.Millisecond)
+				if !since.IsZero() && first.Before(since) {
+					continue
+				}
+				if !until.IsZero() && first.After(until) {
+					continue
+				}
+				hashSet[tx.Hash] = true
+				filtered = append(filtered, tx)
 			}
-			first := tx.FirstSeen.Truncate(time.Millisecond)
-			if !since.IsZero() && first.Before(since) {
-				continue
-			}
-			if !until.IsZero() && first.After(until) {
-				continue
-			}
-			hashSet[tx.Hash] = true
-			filtered = append(filtered, tx)
 		}
-	}
-	// #1345: sort by ingest id, not first_seen (=rxTime).
-	sort.Slice(filtered, func(i, j int) bool {
-		return filtered[i].ID < filtered[j].ID
-	})
+		// #1345: sort by ingest id, not first_seen (=rxTime).
+		sort.Slice(filtered, func(i, j int) bool {
+			return filtered[i].ID < filtered[j].ID
+		})
 
-	total := len(filtered)
-	if offset >= total {
-		s.mu.RUnlock()
+		total := len(filtered)
+		if offset >= total {
+			return nil, total
+		}
+		pageSize := limit
+		if offset+pageSize > total {
+			pageSize = total - offset
+		}
+
+		// filtered is oldest-first; apply the same DESC/ASC pagination as QueryPackets.
+		page := make([]*StoreTx, 0, pageSize)
+		if order == "ASC" {
+			page = append(page, filtered[offset:offset+pageSize]...)
+		} else {
+			endIdx := total - offset
+			startIdx := endIdx - pageSize
+			if startIdx < 0 {
+				startIdx = 0
+			}
+			for i := endIdx - 1; i >= startIdx; i-- {
+				page = append(page, filtered[i])
+			}
+		}
+		return page, total
+	}()
+	if page == nil {
 		return &api.PacketListResponse{Packets: []api.Packet{}, Total: total}, nil
 	}
-	pageSize := limit
-	if offset+pageSize > total {
-		pageSize = total - offset
-	}
-
-	// filtered is oldest-first; apply the same DESC/ASC pagination as QueryPackets.
-	page := make([]*StoreTx, 0, pageSize)
-	if order == "ASC" {
-		page = append(page, filtered[offset:offset+pageSize]...)
-	} else {
-		endIdx := total - offset
-		startIdx := endIdx - pageSize
-		if startIdx < 0 {
-			startIdx = 0
-		}
-		for i := endIdx - 1; i >= startIdx; i-- {
-			page = append(page, filtered[i])
-		}
-	}
-	s.mu.RUnlock()
 
 	// Phases 2 and 3: resolved paths, then the responses.
 	packets, err := s.responsesFor(ctx, page, false)
@@ -2780,7 +2795,30 @@ func (s *PacketStore) MaxObservationID() int64 {
 
 // filterPackets applies the request's filters to the in-memory packet list.
 // The caller holds s.mu (read) and has already resolved q.Node to a pubkey.
-func (s *PacketStore) filterPackets(ctx context.Context, q PacketListRequest) []*StoreTx {
+// packetScope is the part of a packet filter that needs the database: the
+// observers of a region and the nodes of an area. It is resolved before the
+// store lock is taken, because a lookup can wait on Postgres for seconds and
+// the lock must never be held across that wait.
+type packetScope struct {
+	regionObservers map[string]bool
+	areaNodes       map[string]bool
+}
+
+// packetScopeFor resolves the region and area of q. It takes no store lock.
+func (s *PacketStore) packetScopeFor(ctx context.Context, q PacketListRequest) packetScope {
+	var scope packetScope
+	if q.Region != "" {
+		scope.regionObservers = s.resolveRegionObservers(ctx, q.Region)
+	}
+	if q.Area != "" {
+		scope.areaNodes = s.resolveAreaNodes(ctx, q.Area)
+	}
+	return scope
+}
+
+// filterPackets filters the in-memory packets. The caller holds s.mu for
+// reading and has resolved the scope with packetScopeFor first.
+func (s *PacketStore) filterPackets(q PacketListRequest, scope packetScope) []*StoreTx {
 	hasObsRange := q.ObsSince != nil || q.ObsUntil != nil
 	hasFirstSeenRange := q.FirstSeenAfter != nil || q.FirstSeenBefore != nil
 	noTime := !hasObsRange && !hasFirstSeenRange
@@ -2838,18 +2876,11 @@ func (s *PacketStore) filterPackets(ctx context.Context, q PacketListRequest) []
 		}
 	}
 
-	var regionObservers map[string]bool
-	if q.Region != "" {
-		regionObservers = s.resolveRegionObservers(ctx, q.Region)
-		if len(regionObservers) == 0 {
-			return nil
-		}
+	regionObservers := scope.regionObservers
+	if q.Region != "" && len(regionObservers) == 0 {
+		return nil
 	}
-
-	var areaNodes map[string]bool
-	if q.Area != "" {
-		areaNodes = s.resolveAreaNodes(ctx, q.Area)
-	}
+	areaNodes := scope.areaNodes
 
 	// Node filter: q.Node is already a pubkey (resolved before the lock).
 	hasNode := q.Node != ""
@@ -3053,14 +3084,28 @@ func (s *PacketStore) resolveRegionObservers(ctx context.Context, region string)
 	return s.fetchAndCacheRegionObs(ctx, region)
 }
 
+// regionLookupTimeout bounds the observer lookup for one region. The lookup
+// runs on its own context, not the request's: a client that disconnects must
+// not cancel a query whose answer other requests share through the cache.
+const regionLookupTimeout = 5 * time.Second
+
 // fetchAndCacheRegionObs fetches observer IDs for a region from the DB and stores in cache.
-// Caller must hold regionObsMu.
+// A region with no observers is cached as nil, which callers read as "no filter".
+// A failed lookup is not cached, so the next request asks again, and it returns
+// an empty, non-nil set: that request shows nothing for the region instead of
+// everything. Caller must hold regionObsMu.
 func (s *PacketStore) fetchAndCacheRegionObs(ctx context.Context, region string) map[string]bool {
 	if m, ok := s.regionObsCache[region]; ok {
 		return m
 	}
-	ids, err := s.db.GetObserverIdsForRegion(ctx, region)
-	if err != nil || len(ids) == 0 {
+	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), regionLookupTimeout)
+	defer cancel()
+	ids, err := s.db.GetObserverIdsForRegion(lookupCtx, region)
+	if err != nil {
+		log.Printf("[store] observer lookup for region %q failed, not cached: %v", region, err)
+		return map[string]bool{}
+	}
+	if len(ids) == 0 {
 		s.regionObsCache[region] = nil
 		return nil
 	}
@@ -4475,21 +4520,6 @@ func buildHopContextPubkeys(tx *StoreTx, pm *prefixMap) []string {
 	return out
 }
 
-// hasUpperASCII reports whether s contains any uppercase ASCII letter.
-// Used by resolveWithContext tier-1 to skip the strings.ToLower allocation
-// when the context pubkeys are already lowercased (the common case — see
-// buildHopContextPubkeys / buildAggregateHopContextPubkeys, which lowercase
-// on the way in). #1247.
-func hasUpperASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			return true
-		}
-	}
-	return false
-}
-
 // buildAggregateHopContextPubkeys gathers context across many txs for hot
 // loops that resolve hops outside any per-tx scope (subpath/topology
 // aggregations). Caller passes the slice of txs to consider; we union the
@@ -4927,6 +4957,9 @@ func (s *PacketStore) GetChannelMessages(ctx context.Context, channelHash string
 		regionParam = region[0]
 	}
 
+	// The region lookup can wait on Postgres, so it happens before the lock.
+	regionObs := s.resolveRegionObservers(ctx, regionParam)
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -4941,8 +4974,6 @@ func (s *PacketStore) GetChannelMessages(ctx context.Context, channelHash string
 	}
 	msgMap := map[string]*msgEntry{}
 	var msgOrder []string
-
-	regionObs := s.resolveRegionObservers(ctx, regionParam)
 
 	// Iterate type-5 packets oldest-first (byPayloadType is ASC = oldest first)
 	type decodedMsg struct {
@@ -6023,6 +6054,9 @@ type prefixMap struct {
 	directory *neighbors.Directory
 	relays    map[string]*nodeInfo
 	list      []nodeInfo
+	// activeSince is the oldest last_seen a node may have and still be a
+	// candidate for a hop (candidateKeys). The zero value admits every node.
+	activeSince time.Time
 }
 
 // markNonRelay registers a set of lowercase pubkeys as listener-only.
@@ -6080,18 +6114,28 @@ func (pm *prefixMap) matchingKeys(hop string) []string {
 }
 
 // candidateKeys is matchingKeys without the nodes that cannot be a hop on
-// someone else's path: the listeners.
+// someone else's path: the listeners, and the nodes not heard since activeSince.
 func (pm *prefixMap) candidateKeys(hop string) []string {
-	if len(hop)%2 == 0 {
-		return pm.directory.Candidates(hop)
-	}
 	var keys []string
-	for _, key := range pm.matchingKeys(hop) {
-		if pm.directory.Relays(key) {
-			keys = append(keys, key)
+	if len(hop)%2 == 0 {
+		keys = pm.directory.Candidates(hop)
+	} else {
+		for _, key := range pm.matchingKeys(hop) {
+			if pm.directory.Relays(key) {
+				keys = append(keys, key)
+			}
 		}
 	}
-	return keys
+	if pm.activeSince.IsZero() {
+		return keys
+	}
+	active := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if node := pm.relays[key]; node != nil && !node.LastSeen.Before(pm.activeSince) {
+			active = append(active, key)
+		}
+	}
+	return active
 }
 
 // matching lists, in key order, the nodes of a relay role whose key starts with
@@ -6143,6 +6187,10 @@ func (s *PacketStore) RefreshNodeCache(ctx context.Context) error {
 		return err
 	}
 	pm := buildPrefixMap(nodes)
+	// Only nodes heard within the active window are candidates when a hop is
+	// resolved. matching and matchingKeys still list every node, which is what the
+	// blacklist and the hidden-name check need.
+	pm.activeSince = time.Now().UTC().Add(-s.config.ActiveWindow())
 	// Issue #1290: exclude observers that advertised `repeat:off` from the
 	// path-hop candidates. A failure here is non-fatal: log it and proceed
 	// with an empty filter, which is the pre-#1290 behavior.
@@ -8104,7 +8152,7 @@ func (s *PacketStore) loadMultibyteCapFromDB(ctx context.Context) {
 // analytics service, which stores them.
 //
 // INVARIANT (#1289/#1324): the server is the read path and its pool is
-// read-only (OpenReadOnly). It MUST NOT execute any UPDATE on
+// read-only (OpenServer). It MUST NOT execute any UPDATE on
 // nodes.multibyte_* — see readonly_invariant_test.go. This helper is the only
 // path for capability data leaving the server.
 //

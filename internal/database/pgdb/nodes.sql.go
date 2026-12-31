@@ -41,12 +41,9 @@ WHERE ($1::text IS NULL OR n.role = $1::text)
   AND (COALESCE(cardinality($7::text[]), 0) = 0
        OR EXISTS (
             SELECT 1
-            FROM transmissions t
-            JOIN observations o ON o.transmission_id = t.id
-            JOIN observers obs ON obs.id = o.observer_idx
-            WHERE t.from_pubkey = n.public_key
-              AND t.payload_type = 4
-              AND obs.iata = ANY($7::text[])
+            FROM node_regions nr
+            WHERE nr.node_pubkey = n.public_key
+              AND nr.iata = ANY($7::text[])
        ))
 `
 
@@ -622,14 +619,11 @@ WITH page AS (
       AND ($5::timestamptz IS NULL OR n.last_seen > $5::timestamptz)
       AND (COALESCE(cardinality($6::text[]), 0) = 0
            OR EXISTS (
-                -- #1143: from_pubkey is the indexed column set at ingest for ADVERT rows
+                -- node_regions is kept by the analytics job and outlives the adverts it came from
                 SELECT 1
-                FROM transmissions t
-                JOIN observations o ON o.transmission_id = t.id
-                JOIN observers obs ON obs.id = o.observer_idx
-                WHERE t.from_pubkey = n.public_key
-                  AND t.payload_type = 4
-                  AND obs.iata = ANY($6::text[])
+                FROM node_regions nr
+                WHERE nr.node_pubkey = n.public_key
+                  AND nr.iata = ANY($6::text[])
            ))
       AND n.public_key <> ALL(COALESCE($7::text[], '{}'))
       AND NOT EXISTS (

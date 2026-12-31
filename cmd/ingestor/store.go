@@ -33,6 +33,10 @@ type Store struct {
 	neighborSettings *neighbors.Settings
 	pathTrust        *packetpath.TrustConfig
 
+	// activeWindow is how recently a node must have been heard to be a candidate
+	// for a hop. Zero means every node is (SetActiveWindow).
+	activeWindow time.Duration
+
 	// relayTouched is the debounce map for touchRelayNodes:
 	// pubkey -> rxTime of the last last_seen write (#1598). Touched only on the ingest
 	// buffer worker (every InsertTransmission call runs there), so it needs no lock.

@@ -272,3 +272,44 @@ func TestIngestBuffer_DropLogRecoveryAfterDrain(t *testing.T) {
 		t.Fatalf("expected a 'drained'/'recovered' log line after stall ended; got:\n%s", got)
 	}
 }
+
+func TestIngestBuffer_StopAndWaitWritesWhatIsQueued(t *testing.T) {
+	b := NewIngestBuffer(10)
+	var ran atomic.Int64
+	b.Start()
+	b.Ready()
+	for i := 0; i < 5; i++ {
+		b.Submit(func() {
+			time.Sleep(10 * time.Millisecond)
+			ran.Add(1)
+		})
+	}
+
+	left, finished := b.StopAndWait(5 * time.Second)
+	if !finished || left != 0 {
+		t.Fatalf("StopAndWait() = (%d, %v), want (0, true)", left, finished)
+	}
+	if ran.Load() != 5 {
+		t.Errorf("%d of 5 queued jobs ran before shutdown", ran.Load())
+	}
+}
+
+func TestIngestBuffer_StopAndWaitGivesUpAtTheBudget(t *testing.T) {
+	b := NewIngestBuffer(10)
+	release := make(chan struct{})
+	b.Start()
+	b.Ready()
+	b.Submit(func() { <-release })
+	b.Submit(func() {})
+	time.Sleep(20 * time.Millisecond)
+
+	left, finished := b.StopAndWait(50 * time.Millisecond)
+	close(release)
+	if finished {
+		t.Fatal("StopAndWait() reported finished while a job was still running")
+	}
+	if left != 1 {
+		t.Errorf("left = %d, want the 1 job that never started", left)
+	}
+	<-b.Done()
+}

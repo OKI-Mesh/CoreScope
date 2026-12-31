@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/observers"
 	"log"
 	"math"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
 
 	"github.com/OKI-Mesh/CoreScope/api"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
@@ -171,7 +172,7 @@ func parseNodeListParams(r *http.Request, now time.Time, nodesMax int) (nodes.Li
 	q := r.URL.Query()
 	p := nodes.ListParams{
 		Limit:   queryLimit(r, 50, nodesMax),
-		Offset:  queryInt(r, "offset", 0),
+		Offset:  queryOffset(r),
 		Role:    q.Get("role"),
 		Search:  q.Get("search"),
 		Regions: observers.RegionCodes(q.Get("region")),
@@ -338,7 +339,7 @@ func (s *Server) blacklistKeys() []string {
 func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := queryLimit(r, 50, s.cfg.ListLimits.NodesMax)
-	offset := queryInt(r, "offset", 0)
+	offset := queryOffset(r)
 	ctx := r.Context()
 	p, err := parseNodeListParams(r, time.Now().UTC(), limit)
 	p.ExcludeKeys = s.blacklistKeys()

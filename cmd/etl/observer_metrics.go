@@ -5,15 +5,18 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/lora"
 	"github.com/jackc/pgx/v5"
 )
 
+// metricKey identifies a metric row the way Postgres will: the observer by its
+// position in the loaded observers and the time at the microsecond precision of
+// timestamptz. It is 16 bytes, because the table has tens of millions of rows
+// and the set of keys seen is held in memory for the whole load.
 type metricKey struct {
-	observer string
-	at       time.Time
+	observer uint32
+	atMicro  int64
 }
 
 // loadObserverMetrics streams the table, which is large. observer_id is
@@ -21,9 +24,11 @@ type metricKey struct {
 // is skipped because the foreign key would reject it.
 func loadObserverMetrics(ctx context.Context, src *Source, tx pgx.Tx, observers *LoadedObservers, report *Report) error {
 	report.Add("observer_metrics: noise floor 0 set to no reading", 0) // listed even when it changed nothing
-	known := make(map[string]bool, len(observers.Pubkeys))
+	known := make(map[string]uint32, len(observers.Pubkeys))
 	for _, pubkey := range observers.Pubkeys {
-		known[pubkey] = true
+		if _, ok := known[pubkey]; !ok {
+			known[pubkey] = uint32(len(known))
+		}
 	}
 
 	rows, err := src.db.QueryContext(ctx, `SELECT observer_id, timestamp, noise_floor, tx_air_secs, rx_air_secs,
@@ -34,7 +39,7 @@ func loadObserverMetrics(ctx context.Context, src *Source, tx pgx.Tx, observers 
 	}
 	defer rows.Close()
 
-	seen := map[metricKey]bool{}
+	seen := map[metricKey]struct{}{}
 	next := func() ([]any, error) {
 		for rows.Next() {
 			var (
@@ -47,7 +52,8 @@ func loadObserverMetrics(ctx context.Context, src *Source, tx pgx.Tx, observers 
 				return nil, fmt.Errorf("scan observer_metrics: %w", err)
 			}
 			id := strings.ToLower(strings.TrimSpace(observerID))
-			if !known[id] {
+			observer, loaded := known[id]
+			if !loaded {
 				report.Problem("observer_metrics: skipped, observer not loaded", observerID)
 				continue
 			}
@@ -56,12 +62,12 @@ func loadObserverMetrics(ctx context.Context, src *Source, tx pgx.Tx, observers 
 				report.Add("observer_metrics: skipped, unusable timestamp", 1)
 				continue
 			}
-			key := metricKey{id, *at}
-			if seen[key] {
+			key := metricKey{observer, at.UnixMicro()}
+			if _, dup := seen[key]; dup {
 				report.Add("observer_metrics: duplicate after lowercasing, dropped", 1)
 				continue
 			}
-			seen[key] = true
+			seen[key] = struct{}{}
 			report.Add("observer_metrics: loaded", 1)
 			return []any{id, *at, noiseFloorReading(report, "observer_metrics", noise),
 				ptr(txAir.Int64, txAir.Valid), ptr(rxAir.Int64, rxAir.Valid), ptr(recvErrors.Int64, recvErrors.Valid),

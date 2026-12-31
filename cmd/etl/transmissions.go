@@ -216,7 +216,7 @@ func nextTransmission(rows *sql.Rows, nodes *LoadedNodes, cutoff Cutoff, rollups
 	if version.Valid {
 		payloadVersion = version.Int64
 	}
-	decodedJSON := cleanText(report, "transmissions.decoded_json", fmt.Sprintf("id %d", id), ptr(decoded.String, decoded.Valid))
+	decodedJSON := cleanDecodedJSON(report, fmt.Sprintf("id %d", id), ptr(decoded.String, decoded.Valid))
 
 	key := fromPubkey.String
 	if strings.TrimSpace(key) == "" && types.PayloadType(payloadType) == types.PayloadADVERT {

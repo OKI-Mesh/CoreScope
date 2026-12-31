@@ -2,11 +2,12 @@ package database_test
 
 import (
 	"errors"
-	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
@@ -690,6 +691,10 @@ func TestListNodes_RegionsMatchTheObserversThatHeardTheNodesAdverts_DB(t *testin
 	dbtest.Observation(t, db, both, sjc, heardAt, 10, -90)
 	dbtest.Observation(t, db, both, sfo, heardAt, 10, -90)
 	seedNodes(t, db, nodeAt("aa04", "never heard", "repeater", heardAt))
+	// The region filter reads node_regions, which the analytics job fills.
+	if err := db.RefreshNodeRegions(ctx, heardAt.Add(10*time.Minute)); err != nil {
+		t.Fatalf("RefreshNodeRegions: %v", err)
+	}
 
 	cases := []struct {
 		name      string

@@ -5,8 +5,9 @@ import "context"
 // strictRegionObservers returns the observers in region, or nil when no region
 // was asked for. A region that is unknown, or that has no observers, gives an
 // empty non-nil set, so the caller filters everything out. resolveRegionObservers
-// returns nil in those cases, which callers read as "no filter" and so show
-// unfiltered data.
+// returns nil for an unknown region, which callers read as "no filter". A lookup
+// that fails gives an empty non-nil set from resolveRegionObservers itself, so
+// no caller shows unfiltered data because of an error.
 func (s *PacketStore) strictRegionObservers(ctx context.Context, region string) map[string]bool {
 	if region == "" {
 		return nil

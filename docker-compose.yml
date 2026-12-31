@@ -27,8 +27,9 @@
 # config.json and theme.json are read from ${PROD_DATA_DIR}, which is mounted at
 # /app/data in every container. With no config.json everything starts on defaults.
 #
-# Postgres data lives in the pgdata named volume. Back it up with pg_dump, not by
-# copying files.
+# Postgres data lives in the corescope_pgdata named volume. The volume has a fixed
+# name, so renaming the project or the directory cannot point the stack at a new,
+# empty one. Back it up with pg_dump, not by copying files.
 
 x-corescope: &corescope
   image: corescope:latest
@@ -44,6 +45,7 @@ x-corescope: &corescope
     INTERNAL_API_LISTEN: ":8081"
     INTERNAL_API_URL: http://analytics:8081
     INGESTOR_API_URL: http://ingestor:8082
+    CHANNEL_KEYS_PATH: /app/channel-rainbow.json
     TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:?set TELEMETRY_TOKEN in .env (any long random string; Prometheus sends it as a bearer token)}
 
 services:
@@ -80,6 +82,12 @@ services:
       <<: *corescope-env
       TELEMETRY_LISTEN: ":9102"
       INGESTOR_API_LISTEN: ":8082"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 150s
 
   analytics:
     <<: *corescope
@@ -128,10 +136,11 @@ services:
       NODE_ENV: production
       TELEMETRY_LISTEN: ":9101"
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/stats"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 300s
 
   proxy:
     image: caddy:2-alpine
@@ -148,10 +157,12 @@ services:
     volumes:
       - ./docker/Caddyfile.compose:/etc/caddy/Caddyfile:ro
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:80/api/stats"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:80/api/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 300s
 
 volumes:
   pgdata:
+    name: corescope_pgdata

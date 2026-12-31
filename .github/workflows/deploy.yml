@@ -722,7 +722,7 @@ jobs:
       - name: Scan the image for vulnerabilities (report only)
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:latest image \
+            aquasec/trivy:0.72.0 image \
             --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
             corescope:ci | tee trivy-report.txt
           {
@@ -808,10 +808,25 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
-          token: ${{ secrets.RELEASE_PUSH_TOKEN }}
+          persist-credentials: false
+
+      - name: Check that the release push token exists
+        id: token
+        env:
+          RELEASE_PUSH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_PUSH_TOKEN" ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::RELEASE_PUSH_TOKEN is not set, so no version was cut. Add it under Settings, Secrets and variables, Actions."
+            echo "## No release cut" >> "$GITHUB_STEP_SUMMARY"
+            echo "The RELEASE_PUSH_TOKEN secret is not set." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Work out the next version
         id: version
+        if: steps.token.outputs.present == 'true'
         env:
           GITVERSION_IMAGE: gittools/gitversion:6.7.0-alpine.3.23-10.0
         run: |
@@ -837,14 +852,18 @@ jobs:
           fi
 
       - name: Tag and push
-        if: steps.version.outputs.version != ''
+        if: steps.token.outputs.present == 'true' && steps.version.outputs.version != ''
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_PUSH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
         run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$RELEASE_PUSH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$VERSION" -m "Release $VERSION" "$GITHUB_SHA"
-          git push origin "$VERSION"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin "$VERSION"
           echo "## Released $VERSION" >> "$GITHUB_STEP_SUMMARY"
 
   # ───────────────────────────────────────────────────────────────
@@ -984,8 +1003,8 @@ jobs:
           done
           echo "Badge publish complete"
 
-      - name: Post deployment summary
+      - name: Post build summary
         run: |
-          echo "## Staging Deployed ✓" >> $GITHUB_STEP_SUMMARY
+          echo "## Image published" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Commit:** \`$(git rev-parse --short HEAD)\` — $(git log -1 --format=%s)" >> $GITHUB_STEP_SUMMARY

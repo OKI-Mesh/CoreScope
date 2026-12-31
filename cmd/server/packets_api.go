@@ -40,7 +40,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lim := queryLimit(r, 50, s.cfg.ListLimits.PacketsMax)
-	offset := queryInt(r, "offset", 0)
+	offset := queryOffset(r)
 
 	// Multi-node filter: comma-separated pubkeys (Node.js parity)
 	if nodesParam := qs.Get("nodes"); nodesParam != "" {

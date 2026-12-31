@@ -92,3 +92,63 @@ func TestOpenSQLConnectsLazilyAndRejectsAMalformedDSN(t *testing.T) {
 		t.Error("expected the first query against an unreachable server to fail")
 	}
 }
+
+func TestOpenServerCapsStatementsAndIdleTransactions(t *testing.T) {
+	ctx := t.Context()
+	dsn := pgtest.NewDatabase(t)
+	conn, err := dbconn.OpenServer(ctx, dsn)
+	if err != nil {
+		t.Fatalf("OpenServer(): %v", err)
+	}
+	defer conn.Close()
+
+	for name, want := range map[string]string{
+		"statement_timeout":                   "30s",
+		"idle_in_transaction_session_timeout": "1min",
+	} {
+		var got string
+		if err := conn.Pool().QueryRow(ctx, `SELECT current_setting($1)`, name).Scan(&got); err != nil {
+			t.Fatalf("current_setting(%s): %v", name, err)
+		}
+		if got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+
+	if _, err := conn.Pool().Exec(ctx, `CREATE TABLE dbconn_write_probe (id int)`); err == nil {
+		t.Error("the server pool accepted a write")
+	}
+}
+
+func TestOpenServerEndsAStatementThatRunsTooLong(t *testing.T) {
+	ctx := t.Context()
+	conn, err := dbconn.OpenServer(ctx, pgtest.NewDatabase(t))
+	if err != nil {
+		t.Fatalf("OpenServer(): %v", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.Pool().Exec(ctx, `SET statement_timeout = '100ms'`); err != nil {
+		t.Fatalf("lowering the timeout for the test: %v", err)
+	}
+	if _, err := conn.Pool().Exec(ctx, `SELECT pg_sleep(5)`); err == nil {
+		t.Fatal("a statement past the timeout was not cancelled")
+	}
+}
+
+func TestOpenReadWriteHasNoStatementTimeout(t *testing.T) {
+	ctx := t.Context()
+	conn, err := dbconn.OpenReadWrite(ctx, pgtest.NewDatabase(t))
+	if err != nil {
+		t.Fatalf("OpenReadWrite(): %v", err)
+	}
+	defer conn.Close()
+
+	var got string
+	if err := conn.Pool().QueryRow(ctx, `SELECT current_setting('statement_timeout')`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != "0" {
+		t.Errorf("statement_timeout = %s, want 0 (rollups run for minutes)", got)
+	}
+}

@@ -107,15 +107,34 @@ CoreScope subscribes to the brokers listed under `mqttSources` in `config.json`.
 
 ## Deploying a release
 
-This repository builds and publishes the image and ships the reference `docker-compose.yml`. It does not deploy. Putting a release on a host (backup, schema migration, recreating the services, readiness checks, rollback) is done from the infrastructure repository, which fetches the compose file at the release tag. What that repository relies on is listed in [Contract for deployers](docs/deployment.md#contract-for-deployers).
+This repository builds and publishes the image and ships the reference `docker-compose.yml`. It does not deploy. The Ansible playbook `playbooks/deploy.yml` (role `corescope`) in the infrastructure repository owns every deployment, staging and production alike, and no one should run `docker compose` by hand on those hosts. What it relies on is listed in [Contract for deployers](docs/deployment.md#contract-for-deployers).
 
-The one-time move from SQLite is the cutover in [docs/user-guide/database.md](docs/user-guide/database.md). No deploy should run before it is done.
+```bash
+ansible-playbook playbooks/deploy.yml -e target=stage -e corescope_version=sha-<12 hex digits>
+ansible-playbook playbooks/deploy.yml -e target=prod  -e corescope_version=v<major>.<minor>.<patch>
+```
 
-A failed deploy rolls the images back, not the schema. Take a `pg_dump` before migrating: it is how the data returns to where it was. Write migrations so the previous release still runs against them (add, do not drop or rename) for one release.
+`corescope_version` is a published image tag: a release tag (`vX.Y.Z`, cut by CI on a master merge) or a `sha-` tag of a commit whose CI run is green. Every run of the playbook does this, in order:
+
+1. Tags the running image as the rollback point, and keeps the newest few.
+2. Takes a `pg_dump --format=custom` into `backups/` under the deploy directory before it changes anything, and stops if the dump fails. The newest few dumps are kept.
+3. Pulls the image, applies the schema migration, recreates the services together and waits for their health checks.
+4. If the new release does not come up healthy, points the tag back at the rollback image. It rolls back the images, not the schema: when the schema is the cause, restore the dump it names.
+
+The things a deployer owns and this repository does not decide:
+
+- **Volume names.** The Postgres data lives in the volume named `corescope_pgdata`. The name is fixed in the compose file so that a different deploy directory or compose project name cannot start an empty database next to the real one.
+- **Postgres tuning.** `corescope_postgres_settings` in the playbook variables holds the server settings (`shared_buffers`, `work_mem`, `max_wal_size` and the rest), sized per host. `corescope_postgres_shm_size` sets the container's shared memory and must be larger than `shared_buffers`. The memory limits of the services are set the same way, per host.
+- **Staging runs on Postgres too.** The stage host runs the same compose stack and the same playbook with `-e target=stage`, loaded from a copy of production through `cmd/etl`. Do not test a release against SQLite.
+- **Secrets.** The database password, the tokens, the API key and the channel keys live in the playbook's `ansible-vault` files. They are never in this repository.
+
+The one-time move from SQLite is the cutover in [docs/database.md](docs/database.md#moving-from-sqlite), rehearsed with [docs/postgres-cutover-rehearsal.md](docs/postgres-cutover-rehearsal.md). No deploy should run on production before it is done.
+
+Write migrations so the previous release still runs against them (add, do not drop or rename) for one release. That is what makes an image rollback safe.
 
 ## Coming from `manage.sh` or the single container
 
-`manage.sh` and `docker-compose.example.yml` are gone, and the compose file no longer runs everything in one container. (The image still has the old supervisord entrypoint, which starts Caddy, Mosquitto and every process in one container, but it needs a Postgres to talk to and the compose file above is the documented setup.) Your `config.json` and `theme.json` in `PROD_DATA_DIR` still work. Your packets do not move by themselves: the SQLite database is converted into Postgres once, with `cmd/etl`, as described in [docs/user-guide/database.md](docs/user-guide/database.md).
+`manage.sh` and `docker-compose.example.yml` are gone, and the compose file no longer runs everything in one container. (The image still has the old supervisord entrypoint, which starts Caddy, Mosquitto and every process in one container, but it needs a Postgres to talk to and the compose file above is the documented setup.) Your `config.json` and `theme.json` in `PROD_DATA_DIR` still work. Your packets do not move by themselves: the SQLite database is converted into Postgres once, with `cmd/etl`, as described in [docs/database.md](docs/database.md#moving-from-sqlite).
 
 ## Staging VM — disk-usage monitor & cleanup (#1684)
 

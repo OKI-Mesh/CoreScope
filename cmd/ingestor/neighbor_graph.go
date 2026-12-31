@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 )
 
@@ -37,6 +38,13 @@ func (s *Store) pathResolver() *neighbors.Resolver {
 	return emptyResolver
 }
 
+// SetActiveWindow sets how recently a node must have been heard to be a
+// candidate when the resolver names a hop. Zero, the default, makes every node a
+// candidate. Call it before the first RefreshResolver.
+func (s *Store) SetActiveWindow(window time.Duration) {
+	s.activeWindow = window
+}
+
 // RefreshResolver loads the nodes, the observers known to be listeners only and
 // the stored links of the configured window, and publishes a resolver over them.
 // When it fails the previous resolver stays in use.
@@ -53,6 +61,9 @@ func (s *Store) RefreshResolver(ctx context.Context, now time.Time) error {
 	links, err := s.db.ListNeighborLinks(ctx, from, to)
 	if err != nil {
 		return fmt.Errorf("list neighbor links: %w", err)
+	}
+	if s.activeWindow > 0 {
+		list = nodes.ActiveSince(list, now.Add(-s.activeWindow))
 	}
 	directory := neighbors.NewDirectory(list, nonRelay)
 	graph := neighbors.NewGraph(links, directory, now, s.neighborSettings.Options(s.pathTrust, nil))

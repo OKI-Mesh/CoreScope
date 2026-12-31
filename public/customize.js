@@ -7,6 +7,26 @@
   let originalValues = {};
   let activeTab = 'branding';
 
+  // A logo URL is user supplied, so it never goes into markup: only http(s)
+  // URLs and relative paths are accepted and the <img> is built with DOM calls.
+  function _v1SetBrandIcon(iconEl, raw) {
+    if (!iconEl) return;
+    var safe = '';
+    try {
+      var parsed = new URL(raw || '', window.location.href);
+      if (raw && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) safe = parsed.href;
+    } catch (_) {}
+    if (!safe) {
+      iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
+      return;
+    }
+    var img = document.createElement('img');
+    img.style.height = '24px';
+    img.addEventListener('error', function () { img.style.display = 'none'; });
+    img.src = safe;
+    iconEl.replaceChildren(img);
+  }
+
   // ── Brand logo swap helpers (PR #1137) ──
   // Default brand logo is an inline <svg.brand-logo>; an operator override
   // (branding.logoUrl) swaps it for an <img.brand-logo>. Going back to empty
@@ -1111,11 +1131,7 @@
         if (inp.dataset.key === 'branding.logoUrl') {
           // Swap the navbar logo: empty → restore inline default; URL → <img>.
           _v1SetBrandLogoUrl(inp.value || '');
-          var iconEl = document.querySelector('.brand-icon');
-          if (iconEl) {
-            if (inp.value) { iconEl.innerHTML = '<img src="' + inp.value + '" style="height:24px" onerror="this.style.display=\'none\'">'; }
-            else { iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>'; }
-          }
+          _v1SetBrandIcon(document.querySelector('.brand-icon'), inp.value);
         }
         if (inp.dataset.key === 'branding.faviconUrl') {
           var link = document.querySelector('link[rel="icon"]');
@@ -1559,8 +1575,7 @@
           }
           if (userTheme.branding.logoUrl) {
             _v1SetBrandLogoUrl(userTheme.branding.logoUrl);
-            const iconEl = document.querySelector('.brand-icon');
-            if (iconEl) iconEl.innerHTML = '<img src="' + userTheme.branding.logoUrl + '" style="height:24px" onerror="this.style.display=\'none\'">';
+            _v1SetBrandIcon(document.querySelector('.brand-icon'), userTheme.branding.logoUrl);
           }
           if (userTheme.branding.faviconUrl) {
             const link = document.querySelector('link[rel="icon"]');

@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/config"
 	"log"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/config"
 
 	"github.com/OKI-Mesh/CoreScope/internal/dbconfig"
 	"github.com/OKI-Mesh/CoreScope/internal/geofilter"
@@ -72,6 +73,9 @@ type Config struct {
 	ForeignAdverts     *ForeignAdvertConfig `json:"foreignAdverts,omitempty"`
 	ValidateSignatures *bool                `json:"validateSignatures,omitempty"`
 	DB                 *DBConfig            `json:"db,omitempty"`
+	// Nodes holds the active window: a node silent for longer is no candidate
+	// when the resolver names a hop.
+	Nodes *config.Nodes `json:"nodes,omitempty"`
 
 	// ObserverIATAWhitelist restricts which observer IATA regions are processed.
 	// When non-empty, only observers whose IATA code (from the MQTT topic) matches

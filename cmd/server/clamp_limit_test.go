@@ -32,3 +32,27 @@ func TestClampLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestParseOffset(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{"empty is zero", "", 0},
+		{"non-numeric is zero", "abc", 0},
+		{"negative is zero", "-1", 0},
+		{"large negative is zero", "-9999999999", 0},
+		{"zero stays zero", "0", 0},
+		{"positive preserved", "250", 250},
+		{"float-shaped is zero", "1.5", 0},
+		{"overflowing value is zero", "99999999999999999999999", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseOffset(tc.raw); got != tc.want {
+				t.Fatalf("parseOffset(%q) = %d, want %d", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

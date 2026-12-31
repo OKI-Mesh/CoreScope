@@ -65,7 +65,7 @@ func resolvePathForObs(pathJSON, observerID string, tx *StoreTx, pm *prefixMap, 
 // summary log line at the end of Load surfaces the total).
 //
 // Under-attribute > mis-attribute (reviewer consensus on PR #1643).
-func resolvePathForObsColdLoad(pathJSON, observerID string, tx *StoreTx, pm *prefixMap, skipped *int) []*string {
+func resolvePathForObsColdLoad(pathJSON string, pm *prefixMap, skipped *int) []*string {
 	hops := parsePathJSON(pathJSON)
 	if len(hops) == 0 {
 		return nil

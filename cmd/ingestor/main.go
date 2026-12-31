@@ -35,6 +35,10 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
+// shutdownDrainBudget is how long shutdown waits for queued messages to be
+// written. It stays under the 30 s stop_grace_period in docker-compose.yml.
+const shutdownDrainBudget = 25 * time.Second
+
 func main() {
 	// pprof profiling — off by default, enable with ENABLE_PPROF=true
 	if os.Getenv("ENABLE_PPROF") == "true" {
@@ -321,6 +325,7 @@ func main() {
 	// operator-configured path-trust threshold to the links' evidence.
 	neighborTrust := cfg.GetPathTrust()
 	store.SetNeighborSettings(cfg.NeighborGraph, &neighborTrust)
+	store.SetActiveWindow(cfg.Nodes.ActiveWindow())
 	stopResolverRefresh := startResolverRefresh(ctx, store, ResolverRefreshInterval)
 	defer stopResolverRefresh()
 	log.Printf("[resolver] enabled (refresh every %s)", ResolverRefreshInterval)
@@ -339,10 +344,20 @@ func main() {
 	log.Println("Shutting down...")
 	statsTicker.Stop()
 	stopWatchdog()
-	store.LogStats() // final stats on shutdown
+	// Stop reading first so nothing new is queued, then write what is already
+	// queued, then let the deferred calls close the pool. The budget stays under
+	// compose's 30 s stop_grace_period, which would otherwise kill the process
+	// mid-write.
 	for _, c := range clients {
-		c.Disconnect(5000) // 5s to allow in-flight messages to drain
+		c.Disconnect(1000)
 	}
+	left, finished := ingestBuffer.StopAndWait(shutdownDrainBudget)
+	if finished {
+		log.Printf("[ingest-buffer] drained before shutdown (%d dropped over the run)", ingestBuffer.Dropped())
+	} else {
+		log.Printf("[ingest-buffer] WARNING: shutdown budget of %s ran out with %d message(s) still queued; they are lost", shutdownDrainBudget, left)
+	}
+	store.LogStats() // final stats on shutdown
 	log.Println("Done.")
 }
 
@@ -553,7 +568,7 @@ func handleMessage(ctx context.Context, store *Store, tag string, source MQTTSou
 			}
 		case "regions":
 			if cfg.ClientRegionsEnabled() {
-				handleClientRegions(ctx, store, cfg, tag, parts[2], msg)
+				handleClientRegions(ctx, store, tag, parts[2], msg)
 			}
 		}
 		return
@@ -1138,6 +1153,8 @@ func loadChannelKeys(cfg *Config, configPath string) map[string]string {
 		} else {
 			log.Printf("Warning: failed to parse channel keys file %s: %v", keysPath, err)
 		}
+	} else {
+		log.Printf("Warning: channel keys file %s not read, so the rainbow keys are not loaded (set CHANNEL_KEYS_PATH or channelKeysPath): %v", keysPath, err)
 	}
 
 	// 2. Derived keys from hashChannels (middle priority)

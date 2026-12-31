@@ -561,7 +561,7 @@ func (s *PacketStore) mergeChunk(txs []transmissions.Transmission, obsByTx map[i
 				// byNode ONLY (#1352): the resolved-path and path-hop
 				// indexes are cross-checked by handleNodePaths against the
 				// persisted hops. unique_prefix gate (PR #1643 R1 munger #1).
-				rp := resolvePathForObsColdLoad(pj, lo.ObserverID, tx, relayPM, coldLoadAmbiguousHopsSkipped)
+				rp := resolvePathForObsColdLoad(pj, relayPM, coldLoadAmbiguousHopsSkipped)
 				for _, pk := range extractResolvedPubkeys(rp) {
 					s.addToByNode(tx, pk)
 				}
