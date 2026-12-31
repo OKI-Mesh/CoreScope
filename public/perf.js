@@ -330,7 +330,7 @@ function renderVersionCard(health) {
       });
       document.getElementById('perfRefresh')?.addEventListener('click', refresh);
     } catch (err) {
-      el.innerHTML = `<p style="color:red">Error: ${err.message}</p>`;
+      el.innerHTML = `<p style="color:red">Error: ${escapeHtml(err.message)}</p>`;
     }
   }
 

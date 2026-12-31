@@ -4488,6 +4488,13 @@ console.log('\n=== app.js: formatTimestampCustom ===');
     const d = new Date('2024-03-15T08:05:03Z');
     assert.strictEqual(formatTimestampCustom(d, 'YYYY-MM-DD', 'utc'), '2024-03-15');
   });
+
+  test('a format that carries markup characters is not a date format', () => {
+    const d = new Date('2024-03-15T08:05:03Z');
+    for (const bad of ['<img src=x onerror=alert(1)>YYYY', 'YYYY"><script>', "HH'mm", 'YYYY&MM', 'YYYY`MM']) {
+      assert.strictEqual(formatTimestampCustom(d, bad, 'utc'), '', bad);
+    }
+  });
 }
 
 // ===== APP.JS: getTimestampMode / getTimestampTimezone / getTimestampFormatPreset / getTimestampCustomFormat =====

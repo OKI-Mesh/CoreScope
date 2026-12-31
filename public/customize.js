@@ -7,15 +7,21 @@
   let originalValues = {};
   let activeTab = 'branding';
 
-  // A logo URL is user supplied, so it never goes into markup: only http(s)
-  // URLs and relative paths are accepted and the <img> is built with DOM calls.
+  // A logo URL is user supplied, so it never goes into markup or a src
+  // attribute as given: only http(s) URLs and relative paths are accepted.
+  // Returns '' when there is nothing safe to show.
+  function _v1SafeLogoUrl(raw) {
+    if (!raw) return '';
+    try {
+      var parsed = new URL(raw, window.location.href);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+    } catch (_) {}
+    return '';
+  }
+
   function _v1SetBrandIcon(iconEl, raw) {
     if (!iconEl) return;
-    var safe = '';
-    try {
-      var parsed = new URL(raw || '', window.location.href);
-      if (raw && (parsed.protocol === 'http:' || parsed.protocol === 'https:')) safe = parsed.href;
-    } catch (_) {}
+    var safe = _v1SafeLogoUrl(raw);
     if (!safe) {
       iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
       return;
@@ -32,7 +38,8 @@
   // (branding.logoUrl) swaps it for an <img.brand-logo>. Going back to empty
   // restores the inline default on next reload (intermediate state shows the
   // bundled SVG via <img>). Kept in customize.js for v1 parity.
-  function _v1SetBrandLogoUrl(url) {
+  function _v1SetBrandLogoUrl(raw) {
+    var url = _v1SafeLogoUrl(raw);
     var node = document.querySelector('.nav-brand .brand-logo');
     if (!node) return;
     if (url) {

@@ -90,7 +90,8 @@
   // remote image — swap the inline <svg> for an <img>. Going back to the
   // default URL or clearing the override swaps the <img> back to the inline
   // <svg>. Layout dimensions (width=111 height=36) are preserved either way.
-  function _setBrandLogoUrl(url, alt) {
+  function _setBrandLogoUrl(raw, alt) {
+    var url = _safeLogoUrl(raw);
     var node = document.querySelector('.nav-brand .brand-logo');
     if (!node) return;
     if (url) {

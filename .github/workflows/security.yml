@@ -36,6 +36,11 @@ jobs:
             go.sum
             cmd/etl/go.sum
 
+      - name: Verify downloaded dependencies
+        run: |
+          go mod verify
+          (cd cmd/etl && go mod verify)
+
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
 

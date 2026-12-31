@@ -541,6 +541,10 @@ function formatIsoLike(d, timezone, includeMs) {
 
 function formatTimestampCustom(d, formatString, timezone) {
   if (!/YYYY|MM|DD|HH|mm|ss|SSS|Z/.test(String(formatString))) return '';
+  // The result is placed into HTML (tooltips, table cells) and the format comes
+  // from a text box or the server config, so a format that carries markup
+  // characters is not a date format. Empty means the preset is used instead.
+  if (/[<>&"'`]/.test(String(formatString))) return '';
   const useUtc = timezone === 'utc';
   const replacements = {
     YYYY: String(useUtc ? d.getUTCFullYear() : d.getFullYear()),
