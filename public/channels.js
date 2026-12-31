@@ -2197,7 +2197,7 @@
       }
     } catch (e) {
       if (isStaleMessageRequest(request)) return;
-      msgEl.innerHTML = `<div class="ch-empty">Failed to load messages: ${escapeHtml(e.message)}</div>`;
+      lit.mount(msgEl, lit.html`<div class="ch-empty">Failed to load messages: ${e.message}</div>`);
     }
   }
 

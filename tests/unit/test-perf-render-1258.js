@@ -9,6 +9,7 @@
 const vm = require('vm');
 const fs = require('fs');
 const assert = require('assert');
+const { litDom } = require('./lit-dom');
 
 let passed = 0, failed = 0;
 function test(name, fn) {
@@ -19,6 +20,17 @@ function test(name, fn) {
 
 function makeSandbox(opts = {}) {
   let capturedHtml = '';
+  const dom = litDom();
+  // A content element that records what is written to it, whether as innerHTML or
+  // through lit.mount (which swaps a rendered fragment in with replaceChildren).
+  const contentStub = () => ({
+    set innerHTML(v) { capturedHtml = v; },
+    replaceChildren(fragment) {
+      const holder = dom.element();
+      holder.replaceChildren(fragment);
+      capturedHtml = holder.innerHTML.replace(/<!--[^>]*-->/g, '');
+    },
+  });
   const pages = {};
   let visState = opts.hidden ? 'hidden' : 'visible';
   const visListeners = [];
@@ -26,7 +38,7 @@ function makeSandbox(opts = {}) {
     window: { addEventListener: () => {}, apiPerf: null },
     document: {
       getElementById: (id) => {
-        if (id === 'perfContent') return { set innerHTML(v) { capturedHtml = v; } };
+        if (id === 'perfContent') return contentStub();
         if (id === 'perfReset' || id === 'perfRefresh') return { addEventListener: () => {} };
         return null;
       },
@@ -45,10 +57,11 @@ function makeSandbox(opts = {}) {
     registerPage: (name, handler) => { pages[name] = handler; },
     _apiCache: { size: 0 },
     fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
+    lit: dom.lit,
   };
   ctx.window.document = ctx.document;
   ctx.globalThis = ctx;
-  return { ctx, pages, getHtml: () => capturedHtml,
+  return { ctx, pages, contentStub, getHtml: () => capturedHtml,
     setVisibility(v) { visState = v; visListeners.forEach(fn => fn()); } };
 }
 
@@ -70,7 +83,7 @@ test('all initial fetches (including /api/health) issued in parallel', async () 
     // Don't resolve until all 5 calls have been issued — proves they're parallel
     return gate.then(() => ({ json: () => Promise.resolve({}) }));
   };
-  const p = sb.pages.perf.init({ set innerHTML(v) {} });
+  const p = sb.pages.perf.init(sb.contentStub());
   // Microtask flush
   await Promise.resolve();
   await Promise.resolve();
@@ -95,7 +108,7 @@ test('refresh interval does not fire when document is hidden', async () => {
   sb.ctx.setInterval = (fn, ms) => { timerFn = fn; return 1; };
   sb.ctx.clearInterval = () => { timerFn = null; };
 
-  await sb.pages.perf.init({ set innerHTML(v) {} });
+  await sb.pages.perf.init(sb.contentStub());
   await new Promise(r => setTimeout(r, 30));
   const baseline = fetchCount;
   // Hide the tab, then fire the interval — should NOT issue fresh fetches
@@ -123,7 +136,7 @@ test('endpoints table is sorted by total time descending', async () => {
     if (url === '/api/perf') return Promise.resolve({ json: () => Promise.resolve(perfData) });
     return Promise.resolve({ json: () => Promise.resolve(null) });
   };
-  await sb.pages.perf.init({ set innerHTML(v) {} });
+  await sb.pages.perf.init(sb.contentStub());
   await new Promise(r => setTimeout(r, 30));
   const html = sb.getHtml();
   const iSlow = html.indexOf('/api/SLOW');

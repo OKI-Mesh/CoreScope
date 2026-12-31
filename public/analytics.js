@@ -302,8 +302,7 @@
       _analyticsData = { hashData, rfData, topoData, chanData, collisionData, airtimeData };
       renderTab(_currentTab);
     } catch (e) {
-      document.getElementById('analyticsContent').innerHTML =
-        `<div class="text-muted" role="alert" aria-live="polite" style="padding:40px">Failed to load: ${escapeHtml(e.message)}</div>`;
+      lit.mount(document.getElementById('analyticsContent'), lit.html`<div class="text-muted" role="alert" aria-live="polite" style="padding:40px">Failed to load: ${e.message}</div>`);
     }
   }
 
@@ -2318,7 +2317,7 @@
       toggle.addEventListener('change', applyCollisionFilter);
       applyCollisionFilter();
     } catch (e) {
-      el.innerHTML = `<div class="text-muted">Error loading subpath data: ${escapeHtml(e.message)}</div>`;
+      lit.mount(el, lit.html`<div class="text-muted">Error loading subpath data: ${e.message}</div>`);
     }
   }
 
@@ -2330,7 +2329,7 @@
       const data = await api('/analytics/subpath-detail?hops=' + encodeURIComponent(hopsStr), { ttl: CLIENT_TTL.analyticsRF });
       renderSubpathDetail(panel, data);
     } catch (e) {
-      panel.innerHTML = `<div class="text-muted">Error: ${escapeHtml(e.message)}</div>`;
+      lit.mount(panel, lit.html`<div class="text-muted">Error: ${e.message}</div>`);
     }
   }
 
@@ -4230,18 +4229,18 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
 
     const ranges = ['1h','3h','6h','12h','24h','3d','7d','30d'];
     const rangeButtons = ranges.map(r =>
-      `<button class="rf-range-btn${_rfHealthState.range === r ? ' active' : ''}" data-range="${r}">${r}</button>`
-    ).join('');
+      lit.html`<button class="rf-range-btn${_rfHealthState.range === r ? ' active' : ''}" data-range="${r}">${r}</button>`
+    );
 
-    el.innerHTML = `
+    lit.mount(el, lit.html`
       <div class="rf-health-container">
         <div class="rf-time-selector">
           ${rangeButtons}
           <button class="rf-range-btn${_rfHealthState.range === 'custom' ? ' active' : ''}" data-range="custom">Custom</button>
           <span class="rf-custom-inputs" style="display:${_rfHealthState.range === 'custom' ? 'inline' : 'none'}">
-            <input type="datetime-local" class="rf-datetime" id="rfFrom" value="${esc(_rfHealthState.customFrom)}">
+            <input type="datetime-local" class="rf-datetime" id="rfFrom" value="${_rfHealthState.customFrom}">
             <span>→</span>
-            <input type="datetime-local" class="rf-datetime" id="rfTo" value="${esc(_rfHealthState.customTo)}">
+            <input type="datetime-local" class="rf-datetime" id="rfTo" value="${_rfHealthState.customTo}">
             <button class="rf-range-btn" id="rfCustomApply">Apply</button>
           </span>
         </div>
@@ -4253,7 +4252,7 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
             <span>Select an observer to view details</span>
           </div>
         </div>
-      </div>`;
+      </div>`);
 
     // Range button handlers
     el.querySelectorAll('.rf-range-btn[data-range]').forEach(btn => {

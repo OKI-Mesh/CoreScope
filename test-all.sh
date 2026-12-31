@@ -52,6 +52,7 @@ node tests/unit/test-fluid-scaffolding.js
 node tests/unit/test-frontend-helpers.js
 node tests/unit/test-geofilter-draft.js
 node tests/unit/test-hash-color.js
+node tests/unit/test-home-my-nodes.js
 node tests/unit/test-hop-resolver-affinity.js
 node tests/unit/test-issue-1065-gesture-hints-gates.js
 node tests/unit/test-issue-1107-live-layout.js
@@ -140,6 +141,7 @@ node tests/unit/test-issue-1997-distance-building.js
 node tests/unit/test-issue-2042-recent-adverts-label.js
 node tests/unit/test-issue-2001-map-scope-state.js
 node tests/unit/test-issue-2012-clear-filters-selection.js
+node tests/unit/test-lit-url-bindings.js
 node tests/unit/test-live-anims.js
 node tests/unit/test-live-dt-cap-1524.js
 node tests/unit/test-live-legend-helper.js
@@ -183,6 +185,7 @@ node tests/unit/test-region-def-near.js
 node tests/unit/test-region-layers-manifest.js
 node tests/unit/test-region-def-known-points.js
 node tests/unit/test-check-region-data.js
+node tests/unit/test-safe-url.js
 node tests/unit/test-simplify-region-layers.js
 node tests/unit/test-rx-coverage-config-race.js
 node tests/unit/test-rx-coverage-escape.js
@@ -192,6 +195,7 @@ node tests/unit/test-slideover-1056-rowsel-strict.js
 node tests/unit/test-top-routes-overlay.js
 node tests/unit/test-traces.js
 node tests/unit/test-url-state.js
+node tests/unit/test-vendor-lit-html.js
 node tests/unit/test-warmup-banner.js
 node tests/unit/test-ws-stale-watchdog-1074.js
 node tests/unit/test-xss-escape-sinks.js

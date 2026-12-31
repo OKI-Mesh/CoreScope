@@ -2733,7 +2733,7 @@
         if (pathEl) pathEl.innerHTML = '';
       });
     } catch (e) {
-      content.innerHTML = `<div style="padding:20px;color:var(--text-muted);">Error: ${escapeHtml(e.message)}</div>`;
+      lit.mount(content, lit.html`<div style="padding:20px;color:var(--text-muted);">Error: ${e.message}</div>`);
     }
   }
 

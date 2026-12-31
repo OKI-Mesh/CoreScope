@@ -19,6 +19,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
+const { litDom } = require('./lit-dom');
 
 let passed = 0, failed = 0;
 function t(name, fn) {
@@ -37,13 +38,14 @@ function t(name, fn) {
 }
 
 function makeSandbox() {
+  const dom = litDom();
   const ctx = {
     window: { addEventListener: () => {}, dispatchEvent: () => {} },
     document: {
       readyState: 'complete',
       createElement: () => ({ id: '', textContent: '', innerHTML: '' }),
       head: { appendChild: () => {} },
-      getElementById: () => ({ innerHTML: '' }),
+      getElementById: () => dom.element(),
       addEventListener: () => {},
       querySelectorAll: () => [],
       querySelector: () => null,
@@ -61,6 +63,7 @@ function makeSandbox() {
     requestAnimationFrame: (cb) => setTimeout(cb, 0),
     URL,
     URLSearchParams,
+    lit: dom.lit,
   };
   ctx.window.location = ctx.location;
   ctx.window.localStorage = ctx.localStorage;
