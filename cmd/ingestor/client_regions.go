@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/payload"
+	"github.com/OKI-Mesh/CoreScope/internal/pgtext"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
@@ -69,7 +70,7 @@ func handleClientRegions(ctx context.Context, store *Store, tag, rxPubkey string
 		// closes it once, for every client version: "belml\x00\x00" stored verbatim
 		// matches no observed scope and reads as a region the repeater declares but
 		// never forwards.
-		s = strings.TrimRight(s, "\x00")
+		s = pgtext.Clean(strings.TrimRight(s, "\x00"))
 		if s == "" {
 			continue // padding-only entry — not a declared region
 		}

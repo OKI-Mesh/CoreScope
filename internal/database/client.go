@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
+	"github.com/OKI-Mesh/CoreScope/internal/pgtext"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -76,7 +77,7 @@ func (db *DB) InsertClientRxObservation(ctx context.Context, o *types.ClientRxOb
 		PayloadType: o.PayloadType,
 		Code1:       toPgTextPtr(o.Code1),
 		Code2:       toPgTextPtr(o.Code2),
-		ScopeName:   toPgTextPtr(o.ScopeName),
+		ScopeName:   toPgTextPtr(limitedPtr(o.ScopeName)),
 		HashSize:    o.HashSize,
 		HopCount:    o.HopCount,
 		PathJson:    toPgTextPtr(o.PathJSON),
@@ -182,4 +183,13 @@ func (db *DB) ListClientRfSamplesWithPrev(ctx context.Context, rxPubkey string, 
 		}
 	}
 	return out, nil
+}
+
+// limitedPtr cuts a pointed-to text to what an index can hold.
+func limitedPtr(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	limited := pgtext.Limit(*v, pgtext.MaxIndexed)
+	return &limited
 }

@@ -3,6 +3,7 @@ package database_test
 import (
 	"database/sql"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
@@ -128,5 +129,52 @@ func TestAssertReadyFailsOnSchemaGap(t *testing.T) {
 	err = database.AssertReady(ctx, db)
 	if err == nil || !strings.Contains(err.Error(), "schema gap") {
 		t.Fatalf("want a schema-gap error, got %v", err)
+	}
+}
+
+func TestMigrateRunsOnceWhenTwoMigratorsStartTogether(t *testing.T) {
+	ctx := t.Context()
+	dsn := pgtest.NewEmptyDatabase(t)
+	first, second := openSQL(t, dsn), openSQL(t, dsn)
+
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i, db := range []*sql.DB{first, second} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = database.Migrate(ctx, db)
+		}()
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("migrator %d: %v", i, err)
+		}
+	}
+	current, err := database.CurrentSchemaVersion(ctx, first)
+	if err != nil {
+		t.Fatalf("CurrentSchemaVersion: %v", err)
+	}
+	latest, err := database.LatestSchemaVersion(ctx, first)
+	if err != nil {
+		t.Fatalf("LatestSchemaVersion: %v", err)
+	}
+	if current != latest {
+		t.Errorf("current = %d, latest = %d", current, latest)
+	}
+}
+
+func TestOpenSQLGivesUpOnALock(t *testing.T) {
+	ctx := t.Context()
+	db := openSQL(t, pgtest.NewDatabase(t))
+
+	var got string
+	if err := db.QueryRowContext(ctx, `SHOW lock_timeout`).Scan(&got); err != nil {
+		t.Fatalf("SHOW lock_timeout: %v", err)
+	}
+	if got != "30s" {
+		t.Errorf("lock_timeout = %s, want 30s", got)
 	}
 }

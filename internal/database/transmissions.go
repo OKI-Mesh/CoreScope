@@ -9,6 +9,7 @@ import (
 
 	"github.com/OKI-Mesh/CoreScope/internal/database/pgdb"
 	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/pgtext"
 	"github.com/OKI-Mesh/CoreScope/internal/scopes"
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"github.com/OKI-Mesh/CoreScope/internal/types"
@@ -56,6 +57,7 @@ func (db *DB) CreateOrUpdateTransmission(ctx context.Context, data transmissions
 			from = pgtype.Text{String: n.PublicKey, Valid: true}
 		}
 		scopeName, scopeMatch := data.Scope()
+		scopeName = pgtext.Limit(pgtext.Clean(scopeName), pgtext.MaxIndexed)
 		if scopeName != "" {
 			if err := tx.q.UpsertScope(ctx, pgdb.UpsertScopeParams{ScopeName: scopeName, SeenAt: rxTime}); err != nil {
 				return fmt.Errorf("upsert scope: %w", err)
@@ -69,7 +71,7 @@ func (db *DB) CreateOrUpdateTransmission(ctx context.Context, data transmissions
 			PayloadType:      data.PayloadType,
 			PayloadVersion:   int32(data.PayloadVersion),
 			DecodedJson:      toPgText(data.StoredDecodedJSON()),
-			ChannelHash:      toPgTextIfNotEmpty(data.ChannelHash),
+			ChannelHash:      toPgTextIfNotEmpty(pgtext.Limit(data.ChannelHash, pgtext.MaxIndexed)),
 			ScopeName:        toPgTextIfNotEmpty(scopeName),
 			ScopeMatch:       toPgTextIfNotEmpty(string(scopeMatch)),
 			FromPubkey:       from,

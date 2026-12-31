@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/internal/pgtext"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -16,7 +17,7 @@ func fromPgText(v pgtype.Text) *string {
 
 // toPgText is always valid, including for the empty string.
 func toPgText(v string) pgtype.Text {
-	return pgtype.Text{String: v, Valid: true}
+	return pgtype.Text{String: pgtext.Clean(v), Valid: true}
 }
 
 func toPgFloat8Ptr(v *float64) pgtype.Float8 {
@@ -61,11 +62,12 @@ func toPgTextPtr(v *string) pgtype.Text {
 	if v == nil {
 		return pgtype.Text{}
 	}
-	return pgtype.Text{String: *v, Valid: true}
+	return pgtype.Text{String: pgtext.Clean(*v), Valid: true}
 }
 
-// toPgTextIfNotEmpty maps the empty string to NULL.
+// toPgTextIfNotEmpty maps text that is empty once cleaned to NULL.
 func toPgTextIfNotEmpty(s string) pgtype.Text {
+	s = pgtext.Clean(s)
 	if s == "" {
 		return pgtype.Text{}
 	}
@@ -145,5 +147,5 @@ func nonNilStrings(s []string) []string {
 	if s == nil {
 		return []string{}
 	}
-	return s
+	return pgtext.CleanAll(s)
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
@@ -38,42 +37,6 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 	// transmitted it.
 	shifted := s.shifted.Observe(data.RawHex, rxTime)
 
-	var (
-		txID  int64
-		isNew bool
-	)
-	err := retryOnConnection(ctx, "insert transmission", func() error {
-		var err error
-		txID, isNew, err = s.db.CreateOrUpdateTransmission(ctx, transmissions.Input{
-			RawHex:           data.RawHex,
-			Hash:             hash,
-			RouteType:        data.RouteType,
-			PayloadType:      data.PayloadType,
-			PayloadVersion:   data.PayloadVersion,
-			DecodedJSON:      data.DecodedJSON,
-			ChannelHash:      data.ChannelHash,
-			ChannelEncrypted: data.ChannelEncrypted,
-			ScopeMatch:       data.ScopeMatch,
-			ScopeName:        scopeNameForDB(data),
-			Code1:            data.Code1,
-			Code2:            data.Code2,
-			Advert:           data.Advert,
-		}, rxTime)
-		return err
-	})
-	if err != nil {
-		s.Stats.WriteErrors.Add(1)
-		return false, fmt.Errorf("insert transmission: %w", err)
-	}
-	if isNew {
-		s.Stats.TransmissionsInserted.Add(1)
-	} else {
-		s.Stats.DuplicateTransmissions.Add(1)
-	}
-	if data.Advert != nil {
-		s.Stats.NodeUpserts.Add(1)
-	}
-
 	// Resolve observer_idx and update last_seen
 	observerIdx := s.db.ResolveObserverAndTouch(ctx, data.ObserverID, ingestNow)
 
@@ -85,30 +48,51 @@ func (s *Store) InsertTransmission(ctx context.Context, data *PacketData) (bool,
 	resolved := hopPubkeys(s.pathResolver().Path(hops, data.FromPubkey, neighbors.AffinityOnly, ingestNow))
 	signal := lora.Signal{SNR: data.SNR, RSSI: data.RSSI}.Measured()
 	obs := transmissions.ObservationInput{
-		TransmissionID: txID,
-		ObserverIdx:    observerIdx,
-		Direction:      data.Direction,
-		SNR:            signal.SNR,
-		RSSI:           signal.RSSI,
-		Score:          data.Score,
-		PathHash:       types.HopList(hops).Hash(),
-		Timestamp:      rxTime,
-		RawHex:         data.RawHex,
+		ObserverIdx: observerIdx,
+		Direction:   data.Direction,
+		SNR:         signal.SNR,
+		RSSI:        signal.RSSI,
+		Score:       data.Score,
+		PathHash:    types.HopList(hops).Hash(),
+		Timestamp:   rxTime,
+		RawHex:      data.RawHex,
+	}
+	input := transmissions.Input{
+		RawHex:           data.RawHex,
+		Hash:             hash,
+		RouteType:        data.RouteType,
+		PayloadType:      data.PayloadType,
+		PayloadVersion:   data.PayloadVersion,
+		DecodedJSON:      data.DecodedJSON,
+		ChannelHash:      data.ChannelHash,
+		ChannelEncrypted: data.ChannelEncrypted,
+		ScopeMatch:       data.ScopeMatch,
+		ScopeName:        scopeNameForDB(data),
+		Code1:            data.Code1,
+		Code2:            data.Code2,
+		Advert:           data.Advert,
 	}
 
-	var inserted bool
-	err = retryOnConnection(ctx, "insert observation", func() error {
+	// The transmission, its advertising node and the observation are one
+	// transaction: a failure keeps none of them, so the caller's count of new
+	// adverts and the next copy of the packet both start from nothing stored.
+	var isNew, inserted bool
+	err := retryOnConnection(ctx, "record packet", func() error {
 		var err error
-		_, inserted, err = s.db.InsertObservationWithHops(ctx, obs, hops, resolved)
+		_, isNew, inserted, err = s.db.RecordPacket(ctx, input, obs, hops, resolved, rxTime)
 		return err
 	})
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)
-		log.Printf("[db] observation+hops insert failed, rolled back: %v", err)
-		// The transmission is stored, so the caller still learns whether it was new:
-		// the advert count is counted off that, and a lost observation insert must
-		// not make it skip the count for good.
-		return isNew, fmt.Errorf("observation insert: %w", err)
+		return false, fmt.Errorf("record packet: %w", err)
+	}
+	if isNew {
+		s.Stats.TransmissionsInserted.Add(1)
+	} else {
+		s.Stats.DuplicateTransmissions.Add(1)
+	}
+	if data.Advert != nil {
+		s.Stats.NodeUpserts.Add(1)
 	}
 	if inserted {
 		s.Stats.ObservationsInserted.Add(1)

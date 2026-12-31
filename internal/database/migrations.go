@@ -9,17 +9,18 @@ import (
 	"io/fs"
 
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 )
 
 //go:embed postgres/migrations/*.sql
 var migrationsFS embed.FS
 
-func newMigrationProvider(db *sql.DB) (*goose.Provider, error) {
+func newMigrationProvider(db *sql.DB, options ...goose.ProviderOption) (*goose.Provider, error) {
 	sub, err := fs.Sub(migrationsFS, "postgres/migrations")
 	if err != nil {
 		return nil, fmt.Errorf("creating migrations sub filesystem: %w", err)
 	}
-	return goose.NewProvider(goose.DialectPostgres, db, sub)
+	return goose.NewProvider(goose.DialectPostgres, db, sub, options...)
 }
 
 // Migrate applies every pending migration to the database behind db. The caller
@@ -28,7 +29,15 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("cannot reach database: %w", err)
 	}
-	provider, err := newMigrationProvider(db)
+	// A Postgres advisory lock serialises migrators: the ingestor, the analytics
+	// service and the migrate command can start together, and two of them must
+	// not apply the same migration at once. The one that waits finds nothing
+	// pending. It retries every 5 s for 2 minutes.
+	locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(5, 24))
+	if err != nil {
+		return fmt.Errorf("creating migration lock: %w", err)
+	}
+	provider, err := newMigrationProvider(db, goose.WithSessionLocker(locker))
 	if err != nil {
 		return fmt.Errorf("creating migration provider: %w", err)
 	}

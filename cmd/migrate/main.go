@@ -3,11 +3,12 @@ package main
 import (
 	"context"
 	"flag"
-	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 	"log"
 	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
 
 	"github.com/OKI-Mesh/CoreScope/internal/database"
 )
@@ -31,14 +32,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dbConn, err := dbconn.OpenReadWrite(ctx, *dsn)
+	// The handle gives up on a lock after dbconn.MigrationLockTimeout, so a
+	// migration that cannot get its lock fails and says so instead of hanging.
+	sqlDB, err := dbconn.OpenSQL(*dsn)
 	if err != nil {
 		log.Fatalf("open: %v", err)
 	}
-	db := database.New(dbConn)
-	defer db.Close()
-
-	sqlDB := dbConn.SQL() // database/sql handle over the same pool, for the migrate calls
 	defer sqlDB.Close()
 
 	current, err := database.CurrentSchemaVersion(ctx, sqlDB)

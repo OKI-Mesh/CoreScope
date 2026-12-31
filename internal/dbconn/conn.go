@@ -94,6 +94,11 @@ func readOnlyConfig(connStr string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
+// setMillisecondsConn is setMilliseconds for a single connection config.
+func setMillisecondsConn(cfg *pgx.ConnConfig, name string, d time.Duration) {
+	cfg.RuntimeParams[name] = fmt.Sprintf("%d", d.Milliseconds())
+}
+
 // setMilliseconds sets a Postgres duration parameter on every connection the
 // pool opens. Postgres reads a bare number as milliseconds.
 func setMilliseconds(cfg *pgxpool.Config, name string, d time.Duration) {
@@ -126,8 +131,16 @@ func (c *Conn) Pool() *pgxpool.Pool { return c.pool }
 // goose and other database/sql-only code. Closing it does not close the pool.
 func (c *Conn) SQL() *sql.DB { return stdlib.OpenDBFromPool(c.pool) }
 
+// MigrationLockTimeout is how long a statement on an OpenSQL handle waits for a
+// lock before it fails. A migration that needs a lock on a busy table queues
+// every later query behind it while it waits, so waiting forever turns one
+// stuck transaction into an outage; failing after this long gives the table back
+// and says which statement could not get its lock.
+const MigrationLockTimeout = 30 * time.Second
+
 // OpenSQL returns a database/sql handle for connStr, for goose and the schema
-// checks, which take a *sql.DB. It parses connStr up front, so a malformed one
+// checks, which take a *sql.DB. Its statements stop waiting for a lock after
+// MigrationLockTimeout. It parses connStr up front, so a malformed one
 // fails here, but it does not connect: the first query reports an unreachable
 // server, which lets a caller retry until the database is up. The caller closes it.
 func OpenSQL(connStr string) (*sql.DB, error) {
@@ -135,6 +148,7 @@ func OpenSQL(connStr string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parsing connection string: %w", err)
 	}
+	setMillisecondsConn(cfg, "lock_timeout", MigrationLockTimeout)
 	return stdlib.OpenDB(*cfg), nil
 }
 
