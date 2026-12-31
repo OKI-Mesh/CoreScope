@@ -6,8 +6,6 @@ import (
 	"net"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func shrinkRetryTimes(t *testing.T, first, max, budget time.Duration) {
@@ -40,7 +38,7 @@ func TestRetryOnConnectionSucceedsAfterOutage(t *testing.T) {
 
 func TestRetryOnConnectionDoesNotRepeatStatementErrors(t *testing.T) {
 	shrinkRetryTimes(t, time.Millisecond, 4*time.Millisecond, time.Minute)
-	violation := &pgconn.PgError{Code: "23505"}
+	violation := errors.New("duplicate key value violates unique constraint")
 	calls := 0
 	err := retryOnConnection(context.Background(), "test write", func() error {
 		calls++
