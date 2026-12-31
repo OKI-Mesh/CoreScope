@@ -566,7 +566,7 @@ test('Carto key coexists with the enterprise domain option', () => {
   const ctx = makeSandbox();
   loadProviders(ctx, { tiles: { providers: { carto: { enabled: true, domain: 'mycompany', key: 'abc123' } } } });
   const u = ctx.window.MC_TILE_PROVIDERS['carto-dark'].url();
-  assert.ok(u.indexOf('mycompany.cartocdn.com') !== -1, 'domain lost: ' + u);
+  assert.ok(new URL(u).hostname.endsWith('.mycompany.cartocdn.com'), 'domain lost: ' + u);
   assert.ok(u.endsWith('?key=abc123'), 'key lost: ' + u);
 });
 

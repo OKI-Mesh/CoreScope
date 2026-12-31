@@ -204,7 +204,7 @@ async function run() {
         return best;
       });
       if (altHash) {
-        await page.click('#chList .ch-row[data-hash="' + altHash.replace(/"/g, '\\"') + '"]');
+        await page.click('#chList .ch-row[data-hash="' + altHash.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"]');
         ok = await page.evaluate(async () => {
           function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
           for (let i = 0; i < 50; i++) {

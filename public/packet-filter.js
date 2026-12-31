@@ -74,7 +74,7 @@
           j++;
         }
         if (j >= len) return { tokens: null, error: 'Unterminated string starting at position ' + i };
-        tokens.push({ type: TK.STRING, value: input.slice(i + 1, j) });
+        tokens.push({ type: TK.STRING, value: input.slice(i + 1, j).replace(/\\(["\\])/g, '$1') });
         i = j + 1; continue;
       }
       // number (including negative: only if previous token is OP, AND, OR, NOT, LPAREN, or start)

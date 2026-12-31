@@ -310,12 +310,12 @@
         // Build sparkline from recent packets (packet timestamps → hourly buckets)
         const sparkHtml = buildSparkline(h.recentPackets || []);
 
-        return `<div class="my-node-card ${status}" data-key="${mn.pubkey}" tabindex="0" role="button">
+        return `<div class="my-node-card ${status}" data-key="${escapeAttr(mn.pubkey)}" tabindex="0" role="button">
           <div class="mnc-header">
             <div class="mnc-status">${statusDot}</div>
             <div class="mnc-name">${escapeHtml(name)}</div>
-            <div class="mnc-role">${node.role || '?'}</div>
-            <button class="mnc-remove" data-key="${mn.pubkey}" title="Remove from My Mesh" aria-label="Remove ${escapeAttr(name)} from My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
+            <div class="mnc-role">${escapeHtml(node.role || '?')}</div>
+            <button class="mnc-remove" data-key="${escapeAttr(mn.pubkey)}" title="Remove from My Mesh" aria-label="Remove ${escapeAttr(name)} from My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
           </div>
           <div class="mnc-status-text">${statusText}${stats.lastHeard ? ' · ' + timeAgo(stats.lastHeard) : ''}</div>
           <div class="mnc-metrics">
@@ -339,9 +339,9 @@
           ${obs.length ? `<div class="mnc-observers"><strong>Heard by:</strong> ${obs.map(o => escapeHtml(o.observer_name || o.observer_id)).join(', ')}</div>` : ''}
           ${sparkHtml ? `<div class="mnc-spark">${sparkHtml}</div>` : ''}
           <div class="mnc-actions">
-            <button class="mnc-btn" data-action="node" data-key="${mn.pubkey}">Node page →</button>
-            <button class="mnc-btn" data-action="health" data-key="${mn.pubkey}">Full health →</button>
-            <button class="mnc-btn" data-action="packets" data-key="${mn.pubkey}">View packets →</button>
+            <button class="mnc-btn" data-action="node" data-key="${escapeAttr(mn.pubkey)}">Node page →</button>
+            <button class="mnc-btn" data-action="health" data-key="${escapeAttr(mn.pubkey)}">Full health →</button>
+            <button class="mnc-btn" data-action="packets" data-key="${escapeAttr(mn.pubkey)}">View packets →</button>
           </div>
         </div>`;
       } catch (err) {
@@ -350,15 +350,15 @@
         const statusMsg = is404
           ? 'Waiting for first advert — this node has been seen in channel messages but hasn\u2019t advertised yet'
           : 'Could not load data';
-        return `<div class="my-node-card silent" data-key="${mn.pubkey}" tabindex="0" role="button">
+        return `<div class="my-node-card silent" data-key="${escapeAttr(mn.pubkey)}" tabindex="0" role="button">
           <div class="mnc-header">
             <div class="mnc-status">${statusIcon}</div>
             <div class="mnc-name">${escapeHtml(mn.name || truncate(mn.pubkey, 12))}</div>
-            <button class="mnc-remove" data-key="${mn.pubkey}" title="Remove" aria-label="Remove ${escapeAttr(mn.name || truncate(mn.pubkey, 12))} from My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
+            <button class="mnc-remove" data-key="${escapeAttr(mn.pubkey)}" title="Remove" aria-label="Remove ${escapeAttr(mn.name || truncate(mn.pubkey, 12))} from My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
           </div>
           <div class="mnc-status-text">${statusMsg}</div>
           <div class="mnc-actions">
-            <button class="mnc-btn" data-action="node" data-key="${mn.pubkey}">Node page →</button>
+            <button class="mnc-btn" data-action="node" data-key="${escapeAttr(mn.pubkey)}">Node page →</button>
           </div>
         </div>`;
       }
@@ -558,7 +558,7 @@
 
   // ==================== HELPERS ====================
   function escapeHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-  function escapeAttr(s) { return String(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+  function escapeAttr(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
   function timeSinceMs(d) { return Date.now() - d.getTime(); }
 
   function checklist(homeCfg) {

@@ -64,7 +64,7 @@ function classesUsedBy(js, prefixes) {
 }
 
 function classRe(className) {
-  return new RegExp('\\.' + className.replace(/-/g, '\\-') + '(?![a-zA-Z0-9_-])');
+  return new RegExp('\\.' + className.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&') + '(?![a-zA-Z0-9_-])');
 }
 
 // selectorsFor returns every selector that targets className, comments
