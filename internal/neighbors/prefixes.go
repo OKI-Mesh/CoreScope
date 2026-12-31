@@ -7,8 +7,6 @@ import (
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 )
 
-const fullKeyChars = 64
-
 // MaxPrefixChars is the longest hop prefix looked up by prefix. A hop is 1 to 3
 // bytes and a TRACE hash up to 8, so 16 characters covers both. Anything longer
 // is matched only as a full key.

@@ -6,13 +6,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
-	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
-	"html"
+	"html/template"
 	"log"
 	"os"
 	"os/signal"
@@ -20,6 +20,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/dbconn"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 
 	"github.com/OKI-Mesh/CoreScope/internal/channel"
 	"github.com/OKI-Mesh/CoreScope/internal/database"
@@ -171,7 +174,10 @@ func run(ctx context.Context, dsn, ch, format, output string) error {
 		}
 		out = append(out, '\n')
 	case "html":
-		out = renderHTML(messages, ch)
+		out, err = renderHTML(messages, ch)
+		if err != nil {
+			return err
+		}
 	default: // irc, log
 		out = renderIRC(messages)
 	}
@@ -315,126 +321,34 @@ func renderIRC(messages []ChannelMessage) []byte {
 		// Parse RFC3339 timestamp into a compact format
 		t, err := time.Parse(time.RFC3339, m.Timestamp)
 		if err != nil {
-			b.WriteString(fmt.Sprintf("[%s] <%s> %s\n", m.Timestamp, sender, m.Message))
+			fmt.Fprintf(&b, "[%s] <%s> %s\n", m.Timestamp, sender, m.Message)
 			continue
 		}
-		b.WriteString(fmt.Sprintf("[%s] <%s> %s\n", t.Format("2006-01-02 15:04:05"), sender, m.Message))
+		fmt.Fprintf(&b, "[%s] <%s> %s\n", t.Format("2006-01-02 15:04:05"), sender, m.Message)
 	}
 	return []byte(b.String())
 }
 
-func renderHTML(messages []ChannelMessage, channelName string) []byte {
-	jsonData, _ := json.Marshal(messages)
+//go:embed report.html.tmpl
+var reportTemplateSource string
 
-	var b strings.Builder
-	b.WriteString(`<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>CoreScope Channel Export — ` + html.EscapeString(channelName) + `</title>
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0d1117;color:#c9d1d9;padding:20px}
-h1{color:#58a6ff;margin-bottom:16px;font-size:1.5em}
-.stats{color:#8b949e;margin-bottom:16px;font-size:0.9em}
-input[type=text]{width:100%;max-width:500px;padding:8px 12px;background:#161b22;border:1px solid #30363d;border-radius:6px;color:#c9d1d9;font-size:14px;margin-bottom:16px}
-input[type=text]:focus{outline:none;border-color:#58a6ff}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th{background:#161b22;color:#8b949e;text-align:left;padding:8px 12px;border-bottom:2px solid #30363d;cursor:pointer;user-select:none;white-space:nowrap}
-th:hover{color:#58a6ff}
-th.sorted-asc::after{content:" ▲"}
-th.sorted-desc::after{content:" ▼"}
-td{padding:8px 12px;border-bottom:1px solid #21262d;vertical-align:top}
-tr:hover{background:#161b22}
-tr.expanded{background:#161b22}
-.detail-row td{padding:12px 24px;background:#0d1117;border-bottom:1px solid #21262d}
-.detail-row pre{background:#161b22;padding:12px;border-radius:6px;overflow-x:auto;font-size:12px;color:#8b949e}
-.detail-row .label{color:#58a6ff;font-weight:600;margin-top:8px;display:block}
-.observer-tag{display:inline-block;background:#1f6feb22;color:#58a6ff;padding:2px 8px;border-radius:4px;margin:2px;font-size:12px}
-.no-results{color:#8b949e;text-align:center;padding:40px;font-size:16px}
-.sender{color:#d2a8ff;font-weight:600}
-.timestamp{color:#8b949e;font-family:monospace;font-size:12px}
-</style>
-</head>
-<body>
-<h1>` + html.EscapeString(channelName) + ` — Channel Messages</h1>
-<div class="stats" id="stats"></div>
-<input type="text" id="search" placeholder="Search messages..." autocomplete="off">
-<table>
-<thead>
-<tr>
-<th data-col="timestamp">Timestamp</th>
-<th data-col="sender">Sender</th>
-<th data-col="message">Message</th>
-<th data-col="observers">Observers</th>
-</tr>
-</thead>
-<tbody id="tbody"></tbody>
-</table>
-<div class="no-results" id="no-results" style="display:none">No matching messages</div>
-<script>
-var DATA=` + string(jsonData) + `;
-var sortCol="timestamp",sortAsc=true,expandedHash=null;
-function init(){
-document.getElementById("stats").textContent=DATA.length+" messages";
-document.getElementById("search").addEventListener("input",render);
-document.querySelectorAll("th[data-col]").forEach(function(th){
-th.addEventListener("click",function(){
-var col=th.dataset.col;
-if(sortCol===col)sortAsc=!sortAsc;
-else{sortCol=col;sortAsc=true}
-render();
-});
-});
-render();
-}
-function render(){
-var q=document.getElementById("search").value.toLowerCase();
-var filtered=DATA.filter(function(m){
-if(!q)return true;
-return(m.message||"").toLowerCase().indexOf(q)>=0||(m.sender||"").toLowerCase().indexOf(q)>=0;
-});
-filtered.sort(function(a,b){
-var va=a[sortCol]||"",vb=b[sortCol]||"";
-if(sortCol==="observers"){va=a.observers?a.observers.length:0;vb=b.observers?b.observers.length:0}
-if(va<vb)return sortAsc?-1:1;
-if(va>vb)return sortAsc?1:-1;
-return 0;
-});
-document.querySelectorAll("th[data-col]").forEach(function(th){
-th.className=th.dataset.col===sortCol?(sortAsc?"sorted-asc":"sorted-desc"):"";
-});
-var tb=document.getElementById("tbody");
-tb.innerHTML="";
-document.getElementById("no-results").style.display=filtered.length?"none":"block";
-filtered.forEach(function(m){
-var tr=document.createElement("tr");
-tr.innerHTML='<td class="timestamp">'+esc(m.timestamp)+'</td><td class="sender">'+esc(m.sender||"—")+'</td><td>'+esc(m.message)+'</td><td>'+
-(m.observers?m.observers.map(function(o){return'<span class="observer-tag">'+esc(o.name||"?")+" SNR:"+o.snr.toFixed(1)+'</span>'}).join(""):"—")+'</td>';
-tr.style.cursor="pointer";
-tr.addEventListener("click",function(){
-expandedHash=expandedHash===m.hash?null:m.hash;
-render();
-});
-tb.appendChild(tr);
-if(expandedHash===m.hash){
-tr.className="expanded";
-var dr=document.createElement("tr");
-dr.className="detail-row";
-dr.innerHTML='<td colspan="4"><span class="label">Hash</span><pre>'+esc(m.hash)+'</pre>'+
-'<span class="label">Raw Hex</span><pre>'+esc(m.raw_hex)+'</pre>'+
-(m.path&&m.path.length?'<span class="label">Path</span><pre>'+esc(m.path.join(" → "))+'</pre>':'')+
-'<span class="label">Observers</span><pre>'+esc(JSON.stringify(m.observers,null,2))+'</pre></td>';
-tb.appendChild(dr);
-}
-});
-}
-function esc(s){var d=document.createElement("div");d.textContent=s;return d.innerHTML}
-init();
-</script>
-</body>
-</html>`)
+var reportTemplate = template.Must(template.New("report").Parse(reportTemplateSource))
 
-	return []byte(b.String())
+// reportPage is the data the HTML report template renders. Messages is encoded
+// by html/template as JSON inside the application/json script block, and
+// ChannelName is escaped for the HTML context it appears in.
+type reportPage struct {
+	ChannelName string
+	Messages    []ChannelMessage
+}
+
+func renderHTML(messages []ChannelMessage, channelName string) ([]byte, error) {
+	if messages == nil {
+		messages = []ChannelMessage{}
+	}
+	var b bytes.Buffer
+	if err := reportTemplate.Execute(&b, reportPage{ChannelName: channelName, Messages: messages}); err != nil {
+		return nil, fmt.Errorf("render HTML report: %w", err)
+	}
+	return b.Bytes(), nil
 }

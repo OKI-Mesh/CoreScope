@@ -4239,9 +4239,9 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
           ${rangeButtons}
           <button class="rf-range-btn${_rfHealthState.range === 'custom' ? ' active' : ''}" data-range="custom">Custom</button>
           <span class="rf-custom-inputs" style="display:${_rfHealthState.range === 'custom' ? 'inline' : 'none'}">
-            <input type="datetime-local" class="rf-datetime" id="rfFrom" value="${_rfHealthState.customFrom}">
+            <input type="datetime-local" class="rf-datetime" id="rfFrom" value="${esc(_rfHealthState.customFrom)}">
             <span>→</span>
-            <input type="datetime-local" class="rf-datetime" id="rfTo" value="${_rfHealthState.customTo}">
+            <input type="datetime-local" class="rf-datetime" id="rfTo" value="${esc(_rfHealthState.customTo)}">
             <button class="rf-range-btn" id="rfCustomApply">Apply</button>
           </span>
         </div>
@@ -4363,7 +4363,7 @@ function destroy() { _stopRolesRefresh(); _stopScopesRefresh(); _stopDistanceRet
 
       // Auto-expand selected observer from URL
       if (_rfHealthState.selectedObserver) {
-        const selectedCell = grid.querySelector(`[data-observer="${_rfHealthState.selectedObserver}"]`);
+        const selectedCell = grid.querySelector(`[data-observer="${CSS.escape(_rfHealthState.selectedObserver)}"]`);
         if (selectedCell) {
           selectedCell.classList.add('rf-cell-selected');
           loadRFHealthDetail(_rfHealthState.selectedObserver, detail);

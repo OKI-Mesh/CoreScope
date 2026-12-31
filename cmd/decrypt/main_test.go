@@ -98,7 +98,11 @@ func TestRenderHTMLValid(t *testing.T) {
 	msgs := []ChannelMessage{
 		{Hash: "abc", Timestamp: "2026-04-12T00:00:00Z", Sender: "X", Message: "test", Channel: "#test"},
 	}
-	out := string(renderHTML(msgs, "#test"))
+	html, err := renderHTML(msgs, "#test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(html)
 	if !strings.Contains(out, "<!DOCTYPE html>") {
 		t.Fatal("not valid HTML")
 	}
@@ -107,6 +111,40 @@ func TestRenderHTMLValid(t *testing.T) {
 	}
 	if !strings.Contains(out, "</html>") {
 		t.Fatal("HTML not closed")
+	}
+}
+
+func TestRenderHTMLKeepsMessagesInsideTheDataBlock(t *testing.T) {
+	hostile := `"};</script><script>alert(1)</script><!--`
+	msgs := []ChannelMessage{
+		{Hash: "abc", Timestamp: "2026-04-12T00:00:00Z", Sender: "X", Message: hostile, Channel: "#test"},
+	}
+	html, err := renderHTML(msgs, "#test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(html)
+
+	if strings.Contains(out, "<script>alert(1)") {
+		t.Fatal("message text reached the page as markup")
+	}
+	if strings.Count(out, "</script>") != 2 {
+		t.Fatalf("expected exactly two closing script tags, got %d", strings.Count(out, "</script>"))
+	}
+
+	const open = `<script id="messages-data" type="application/json">`
+	start := strings.Index(out, open)
+	if start < 0 {
+		t.Fatal("data block missing")
+	}
+	start += len(open)
+	end := strings.Index(out[start:], "</script>")
+	var parsed []ChannelMessage
+	if err := json.Unmarshal([]byte(out[start:start+end]), &parsed); err != nil {
+		t.Fatalf("data block is not valid JSON: %v", err)
+	}
+	if len(parsed) != 1 || parsed[0].Message != hostile {
+		t.Fatalf("message did not round-trip: %+v", parsed)
 	}
 }
 

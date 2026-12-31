@@ -145,9 +145,17 @@ func (b *IngestBuffer) Start() {
 			select {
 			case <-b.ready:
 			case <-b.stop:
-				// Stopped before Ready — exit immediately. Pending jobs
-				// are discarded; the buffer was never authorized to drain.
-				return
+				// Both channels can be closed by the time this goroutine
+				// first runs, and select then picks one at random. If
+				// Ready() fired, the buffer is authorized to drain, so
+				// carry on and write what is queued.
+				select {
+				case <-b.ready:
+				default:
+					// Stopped before Ready — exit immediately. Pending jobs
+					// are discarded; the buffer was never authorized to drain.
+					return
+				}
 			}
 			for {
 				select {
