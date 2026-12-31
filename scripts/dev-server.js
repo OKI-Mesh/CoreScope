@@ -33,7 +33,8 @@ const TYPES = {
 
 function inside(base, rel) {
   const f = path.resolve(base, '.' + path.sep + rel);
-  return f === base || f.startsWith(base + path.sep) ? f : null;
+  if (!f.startsWith(base + path.sep)) return null;
+  return f;
 }
 function send(res, code, type, body) {
   res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' });
@@ -51,6 +52,7 @@ function sendFile(res, file) {
 http.createServer((req, res) => {
   let url;
   try { url = decodeURIComponent(req.url.split('?')[0]); } catch (_) { return send(res, 400, 'text/plain', 'bad url'); }
+  if (url.includes('\0')) return send(res, 400, 'text/plain', 'bad url');
 
   if (url.startsWith('/api/')) {
     if (!API) return send(res, 200, 'application/json', '{}');

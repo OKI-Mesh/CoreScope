@@ -2,9 +2,15 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/nodes"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/database/dbtest"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 // makeTestStore creates a PacketStore with fake packets for eviction testing.
@@ -13,21 +19,21 @@ func makeTestStore(count int, startTime time.Time, intervalMin int) *PacketStore
 	store := &PacketStore{
 		packets:       make([]*StoreTx, 0, count),
 		byHash:        make(map[string]*StoreTx, count),
-		byTxID:        make(map[int]*StoreTx, count),
-		byObsID:       make(map[int]*StoreObs, count*2),
+		byTxID:        make(map[int64]*StoreTx, count),
+		byObsID:       make(map[int64]*StoreObs, count*2),
 		byObserver:    make(map[string][]*StoreObs),
 		byNode:        make(map[string][]*StoreTx),
 		nodeHashes:    make(map[string]map[string]bool),
-		byPayloadType: make(map[int][]*StoreTx),
+		byPayloadType: make(map[types.PayloadType][]*StoreTx),
 		spIndex:       make(map[string]int),
 		distHops:      make([]distHopRecord, 0),
 		distPaths:     make([]distPathRecord, 0),
-		rfCache:       make(map[string]*cachedResult),
-		topoCache:     make(map[string]*cachedResult),
-		hashCache:     make(map[string]*cachedResult),
-		chanCache:     make(map[string]*cachedResult),
-		distCache:     make(map[string]*cachedResult),
-		subpathCache:  make(map[string]*cachedResult),
+		rfCache:       make(map[string]*cachedRF),
+		topoCache:     make(map[string]*cachedTopology),
+		hashCache:     make(map[string]*cachedHashSizes),
+		chanCache:     make(map[string]*cachedChannels),
+		distCache:     make(map[string]*cachedDistance),
+		subpathCache:  make(map[string]*cachedSubpaths),
 		rfCacheTTL:    15 * time.Second,
 	}
 
@@ -36,16 +42,12 @@ func makeTestStore(count int, startTime time.Time, intervalMin int) *PacketStore
 		ts := startTime.Add(time.Duration(i*intervalMin) * time.Minute)
 		hash := fmt.Sprintf("hash%04d", i)
 		txID := i + 1
-		pt := 4 // ADVERT
+		pt := types.PayloadType(4) // ADVERT
 		decodedJSON := fmt.Sprintf(`{"pubKey":"pk%04d"}`, i)
 
 		tx := &StoreTx{
-			ID:          txID,
-			Hash:        hash,
-			FirstSeen:   ts.UTC().Format(time.RFC3339),
-			PayloadType: &pt,
-			DecodedJSON: decodedJSON,
-			PathJSON:    `["aa","bb","cc"]`,
+			Transmission: transmissions.Transmission{ID: int64(txID), Hash: hash, FirstSeen: ts.UTC(), PayloadType: pt, DecodedJSON: decodedJSON},
+			PathJSON:     `["aa","bb","cc"]`,
 		}
 
 		// Add 2 observations per tx
@@ -53,22 +55,22 @@ func makeTestStore(count int, startTime time.Time, intervalMin int) *PacketStore
 			obsID++
 			obsIDStr := fmt.Sprintf("obs%d", j)
 			obs := &StoreObs{
-				ID:             obsID,
-				TransmissionID: txID,
+				ID:             int64(obsID),
+				TransmissionID: int64(txID),
 				ObserverID:     obsIDStr,
 				ObserverName:   fmt.Sprintf("Observer%d", j),
-				Timestamp:      ts.UTC().Format(time.RFC3339),
+				Timestamp:      ts.UTC(),
 			}
 			tx.Observations = append(tx.Observations, obs)
 			tx.ObservationCount++
-			store.byObsID[obsID] = obs
+			store.byObsID[int64(obsID)] = obs
 			store.byObserver[obsIDStr] = append(store.byObserver[obsIDStr], obs)
 			store.totalObs++
 		}
 
 		store.packets = append(store.packets, tx)
 		store.byHash[hash] = tx
-		store.byTxID[txID] = tx
+		store.byTxID[int64(txID)] = tx
 		store.byPayloadType[pt] = append(store.byPayloadType[pt], tx)
 
 		// Index by node
@@ -102,10 +104,10 @@ func TestEvictStale_TimeBasedEviction(t *testing.T) {
 	store := makeTestStore(100, now.Add(-48*time.Hour), 0)
 	// Override: set first 50 to 48h ago, last 50 to 1h ago
 	for i := 0; i < 50; i++ {
-		store.packets[i].FirstSeen = now.Add(-48 * time.Hour).Format(time.RFC3339)
+		store.packets[i].FirstSeen = now.Add(-48 * time.Hour)
 	}
 	for i := 50; i < 100; i++ {
-		store.packets[i].FirstSeen = now.Add(-1 * time.Hour).Format(time.RFC3339)
+		store.packets[i].FirstSeen = now.Add(-1 * time.Hour)
 	}
 
 	store.retentionHours = 24
@@ -246,30 +248,30 @@ func TestEvictStale_CleansNodeIndexes(t *testing.T) {
 }
 
 func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
+	ctx := t.Context()
 	now := time.Now().UTC()
 
 	// Create a temp DB for on-demand SQL fetch during eviction
 	db := setupTestDB(t)
-	defer db.Close()
 
 	store := &PacketStore{
 		packets:              make([]*StoreTx, 0),
 		byHash:               make(map[string]*StoreTx),
-		byTxID:               make(map[int]*StoreTx),
-		byObsID:              make(map[int]*StoreObs),
+		byTxID:               make(map[int64]*StoreTx),
+		byObsID:              make(map[int64]*StoreObs),
 		byObserver:           make(map[string][]*StoreObs),
 		byNode:               make(map[string][]*StoreTx),
 		nodeHashes:           make(map[string]map[string]bool),
-		byPayloadType:        make(map[int][]*StoreTx),
+		byPayloadType:        make(map[types.PayloadType][]*StoreTx),
 		spIndex:              make(map[string]int),
 		distHops:             make([]distHopRecord, 0),
 		distPaths:            make([]distPathRecord, 0),
-		rfCache:              make(map[string]*cachedResult),
-		topoCache:            make(map[string]*cachedResult),
-		hashCache:            make(map[string]*cachedResult),
-		chanCache:            make(map[string]*cachedResult),
-		distCache:            make(map[string]*cachedResult),
-		subpathCache:         make(map[string]*cachedResult),
+		rfCache:              make(map[string]*cachedRF),
+		topoCache:            make(map[string]*cachedTopology),
+		hashCache:            make(map[string]*cachedHashSizes),
+		chanCache:            make(map[string]*cachedChannels),
+		distCache:            make(map[string]*cachedDistance),
+		subpathCache:         make(map[string]*cachedSubpaths),
 		rfCacheTTL:           15 * time.Second,
 		retentionHours:       24,
 		db:                   db,
@@ -278,27 +280,40 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 	store.initResolvedPathIndex()
 
 	// Create a packet indexed via resolved_path pubkeys
-	relayPK := "relay0001abcdef"
-	txID := 1
-	obsID := 100
-	tx := &StoreTx{
-		ID:        txID,
-		Hash:      "hash_rp_001",
-		FirstSeen: now.Add(-48 * time.Hour).UTC().Format(time.RFC3339),
+	relayPK := strings.Repeat("ab", 32)
+	if err := db.CreateOrUpdateNode(ctx, nodes.Input{
+		PublicKey: relayPK,
+		Name:      "Relay",
+		Role:      "repeater",
+		Lat:       nil,
+		Lon:       nil,
+		RxTime:    now.Add(-48 * time.Hour),
+		IngestNow: now,
+	}); err != nil {
+		t.Fatalf("seed relay node: %v", err)
 	}
+	observerID := mustCreateTestObserver(t, ctx, db, "obs0", "Observer0", "", now.Add(-48*time.Hour))
+	txID64 := mustCreateTestTransmission(t, ctx, db, testTransmission(
+		"", "hash_rp_001", "", types.RouteFlood, types.PayloadADVERT, "",
+	), now.Add(-48*time.Hour))
+	txID := int(txID64)
+	tx := &StoreTx{
+		Transmission: transmissions.Transmission{ID: int64(txID), Hash: "hash_rp_001", FirstSeen: now.Add(-48 * time.Hour).UTC()},
+	}
+
+	dbtest.Observation(t, db, txID64, observerID, tx.FirstSeen, 0, 0, "aa:"+relayPK)
+	obsID64, err := db.GetMaxObservationID(ctx)
+	if err != nil {
+		t.Fatalf("GetMaxObservationID: %v", err)
+	}
+	obsID := int(obsID64)
 	obs := &StoreObs{
-		ID:             obsID,
-		TransmissionID: txID,
+		ID:             int64(obsID),
+		TransmissionID: int64(txID),
 		ObserverID:     "obs0",
 		Timestamp:      tx.FirstSeen,
 	}
 	tx.Observations = append(tx.Observations, obs)
-
-	// Insert into DB so on-demand SQL fetch works during eviction
-	db.conn.Exec("INSERT INTO transmissions (id, raw_hex, hash, first_seen) VALUES (?, '', ?, ?)",
-		txID, tx.Hash, tx.FirstSeen)
-	db.conn.Exec("INSERT INTO observations (id, transmission_id, observer_idx, path_json, timestamp, resolved_path) VALUES (?, ?, 1, ?, ?, ?)",
-		obsID, txID, `["aa"]`, now.Add(-48*time.Hour).Unix(), `["`+relayPK+`"]`)
 
 	store.packets = append(store.packets, tx)
 	store.byHash[tx.Hash] = tx
@@ -308,7 +323,7 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 
 	// Index relay via decode-window simulation
 	store.addToByNode(tx, relayPK)
-	store.addToResolvedPubkeyIndex(txID, []string{relayPK})
+	store.addToResolvedPubkeyIndex(int64(txID), []string{relayPK})
 
 	// Verify indexed
 	if len(store.byNode[relayPK]) != 1 {
@@ -318,7 +333,7 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 		t.Fatalf("expected nodeHashes[%s] to contain %s", relayPK, tx.Hash)
 	}
 
-	evicted := store.RunEviction()
+	evicted := runEviction(t, store)
 	if evicted != 1 {
 		t.Fatalf("expected 1 evicted, got %d", evicted)
 	}
@@ -335,7 +350,7 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 	if len(store.resolvedPubkeyIndex[h]) != 0 {
 		t.Fatalf("expected resolvedPubkeyIndex to be empty after eviction")
 	}
-	if _, exists := store.resolvedPubkeyReverse[txID]; exists {
+	if _, exists := store.resolvedPubkeyReverse[int64(txID)]; exists {
 		t.Fatalf("expected resolvedPubkeyReverse to be empty after eviction")
 	}
 }
@@ -343,17 +358,19 @@ func TestEvictStale_CleansResolvedPathNodeIndexes(t *testing.T) {
 func TestEvictStale_RunEvictionThreadSafe(t *testing.T) {
 	now := time.Now().UTC()
 	store := makeTestStore(20, now.Add(-48*time.Hour), 0)
+	store.db = setupTestDB(t)
 	store.retentionHours = 24
 
-	evicted := store.RunEviction()
+	evicted := runEviction(t, store)
 	if evicted != 20 {
 		t.Fatalf("expected 20 evicted, got %d", evicted)
 	}
 }
 
 func TestStartEvictionTicker_NoopWhenDisabled(t *testing.T) {
+	ctx := t.Context()
 	store := &PacketStore{}
-	stop := store.StartEvictionTicker()
+	stop := store.StartEvictionTicker(ctx)
 	stop() // should not panic
 }
 
@@ -450,7 +467,7 @@ func TestTrackedBytes_MatchesExpectedAfterMixedInsertEvict(t *testing.T) {
 	// Create 100 packets, 50 old + 50 recent
 	store := makeTestStore(100, now.Add(-48*time.Hour), 0)
 	for i := 50; i < 100; i++ {
-		store.packets[i].FirstSeen = now.Add(-1 * time.Hour).Format(time.RFC3339)
+		store.packets[i].FirstSeen = now.Add(-1 * time.Hour)
 	}
 	store.retentionHours = 24
 
@@ -559,10 +576,8 @@ func TestMultiplePassesConverge(t *testing.T) {
 
 func TestEstimateStoreTxBytes(t *testing.T) {
 	tx := &StoreTx{
-		RawHex:      "aabbcc",
-		Hash:        "hash1234",
-		DecodedJSON: `{"pubKey":"pk1"}`,
-		PathJSON:    `["aa","bb"]`,
+		Transmission: transmissions.Transmission{RawHex: "aabbcc", Hash: "hash1234", DecodedJSON: `{"pubKey":"pk1"}`},
+		PathJSON:     `["aa","bb"]`,
 	}
 	est := estimateStoreTxBytes(tx)
 	// Manual calculation: base + string lengths + index entries + perTxMaps + path hops + subpaths
@@ -598,7 +613,7 @@ func TestEstimateStoreObsBytes(t *testing.T) {
 
 func BenchmarkEviction100K(b *testing.B) {
 	now := time.Now().UTC()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		b.StopTimer()
 		store := makeTestStore(100000, now.Add(-48*time.Hour), 0)
 		store.retentionHours = 24

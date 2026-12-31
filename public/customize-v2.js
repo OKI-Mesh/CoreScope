@@ -57,6 +57,38 @@
 
   var THEME_COLOR_KEYS = Object.keys(THEME_CSS_MAP).filter(function (k) { return k !== 'font' && k !== 'mono'; });
 
+  // A logo URL is operator or user supplied, so it never goes into markup: only
+  // http(s) URLs, relative paths and data:image URLs are accepted, and the <img>
+  // is built with DOM calls. A data:image URL is inert in an <img> or a favicon
+  // (scripts in an SVG do not run when it is loaded as an image), so operators can
+  // embed a small logo; any other data: type is refused. Returns '' when there is
+  // nothing safe to show.
+  var DATA_IMAGE_URL = /^data:image\/(png|jpeg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon)[;,]/i;
+
+  function _safeLogoUrl(raw) {
+    if (!raw) return '';
+    try {
+      var parsed = new URL(raw, window.location.href);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+      if (parsed.protocol === 'data:' && DATA_IMAGE_URL.test(parsed.href)) return parsed.href;
+    } catch (_) {}
+    return '';
+  }
+
+  function _setBrandIcon(iconEl, raw) {
+    if (!iconEl) return;
+    var safe = _safeLogoUrl(raw);
+    if (!safe) {
+      iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
+      return;
+    }
+    var img = document.createElement('img');
+    img.style.height = '24px';
+    img.addEventListener('error', function () { img.style.display = 'none'; });
+    img.src = safe;
+    iconEl.replaceChildren(img);
+  }
+
   // ── Brand logo swap helper (PR #1137) ──
   // The default navbar brand logo is an inline <svg class="brand-logo"> so it
   // inherits page CSS vars (--logo-text / --logo-accent / etc.). When an
@@ -64,7 +96,8 @@
   // remote image — swap the inline <svg> for an <img>. Going back to the
   // default URL or clearing the override swaps the <img> back to the inline
   // <svg>. Layout dimensions (width=111 height=36) are preserved either way.
-  function _setBrandLogoUrl(url, alt) {
+  function _setBrandLogoUrl(raw, alt) {
+    var url = _safeLogoUrl(raw);
     var node = document.querySelector('.nav-brand .brand-logo');
     if (!node) return;
     if (url) {
@@ -667,7 +700,7 @@
     // that defeats cb-presets propagation by trapping the legacy palette in
     // the _roleOverrides map (where the live getter prefers it over the
     // --mc-role-X CSS vars that presets actually write). User-chosen
-    // overrides still flow through setRoleColorOverride() in customize.js.
+    // overrides still flow through setRoleColorOverride() in roles.js.
     var nc = effectiveConfig.nodeColors;
     if (nc) {
       // #1438 final: scope --mc-role-{role} writes to USER overrides only,
@@ -795,12 +828,12 @@
       }
       if (br.logoUrl) {
         _setBrandLogoUrl(br.logoUrl, br.siteName || null);
-        var iconEl = document.querySelector('.brand-icon');
-        if (iconEl) iconEl.innerHTML = '<img src="' + br.logoUrl + '" style="height:24px" onerror="this.style.display=\'none\'">';
+        _setBrandIcon(document.querySelector('.brand-icon'), br.logoUrl);
       }
       if (br.faviconUrl) {
         var fav = document.querySelector('link[rel="icon"]');
-        if (fav) fav.href = br.faviconUrl;
+        var favUrl = _safeLogoUrl(br.faviconUrl);
+        if (fav && favUrl) fav.href = favUrl;
       }
       // #1518 — apply validated homeUrl override to .nav-brand[href].
       // Always call: invalid/empty restores '#/' so a cleared override visibly
@@ -2042,8 +2075,8 @@
       _gfPruneNodes = [];
       var resultEl = container.querySelector('#cv2-gf-prune-result');
       if (resultEl) resultEl.style.display = 'none';
-      var n = data.deleted;
-      _gfPruneMsg(container, 'Deleted ' + n + ' node' + (n !== 1 ? 's' : '') + '.', true);
+      var n = data.count;
+      _gfPruneMsg(container, 'Queued ' + n + ' node' + (n !== 1 ? 's' : '') + ' for deletion.', true);
     }).catch(function (e) { _gfPruneMsg(container, 'Error: ' + e.message, false); });
   }
 
@@ -2391,11 +2424,7 @@
           }
           if (section === 'branding' && key === 'logoUrl') {
             _setBrandLogoUrl(inp.value || '', null);
-            var iconEl = document.querySelector('.brand-icon');
-            if (iconEl) {
-              if (inp.value) iconEl.innerHTML = '<img src="' + inp.value + '" style="height:24px" onerror="this.style.display=\'none\'">';
-              else iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
-            }
+            _setBrandIcon(document.querySelector('.brand-icon'), inp.value);
           }
           if (section === 'branding' && key === 'faviconUrl') {
             var link = document.querySelector('link[rel="icon"]');
@@ -2753,8 +2782,7 @@
       }
       if (overrides.branding.logoUrl) {
         _setBrandLogoUrl(overrides.branding.logoUrl, overrides.branding.siteName || null);
-        var iconEl = document.querySelector('.brand-icon');
-        if (iconEl) iconEl.innerHTML = '<img src="' + overrides.branding.logoUrl + '" style="height:24px" onerror="this.style.display=\'none\'">';
+        _setBrandIcon(document.querySelector('.brand-icon'), overrides.branding.logoUrl);
       }
       if (overrides.branding.faviconUrl) {
         var link = document.querySelector('link[rel="icon"]');
@@ -2900,6 +2928,8 @@
    * Sets server defaults and runs the full pipeline.
    */
   window._customizerV2 = {
+    safeLogoUrl: _safeLogoUrl,
+    setBrandIcon: _setBrandIcon,
     init: function (serverConfig) {
       _serverDefaults = serverConfig || {};
       _cleanPhantomOverrides();

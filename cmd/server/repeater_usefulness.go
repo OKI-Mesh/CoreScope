@@ -54,7 +54,7 @@ func (s *PacketStore) GetRepeaterUsefulnessScore(pubkey string) float64 {
 		if tx == nil {
 			continue
 		}
-		if tx.PayloadType != nil && *tx.PayloadType == payloadTypeAdvert {
+		if tx.PayloadType == payloadTypeAdvert {
 			continue
 		}
 		relayed++
@@ -108,7 +108,7 @@ func (s *PacketStore) GetRepeaterNodeStatsBatch(pubkeys []string, windowHours fl
 		entries := s.collectRelayEntriesLocked(key)
 		relayed := 0
 		for _, tx := range s.byPathHop[key] {
-			if tx != nil && (tx.PayloadType == nil || *tx.PayloadType != payloadTypeAdvert) {
+			if tx != nil && (tx.PayloadType != payloadTypeAdvert) {
 				relayed++
 			}
 		}

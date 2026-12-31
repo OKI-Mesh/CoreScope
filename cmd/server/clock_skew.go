@@ -1,33 +1,25 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"math"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
-// ── Clock Skew Severity ────────────────────────────────────────────────────────
+// ── Clock Skew Constants ───────────────────────────────────────────────────────
 
-type SkewSeverity string
-
-const (
-	SkewOK           SkewSeverity = "ok"            // < 5 min
-	SkewWarning      SkewSeverity = "warning"       // 5 min – 1 hour
-	SkewCritical     SkewSeverity = "critical"      // 1 hour – 30 days
-	SkewAbsurd       SkewSeverity = "absurd"        // > 30 days
-	SkewNoClock      SkewSeverity = "no_clock"      // > 365 days — uninitialized RTC
-	SkewBimodalClock SkewSeverity = "bimodal_clock" // mixed good+bad recent samples (flaky RTC)
+var (
+	skewMinAdvert = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	skewMaxAdvert = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
-// Default thresholds in seconds.
 const (
-	skewThresholdWarnSec     = 5 * 60          // 5 minutes
-	skewThresholdCriticalSec = 60 * 60         // 1 hour
-	skewThresholdAbsurdSec   = 30 * 24 * 3600  // 30 days
-	skewThresholdNoClockSec  = 365 * 24 * 3600 // 365 days — uninitialized RTC
-
 	// minDriftSamples is the minimum number of advert transmissions needed
 	// to compute a meaningful linear drift rate.
 	minDriftSamples = 5
@@ -83,109 +75,110 @@ const (
 	theilSenMaxPoints = 200
 )
 
-// classifySkew maps absolute skew (seconds) to a severity level.
-// Float64 comparison is safe: inputs are rounded to 1 decimal via round(),
-// and thresholds are integer multiples of 60 — no rounding artifacts.
-func classifySkew(absSkewSec float64) SkewSeverity {
-	switch {
-	case absSkewSec >= skewThresholdNoClockSec:
-		return SkewNoClock
-	case absSkewSec >= skewThresholdAbsurdSec:
-		return SkewAbsurd
-	case absSkewSec >= skewThresholdCriticalSec:
-		return SkewCritical
-	case absSkewSec >= skewThresholdWarnSec:
-		return SkewWarning
-	default:
-		return SkewOK
-	}
-}
-
 // ── Data Types ─────────────────────────────────────────────────────────────────
 
 // skewSample is a single raw skew measurement from one advert observation.
 type skewSample struct {
-	advertTS   int64  // node's advert Unix timestamp
-	observedTS int64  // observation Unix timestamp
-	observerID string // which observer saw this
-	hash       string // transmission hash (for multi-observer grouping)
+	advertTime   time.Time // what the node's clock said (from the payload)
+	observedTime time.Time // when the observer heard it (from the DB)
+	observerID   string
+	hash         string
+}
+
+func (s skewSample) rawSkewSec() float64 {
+	return s.advertTime.Sub(s.observedTime).Seconds()
 }
 
 // ObserverCalibration holds the computed clock offset for an observer.
 type ObserverCalibration struct {
-	ObserverID string  `json:"observerID"`
-	OffsetSec  float64 `json:"offsetSec"` // positive = observer clock ahead
-	Samples    int     `json:"samples"`   // number of multi-observer packets used
+	ObserverID string
+	OffsetSec  float64 // positive = observer clock ahead
+	Samples    int     // number of multi-observer packets used
 }
 
-// NodeClockSkew is the API response for a single node's clock skew data.
+// NodeClockSkew is the engine's clock skew result for a single node. It is
+// not serialized: handlers convert it to api.NodeClockSkew, which fixes the
+// wire names and formats.
 type NodeClockSkew struct {
-	Pubkey               string              `json:"pubkey"`
-	MeanSkewSec          float64             `json:"meanSkewSec"`         // corrected mean skew (positive = node ahead)
-	MedianSkewSec        float64             `json:"medianSkewSec"`       // corrected median skew
-	LastSkewSec          float64             `json:"lastSkewSec"`         // most recent corrected skew
-	RecentMedianSkewSec  float64             `json:"recentMedianSkewSec"` // median across most-recent samples (drives severity, see #789)
-	DriftPerDaySec       float64             `json:"driftPerDaySec"`      // linear drift rate (sec/day)
-	Severity             SkewSeverity        `json:"severity"`
-	SampleCount          int                 `json:"sampleCount"`
-	Calibrated           bool                `json:"calibrated"`                 // true if observer calibration was applied
-	LastAdvertTS         int64               `json:"lastAdvertTS"`               // most recent advert timestamp
-	LastObservedTS       int64               `json:"lastObservedTS"`             // most recent observation timestamp
-	Samples              []SkewSample        `json:"samples,omitempty"`          // time-series for sparklines
-	GoodFraction         float64             `json:"goodFraction"`               // fraction of recent samples with |skew| <= 1h
-	RecentBadSampleCount int                 `json:"recentBadSampleCount"`       // count of recent samples with |skew| > 1h
-	RecentBadSamples     []BadSample         `json:"recentBadSamples,omitempty"` // #1094: per-bad-sample evidence (hash + bad advertTS)
-	RecentSampleCount    int                 `json:"recentSampleCount"`          // total recent samples in window
-	RecentHashEvidence   []HashEvidence      `json:"recentHashEvidence,omitempty"`
-	CalibrationSummary   *CalibrationSummary `json:"calibrationSummary,omitempty"`
-	NodeName             string              `json:"nodeName,omitempty"` // populated in fleet responses
-	NodeRole             string              `json:"nodeRole,omitempty"` // populated in fleet responses
+	Pubkey               string
+	MeanSkewSec          float64 // corrected mean skew (positive = node ahead)
+	MedianSkewSec        float64 // corrected median skew
+	LastSkewSec          float64 // most recent corrected skew
+	RecentMedianSkewSec  float64 // median across most-recent samples (drives severity, see #789)
+	DriftPerDaySec       float64 // linear drift rate (sec/day)
+	Severity             types.SkewSeverity
+	SampleCount          int
+	Calibrated           bool // true if observer calibration was applied
+	LastAdvertTime       time.Time
+	LastObservedTime     time.Time
+	Samples              []SkewSample // time-series for sparklines
+	GoodFraction         float64      // fraction of recent samples with |skew| <= 1h
+	RecentBadSampleCount int          // count of recent samples with |skew| > 1h
+	RecentBadSamples     []BadSample  // #1094: per-bad-sample evidence (hash + bad advertTime)
+	RecentSampleCount    int          // total recent samples in window
+	RecentHashEvidence   []HashEvidence
+	CalibrationSummary   *CalibrationSummary
+	NodeName             string         // populated in fleet results
+	NodeRole             types.NodeRole // populated in fleet results
 }
 
-// SkewSample is a single (timestamp, skew) point for sparkline rendering.
+// SkewSample is a single (time, skew) point for sparkline rendering.
 type SkewSample struct {
-	Timestamp int64   `json:"ts"`   // Unix epoch of observation
-	SkewSec   float64 `json:"skew"` // corrected skew in seconds
+	Time    time.Time // when the observation was heard
+	SkewSec float64   // corrected skew in seconds
 }
 
 // BadSample is a single recent advert flagged as having a nonsense timestamp
 // (|corrected skew| in the bimodal-bad band — > 1h, <= 24h). #1094: surfaced
 // so the UI can link each offender to its packet detail page.
 type BadSample struct {
-	Hash     string  `json:"hash"`     // transmission hash for packet-detail deep-link
-	AdvertTS int64   `json:"advertTS"` // the offending advert Unix timestamp
-	SkewSec  float64 `json:"skewSec"`  // corrected skew vs observer at observation time
+	Hash       string    // transmission hash for packet-detail deep-link
+	AdvertTime time.Time // what the node's clock said in the offending advert
+	SkewSec    float64   // corrected skew vs observer at observation time
 }
 
 // HashEvidenceObserver is one observer's contribution to a per-hash evidence entry.
 type HashEvidenceObserver struct {
-	ObserverID        string  `json:"observerID"`
-	ObserverName      string  `json:"observerName"`
-	RawSkewSec        float64 `json:"rawSkewSec"`
-	CorrectedSkewSec  float64 `json:"correctedSkewSec"`
-	ObserverOffsetSec float64 `json:"observerOffsetSec"`
-	Calibrated        bool    `json:"calibrated"`
+	ObserverID        string
+	ObserverName      string
+	RawSkewSec        float64
+	CorrectedSkewSec  float64
+	ObserverOffsetSec float64
+	Calibrated        bool
 }
 
 // HashEvidence is per-hash clock skew evidence showing individual observer contributions.
 type HashEvidence struct {
-	Hash                   string                 `json:"hash"`
-	Observers              []HashEvidenceObserver `json:"observers"`
-	MedianCorrectedSkewSec float64                `json:"medianCorrectedSkewSec"`
-	Timestamp              int64                  `json:"timestamp"`
+	Hash                   string
+	Observers              []HashEvidenceObserver
+	MedianCorrectedSkewSec float64
+	Time                   time.Time // when the newest observation of this hash was heard
 }
 
 // CalibrationSummary counts how many samples were corrected via observer calibration.
 type CalibrationSummary struct {
-	TotalSamples        int `json:"totalSamples"`
-	CalibratedSamples   int `json:"calibratedSamples"`
-	UncalibratedSamples int `json:"uncalibratedSamples"`
+	TotalSamples        int
+	CalibratedSamples   int
+	UncalibratedSamples int
+}
+
+// txSkew is the skew statistics of one advert transmission, computed across
+// the observers that heard it. The store later maps transmission hash to node
+// pubkey when building the per-node view.
+type txSkew struct {
+	MeanSkewSec   float64
+	MedianSkewSec float64
+	LastSkewSec   float64
+	Severity      types.SkewSeverity
+	SampleCount   int
+	Calibrated    bool
+	LastAdvert    time.Time // what the node's clock said
+	LastObserved  time.Time // newest observation, truncated to whole seconds
 }
 
 // txSkewResult maps tx hash → per-transmission skew stats. This is an
-// intermediate result keyed by hash (not pubkey); the store maps hash → pubkey
-// when building the final per-node view.
-type txSkewResult = map[string]*NodeClockSkew
+// intermediate result keyed by hash (not pubkey).
+type txSkewResult = map[string]*txSkew
 
 // ── Clock Skew Engine ──────────────────────────────────────────────────────────
 
@@ -202,12 +195,12 @@ type ClockSkewEngine struct {
 
 // hashEvidenceEntry stores raw evidence per observer per hash, cached during Recompute.
 type hashEvidenceEntry struct {
-	observerID string
-	rawSkew    float64
-	corrected  float64
-	offset     float64
-	calibrated bool
-	observedTS int64
+	observerID   string
+	rawSkew      float64
+	corrected    float64
+	offset       float64
+	calibrated   bool
+	observedTime time.Time
 }
 
 func NewClockSkewEngine() *ClockSkewEngine {
@@ -277,8 +270,10 @@ func (e *ClockSkewEngine) Recompute(store *PacketStore) {
 
 // collectSamples extracts skew samples from ADVERT packets in the store.
 // Must be called with store.mu held (at least RLock).
+// collectSamples extracts skew samples from ADVERT packets in the store.
+// Must be called with store.mu held (at least RLock).
 func collectSamples(store *PacketStore) []skewSample {
-	adverts := store.byPayloadType[PayloadADVERT]
+	adverts := store.byPayloadType[types.PayloadADVERT]
 	if len(adverts) == 0 {
 		return nil
 	}
@@ -289,26 +284,26 @@ func collectSamples(store *PacketStore) []skewSample {
 		if decoded == nil {
 			continue
 		}
-		// Extract advert timestamp from decoded JSON.
-		advertTS := extractTimestamp(decoded)
-		if advertTS <= 0 {
+		// Extract advert timestamp (Unix seconds) from decoded JSON.
+		advertTime := extractTimestamp(decoded)
+		if advertTime.IsZero() {
 			continue
 		}
 		// Sanity: skip timestamps before year 2020 or after year 2100.
-		if advertTS < 1577836800 || advertTS > 4102444800 {
+		// Sanity: skip timestamps before year 2020 or after year 2100.
+		if advertTime.Before(skewMinAdvert) || advertTime.After(skewMaxAdvert) {
 			continue
 		}
 
 		for _, obs := range tx.Observations {
-			obsTS := parseISO(obs.Timestamp)
-			if obsTS <= 0 {
+			if obs.Timestamp.IsZero() {
 				continue
 			}
 			samples = append(samples, skewSample{
-				advertTS:   advertTS,
-				observedTS: obsTS,
-				observerID: obs.ObserverID,
-				hash:       tx.Hash,
+				advertTime:   advertTime,
+				observedTime: obs.Timestamp,
+				observerID:   obs.ObserverID,
+				hash:         tx.Hash,
 			})
 		}
 	}
@@ -316,20 +311,20 @@ func collectSamples(store *PacketStore) []skewSample {
 }
 
 // extractTimestamp gets the Unix timestamp from a decoded ADVERT payload.
-func extractTimestamp(decoded map[string]interface{}) int64 {
+func extractTimestamp(decoded map[string]interface{}) time.Time {
 	// Try payload.timestamp first (nested in "payload" key).
 	if payload, ok := decoded["payload"]; ok {
 		if pm, ok := payload.(map[string]interface{}); ok {
 			if ts := jsonNumber(pm, "timestamp"); ts > 0 {
-				return ts
+				return time.Unix(ts, 0).UTC()
 			}
 		}
 	}
 	// Fallback: top-level timestamp.
 	if ts := jsonNumber(decoded, "timestamp"); ts > 0 {
-		return ts
+		return time.Unix(ts, 0).UTC()
 	}
-	return 0
+	return time.Time{}
 }
 
 // jsonNumber extracts an int64 from a JSON-parsed map (handles float64 and json.Number).
@@ -345,24 +340,15 @@ func jsonNumber(m map[string]interface{}, key string) int64 {
 		return n
 	case int:
 		return int64(n)
-	}
-	return 0
-}
-
-// parseISO parses an ISO 8601 timestamp string to Unix seconds.
-func parseISO(s string) int64 {
-	if s == "" {
-		return 0
-	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		// Try with fractional seconds.
-		t, err = time.Parse("2006-01-02T15:04:05.999999999Z07:00", s)
-		if err != nil {
-			return 0
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return i
+		}
+		if f, err := n.Float64(); err == nil {
+			return int64(f)
 		}
 	}
-	return t.Unix()
+	return 0
 }
 
 // ── Phase 2: Observer Calibration ──────────────────────────────────────────────
@@ -377,20 +363,23 @@ func calibrateObservers(samples []skewSample) (map[string]float64, map[string]in
 	}
 
 	// For each multi-observer packet, compute per-observer deviation from median.
-	deviations := make(map[string][]float64) // observerID → list of deviations
+	deviations := make(map[string][]float64) // observerID → list of deviations (seconds)
 	for _, group := range byHash {
 		if len(group) < 2 {
 			continue // single-observer packet, can't calibrate
 		}
-		// Compute median observation timestamp for this packet.
-		obsTimes := make([]float64, len(group))
+		// Work in seconds relative to the group's first observation. A
+		// float64 holds ~15-16 significant digits, so absolute Unix
+		// seconds with sub-second parts would lose precision; relative
+		// offsets stay exact.
+		ref := group[0].observedTime
+		rel := make([]float64, len(group))
 		for i, s := range group {
-			obsTimes[i] = float64(s.observedTS)
+			rel[i] = s.observedTime.Sub(ref).Seconds()
 		}
-		medianObs := median(obsTimes)
-		for _, s := range group {
-			dev := float64(s.observedTS) - medianObs
-			deviations[s.observerID] = append(deviations[s.observerID], dev)
+		medianRel := median(rel)
+		for i, s := range group {
+			deviations[s.observerID] = append(deviations[s.observerID], rel[i]-medianRel)
 		}
 	}
 
@@ -411,18 +400,18 @@ func computeNodeSkew(samples []skewSample, obsOffsets map[string]float64) (txSke
 	// Compute corrected skew per sample, grouped by hash (each hash = one
 	// node's advert transmission). The caller maps hash → pubkey via byNode.
 	type correctedSample struct {
-		skew       float64
-		observedTS int64
-		calibrated bool
+		skew         float64
+		observedTime time.Time
+		calibrated   bool
 	}
 
 	byHash := make(map[string][]correctedSample)
-	hashAdvertTS := make(map[string]int64)
+	hashAdvertTime := make(map[string]time.Time)     // was map[string]int64
 	evidence := make(map[string][]hashEvidenceEntry) // hash → per-observer evidence
 
 	for _, s := range samples {
 		obsOffset, hasCal := obsOffsets[s.observerID]
-		rawSkew := float64(s.advertTS - s.observedTS)
+		rawSkew := s.rawSkewSec()
 		corrected := rawSkew
 		if hasCal {
 			// Observer offset = obs_ts - median(all_obs_ts). If observer is ahead,
@@ -430,25 +419,25 @@ func computeNodeSkew(samples []skewSample, obsOffsets map[string]float64) (txSke
 			corrected = rawSkew + obsOffset
 		}
 		byHash[s.hash] = append(byHash[s.hash], correctedSample{
-			skew:       corrected,
-			observedTS: s.observedTS,
-			calibrated: hasCal,
+			skew:         corrected,
+			observedTime: s.observedTime,
+			calibrated:   hasCal,
 		})
-		hashAdvertTS[s.hash] = s.advertTS
+		hashAdvertTime[s.hash] = s.advertTime
 		evidence[s.hash] = append(evidence[s.hash], hashEvidenceEntry{
-			observerID: s.observerID,
-			rawSkew:    round(rawSkew, 1),
-			corrected:  round(corrected, 1),
-			offset:     round(obsOffset, 1),
-			calibrated: hasCal,
-			observedTS: s.observedTS,
+			observerID:   s.observerID,
+			rawSkew:      round(rawSkew, 1),
+			corrected:    round(corrected, 1),
+			offset:       round(obsOffset, 1),
+			calibrated:   hasCal,
+			observedTime: s.observedTime,
 		})
 	}
 
 	// Each hash represents one advert from one node. Compute median corrected
 	// skew per hash (across multiple observers).
 
-	result := make(map[string]*NodeClockSkew) // keyed by hash for now
+	result := make(txSkewResult) // keyed by hash for now
 	for hash, cs := range byHash {
 		skews := make([]float64, len(cs))
 		for i, c := range cs {
@@ -458,11 +447,11 @@ func computeNodeSkew(samples []skewSample, obsOffsets map[string]float64) (txSke
 		meanSkew := mean(skews)
 
 		// Find latest observation.
-		var latestObsTS int64
+		var latestObs time.Time
 		var anyCal bool
 		for _, c := range cs {
-			if c.observedTS > latestObsTS {
-				latestObsTS = c.observedTS
+			if c.observedTime.After(latestObs) {
+				latestObs = c.observedTime
 			}
 			if c.calibrated {
 				anyCal = true
@@ -470,15 +459,15 @@ func computeNodeSkew(samples []skewSample, obsOffsets map[string]float64) (txSke
 		}
 
 		absMedian := math.Abs(medSkew)
-		result[hash] = &NodeClockSkew{
-			MeanSkewSec:    round(meanSkew, 1),
-			MedianSkewSec:  round(medSkew, 1),
-			LastSkewSec:    round(cs[len(cs)-1].skew, 1),
-			Severity:       classifySkew(absMedian),
-			SampleCount:    len(cs),
-			Calibrated:     anyCal,
-			LastAdvertTS:   hashAdvertTS[hash],
-			LastObservedTS: latestObsTS,
+		result[hash] = &txSkew{
+			MeanSkewSec:   round(meanSkew, 1),
+			MedianSkewSec: round(medSkew, 1),
+			LastSkewSec:   round(cs[len(cs)-1].skew, 1),
+			Severity:      types.ClassifySkew(absMedian),
+			SampleCount:   len(cs),
+			Calibrated:    anyCal,
+			LastAdvert:    time.Unix(hashAdvertTime[hash].Unix(), 0).UTC(),
+			LastObserved:  time.Unix(latestObs.Unix(), 0).UTC(),
 		}
 	}
 	return result, evidence
@@ -536,13 +525,13 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 
 	var allSkews []float64
 	var lastSkew float64
-	var lastObsTS, lastAdvTS int64
+	var lastObserved, lastAdvert time.Time
 	var totalSamples int
 	var anyCal bool
 	var tsSkews []tsSkewPair
 
 	for _, tx := range txs {
-		if tx.PayloadType == nil || *tx.PayloadType != PayloadADVERT {
+		if tx.PayloadType != types.PayloadADVERT {
 			continue
 		}
 		if !txOriginatedBy(tx, pubkey) {
@@ -560,12 +549,12 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 		if cs.Calibrated {
 			anyCal = true
 		}
-		if cs.LastObservedTS > lastObsTS {
-			lastObsTS = cs.LastObservedTS
+		if cs.LastObserved.After(lastObserved) {
+			lastObserved = cs.LastObserved
 			lastSkew = cs.LastSkewSec
-			lastAdvTS = cs.LastAdvertTS
+			lastAdvert = cs.LastAdvert
 		}
-		tsSkews = append(tsSkews, tsSkewPair{ts: cs.LastObservedTS, skew: cs.MedianSkewSec, hash: tx.Hash, advertTS: cs.LastAdvertTS})
+		tsSkews = append(tsSkews, tsSkewPair{ts: cs.LastObserved.Unix(), skew: cs.MedianSkewSec, hash: tx.Hash, advertTime: cs.LastAdvert})
 	}
 
 	if len(allSkews) == 0 {
@@ -652,9 +641,9 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 			// instead of showing a count without evidence (#1094).
 			if i < len(recentPairs) && recentPairs[i].hash != "" {
 				recentBadSamples = append(recentBadSamples, BadSample{
-					Hash:     recentPairs[i].hash,
-					AdvertTS: recentPairs[i].advertTS,
-					SkewSec:  round(v, 1),
+					Hash:       recentPairs[i].hash,
+					AdvertTime: recentPairs[i].advertTime,
+					SkewSec:    round(v, 1),
 				})
 			}
 		}
@@ -666,14 +655,14 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 		goodFraction = float64(len(goodSamples)) / float64(recentSampleCount)
 	}
 
-	var severity SkewSeverity
+	var severity types.SkewSeverity
 	if goodFraction < 0.10 {
 		// Essentially no real clock — classify as no_clock regardless
 		// of the raw skew magnitude.
-		severity = SkewNoClock
+		severity = types.SkewNoClock
 	} else if goodFraction < 0.80 && recentBadCount > 0 {
 		// Bimodal: use median of GOOD samples as the "real" skew.
-		severity = SkewBimodalClock
+		severity = types.SkewBimodalClock
 		if len(goodSamples) > 0 {
 			recentSkew = median(goodSamples)
 		}
@@ -684,12 +673,12 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 		if len(goodSamples) > 0 {
 			recentSkew = median(goodSamples)
 		}
-		severity = classifySkew(math.Abs(recentSkew))
+		severity = types.ClassifySkew(math.Abs(recentSkew))
 	}
 
 	// For no_clock / bimodal_clock nodes, skip drift when data is unreliable.
 	var drift float64
-	if severity != SkewNoClock && severity != SkewBimodalClock && len(tsSkews) >= minDriftSamples {
+	if !severity.HasUnreliableClock() && len(tsSkews) >= minDriftSamples {
 		drift = computeDrift(tsSkews)
 		// Cap physically impossible drift rates.
 		if math.Abs(drift) > maxReasonableDriftPerDay {
@@ -700,7 +689,7 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 	// Build sparkline samples from tsSkews (already sorted by time above).
 	samples := make([]SkewSample, len(tsSkews))
 	for i, p := range tsSkews {
-		samples[i] = SkewSample{Timestamp: p.ts, SkewSec: round(p.skew, 1)}
+		samples[i] = SkewSample{Time: time.Unix(p.ts, 0).UTC(), SkewSec: round(p.skew, 1)}
 	}
 
 	// Build per-hash evidence (most recent 10 hashes with ≥1 observer).
@@ -712,7 +701,7 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 	}
 	var evidenceHashes []hashMeta
 	for _, tx := range txs {
-		if tx.PayloadType == nil || *tx.PayloadType != PayloadADVERT {
+		if tx.PayloadType != types.PayloadADVERT {
 			continue
 		}
 		if !txOriginatedBy(tx, pubkey) {
@@ -730,7 +719,7 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 				obsNameMap[obs.ObserverID] = obs.ObserverName
 			}
 		}
-		evidenceHashes = append(evidenceHashes, hashMeta{hash: tx.Hash, ts: ev[0].observedTS})
+		evidenceHashes = append(evidenceHashes, hashMeta{hash: tx.Hash, ts: ev[0].observedTime.Unix()})
 	}
 	// Sort by timestamp descending, take most recent 10.
 	sort.Slice(evidenceHashes, func(i, j int) bool { return evidenceHashes[i].ts > evidenceHashes[j].ts })
@@ -768,7 +757,7 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 			Hash:                   eh.hash,
 			Observers:              observers,
 			MedianCorrectedSkewSec: round(hashEvidenceMedian(corrSkews), 1),
-			Timestamp:              eh.ts,
+			Time:                   time.Unix(eh.ts, 0).UTC(),
 		})
 	}
 
@@ -782,8 +771,8 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 		Severity:             severity,
 		SampleCount:          totalSamples,
 		Calibrated:           anyCal,
-		LastAdvertTS:         lastAdvTS,
-		LastObservedTS:       lastObsTS,
+		LastAdvertTime:       lastAdvert,
+		LastObservedTime:     lastObserved,
 		Samples:              samples,
 		GoodFraction:         round(goodFraction, 2),
 		RecentBadSampleCount: recentBadCount,
@@ -797,7 +786,7 @@ func (s *PacketStore) getNodeClockSkewLocked(pubkey string) *NodeClockSkew {
 // GetFleetClockSkew returns clock skew data for all nodes, optionally
 // filtered to area. With no area, prefers the steady-state recomputer
 // snapshot (issue #1265). Must NOT be called with s.mu held.
-func (s *PacketStore) GetFleetClockSkew(area string) []*NodeClockSkew {
+func (s *PacketStore) GetFleetClockSkew(ctx context.Context, area string) []*NodeClockSkew {
 	if area == "" {
 		s.analyticsRecomputerMu.RLock()
 		rc := s.recompNodesClockSkew
@@ -810,22 +799,22 @@ func (s *PacketStore) GetFleetClockSkew(area string) []*NodeClockSkew {
 			}
 		}
 	}
-	return s.computeFleetClockSkewForArea(area)
+	return s.computeFleetClockSkewForArea(ctx, area)
 }
 
 // computeFleetClockSkew wraps computeFleetClockSkewForArea with no area
 // filter; called by the steady-state recomputer. Must NOT be called with
 // s.mu held.
-func (s *PacketStore) computeFleetClockSkew() []*NodeClockSkew {
-	return s.computeFleetClockSkewForArea("")
+func (s *PacketStore) computeFleetClockSkew(ctx context.Context) []*NodeClockSkew {
+	return s.computeFleetClockSkewForArea(ctx, "")
 }
 
 // computeFleetClockSkewForArea is the underlying compute. Must NOT be
 // called with s.mu held.
-func (s *PacketStore) computeFleetClockSkewForArea(area string) []*NodeClockSkew {
+func (s *PacketStore) computeFleetClockSkewForArea(ctx context.Context, area string) []*NodeClockSkew {
 	var areaNodes map[string]bool
 	if area != "" {
-		areaNodes = s.resolveAreaNodes(area)
+		areaNodes = s.resolveAreaNodes(ctx, area)
 	}
 
 	s.mu.RLock()
@@ -949,15 +938,15 @@ func mean(vals []float64) float64 {
 }
 
 // tsSkewPair is a (timestamp, skew) pair for drift estimation. Also carries
-// the source hash + advertTS so callers building per-sample evidence (e.g.
+// the source hash + advertTime so callers building per-sample evidence (e.g.
 // recentBadSamples for #1094) can identify the offending packet without a
 // second pass. Drift code reads only ts/skew; the extra fields are inert
 // there.
 type tsSkewPair struct {
-	ts       int64
-	skew     float64
-	hash     string
-	advertTS int64
+	ts         int64
+	skew       float64
+	hash       string
+	advertTime time.Time
 }
 
 // computeDrift estimates linear drift in seconds per day from time-ordered

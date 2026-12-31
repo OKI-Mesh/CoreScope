@@ -1,37 +1,29 @@
 package main
 
-import "time"
+import (
+	"time"
 
-// observerNaiveClockWindow is the rolling window after which a recorded
-// naive-clock skew event "decays" and the observer is no longer flagged in
-// the UI. Read-time decay (no background sweep) keeps it cheap.
-const observerNaiveClockWindow = 24 * time.Hour
+	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/observers"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
+)
 
-// applyObserverNaiveClock populates the four clock_* fields on ObserverResp
-// from the underlying Observer row, applying read-time decay: any event
-// older than observerNaiveClockWindow is treated as absent so the chip and
-// banner clear automatically without a background sweep.
+// applyObserverNaiveClock populates the four clock_* fields on an api.Observer
+// from the observer's naive-clock state as of now. The decay rule is
+// observers.Observer.NaiveClock: an event older than observers.NaiveClockWindow
+// is absent, so the chip and banner clear without a background sweep.
 //
 // Issue #1478.
-func applyObserverNaiveClock(resp *ObserverResp, o *Observer, now time.Time) {
-	if o.ClockLastNaiveAt == nil || *o.ClockLastNaiveAt == "" {
-		return
-	}
-	last, err := time.Parse(time.RFC3339, *o.ClockLastNaiveAt)
-	if err != nil {
-		return
-	}
-	if now.Sub(last) > observerNaiveClockWindow {
-		// Decayed — leave clock_naive=false and counters at zero. We
-		// intentionally do NOT clear the underlying row here (server is
-		// read-only; the next ingestor write or a future #1478 followup
-		// vacuum can rewrite). The response just shows zero/null.
+func applyObserverNaiveClock(resp *api.Observer, o *observers.Observer, now time.Time) {
+	clock := o.NaiveClock(now)
+	if !clock.Active {
 		return
 	}
 	resp.ClockNaive = true
-	if o.ClockSkewSeconds != nil {
-		resp.ClockSkewSeconds = *o.ClockSkewSeconds
+	if clock.SkewSeconds != nil {
+		v := int(*clock.SkewSeconds)
+		resp.ClockSkewSeconds = &v
 	}
-	resp.ClockSkewCount24h = o.ClockSkewCount24h
-	resp.ClockLastNaiveAt = *o.ClockLastNaiveAt
+	resp.ClockSkewCount24h = clock.Count24h
+	resp.ClockLastNaiveAt = types.NewWireTimeSecondsPtr(clock.LastAt)
 }

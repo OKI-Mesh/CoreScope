@@ -87,7 +87,7 @@ Payload — meshcoretomqtt-compatible packet, plus a `gps` object:
 CoreDrive RX can also ask a repeater it hears directly which regions it is configured to flood, and
 publishes the answer here. It is accepted under the same `clientRxCoverage.enabled` switch and lands
 in `node_declared_regions`, which the Scope Audit page and the `autoRegionKeys` tier read alongside
-the observer `/neighbors` source (`nodes.configured_scope`). Newest answer per repeater wins across
+the observer `/neighbors` source (`node_declared_regions` rows with `source = 'neighbors_report'`). Newest answer per repeater wins across
 both, by the answer's own `timestamp`, so a buffered upload arriving late cannot overwrite a fresher
 one.
 
@@ -117,12 +117,17 @@ relayers:
 
 - **FLOOD** packet **with a path** (≥1 hop) → record `path[len-1]` (the last forwarder = the
   immediate RF transmitter). Confirmed against firmware `Mesh.cpp` (`routeRecvPacket` appends the
-  forwarder's hash to the END of the path) and CoreScope's `neighbor_builder.go:226-228`.
+  forwarder's hash to the END of the path) and CoreScope's neighbor rollup (`RecomputeNeighborLinksDays`).
 - **DIRECT** packet **with a path** → **NOT attributable, discarded.** Direct forwarders consume the
   next hop from the FRONT (`Mesh.cpp removeSelfFromPath`), so `path[len-1]` is the route's
   destination-side end, NOT the node we heard. Attributing it credits the SNR to the wrong (often
   far-away) node. Only FLOOD routes (0,1) are recorded from a path.
 - Packet **with no path** (0 hops) **and** an advert → record the advertiser's full pubkey.
+- Packet **with no path** (0 hops) **and** a CONTROL node-discover response
+  (`CTL_TYPE_NODE_DISCOVER_RESP`) → record the responder's own key from the payload, `src='discover'`.
+  A prefix-only request (what CoreDrive RX sends) is answered with an 8-byte key, otherwise it is the
+  full 32 bytes; any other length is refused, not truncated. A reply that is not recorded cannot be
+  backfilled: `client_rx_observations` keeps no raw bytes.
 - `direction` must be `rx`. 1-byte (2 hex char) prefixes are excluded (collision-prone, like Reach).
 - The RSSI/SNR belong to the directly-received transmission, so they attach to the recorded node.
 - The rest of the path is discarded for coverage.
@@ -140,14 +145,16 @@ client_receptions(
   UNIQUE(rx_pubkey, heard_key, rx_at))   -- idempotent re-ingest
 ```
 
-`heard_keylen` is 32 for a full pubkey (0-hop advert) or 2/3 for a multibyte prefix. `src` is
-`advert` or `rxlog`. No hex cell is stored — binning is computed server-side from lat/lon.
+`heard_keylen` is 32 for a full pubkey (0-hop advert or discover response), 8 for a discover
+response's prefix, or 2/3 for a multibyte prefix. `src` is `advert`, `rxlog` or `discover`. The
+per-node coverage queries match `heard_key` against four candidates: the full key and its 16, 6 and 4
+hex prefixes. No hex cell is stored — binning is computed server-side from lat/lon.
 
 Indexes: a composite `(heard_key, heard_keylen, lat, lon)` and a `(lat, lon)` index back the coverage
 queries; the per-node query matches a sargable `heard_key IN (pubkey, prefix6, prefix4)` list so the
 composite is used instead of a table scan (see the benchmark in `cmd/ingestor`).
 
-Retention: the table grows on every submission, so set `retention.clientRxDays` (ingestor) to delete
+Retention: the table grows on every submission, so set `retention.clientRxDays` (applied by the analytics service) to delete
 rows older than N days (and stale `client_observers`); `0` disables it. Without it the table is
 unbounded.
 
@@ -231,8 +238,8 @@ server-side (read-only). Each feature:
 ```
 
 - Hex binning is a pure-Go pointy-top grid over Web Mercator (`cmd/server/hexgrid.go`). We do **not**
-  use `uber/h3-go`, which would add a C dependency for no benefit (the SQLite driver
-  is cgo since the mattn/go-sqlite3 move, but that is a library we need). Latitude is only
+  use `uber/h3-go`, which would add a C dependency for no benefit (every binary is pure Go).
+  Latitude is only
   defined within ±85.05° (Web Mercator limit) and is clamped to that range.
 - `z` (Leaflet zoom) selects the hex resolution (zoom-adaptive). Raw points never leave the server
   (privacy: contributors' tracks are not exposed).

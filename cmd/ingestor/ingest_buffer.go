@@ -9,15 +9,16 @@ import (
 
 // IngestBuffer decouples MQTT message receipt from DB writes (#1608).
 //
-// On boot the ingestor must subscribe to MQTT immediately, but the single
-// SQLite writer (#1283) can be held for minutes by a startup migration
-// (e.g. a large CREATE INDEX) or prune. Without buffering, every QoS-0 packet
-// received in that window is lost. IngestBuffer holds received work in a
-// bounded FIFO and a single consumer goroutine drains it once Ready() is
-// called — i.e. once the write path is free.
+// On boot the ingestor must subscribe to MQTT immediately, but startup
+// maintenance (observer cleanup) can hold the write path for minutes.
+// Without buffering, every QoS-0 packet received in that window is lost.
+// IngestBuffer holds received work in a bounded FIFO and a single consumer
+// goroutine drains it once Ready() is called — i.e. once startup maintenance
+// has finished. Schema migrations run before the subscription exists, so the
+// buffer does not cover them (see MIGRATIONS.md).
 //
-// A single consumer preserves the single-writer invariant: jobs run one at a
-// time, exactly as paho's in-order handler did before. Submit never blocks the
+// A single consumer keeps ingest ordered: jobs run one at a time, exactly as
+// paho's in-order handler did before. Submit never blocks the
 // MQTT delivery goroutine; if the buffer is full it drops and counts (bounded
 // memory). Buffering replays the original messages, so it introduces NO
 // duplicates (contrast: a QoS-1 broker-queue would).
@@ -144,9 +145,17 @@ func (b *IngestBuffer) Start() {
 			select {
 			case <-b.ready:
 			case <-b.stop:
-				// Stopped before Ready — exit immediately. Pending jobs
-				// are discarded; the buffer was never authorized to drain.
-				return
+				// Both channels can be closed by the time this goroutine
+				// first runs, and select then picks one at random. If
+				// Ready() fired, the buffer is authorized to drain, so
+				// carry on and write what is queued.
+				select {
+				case <-b.ready:
+				default:
+					// Stopped before Ready — exit immediately. Pending jobs
+					// are discarded; the buffer was never authorized to drain.
+					return
+				}
 			}
 			for {
 				select {
@@ -193,6 +202,23 @@ func (b *IngestBuffer) Pending() int { return len(b.jobs) }
 // is closed.
 func (b *IngestBuffer) Stop() {
 	b.stopOnce.Do(func() { close(b.stop) })
+}
+
+// StopAndWait is the shutdown path: it stops the consumer and waits up to
+// budget for it to write what is already queued. It returns the number of
+// jobs still queued when it gave up, and whether the consumer finished. The
+// caller must stop the sources of new jobs first; a job submitted after the
+// consumer has finished is never run.
+func (b *IngestBuffer) StopAndWait(budget time.Duration) (left int, finished bool) {
+	b.Stop()
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case <-b.done:
+		return b.Pending(), true
+	case <-timer.C:
+		return b.Pending(), false
+	}
 }
 
 // Done returns a channel that is closed after the consumer goroutine has

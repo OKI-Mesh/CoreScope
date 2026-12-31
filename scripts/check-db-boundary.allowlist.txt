@@ -1,0 +1,5 @@
+# Known violations of scripts/check-db-boundary.sh, one "<rule> <file>" per line.
+# The check fails when a violation is missing from this list and when an entry here
+# no longer violates, so delete a line as soon as its file is fixed.
+#
+# Empty: every file follows the boundary. Do not add entries; fix the file.

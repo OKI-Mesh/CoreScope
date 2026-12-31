@@ -137,7 +137,7 @@ async function run() {
       return r ? r.getAttribute('data-hash') : null;
     });
     assert(targetHash, 'no .ch-row[data-hash] to click');
-    await page.click('#chList .ch-row[data-hash="' + targetHash.replace(/"/g, '\\"') + '"]');
+    await page.click('#chList .ch-row[data-hash="' + targetHash.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"]');
     await page.waitForFunction((h) => location.hash.indexOf(encodeURIComponent(h)) !== -1
       || location.hash.indexOf(h) !== -1, targetHash, { timeout: 5000 });
     const hash = await page.evaluate(() => location.hash);
@@ -204,7 +204,7 @@ async function run() {
         return best;
       });
       if (altHash) {
-        await page.click('#chList .ch-row[data-hash="' + altHash.replace(/"/g, '\\"') + '"]');
+        await page.click('#chList .ch-row[data-hash="' + altHash.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"]');
         ok = await page.evaluate(async () => {
           function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
           for (let i = 0; i < 50; i++) {

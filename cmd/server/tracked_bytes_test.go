@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 )
@@ -9,12 +10,10 @@ import (
 // returns reasonable values for different packet sizes.
 func TestEstimateStoreTxBytes_ReasonableValues(t *testing.T) {
 	tx := &StoreTx{
-		Hash:        "abcdef1234567890",
-		RawHex:      "deadbeef",
-		DecodedJSON: `{"type":"GRP_TXT"}`,
-		PathJSON:    `["hop1","hop2","hop3"]`,
-		parsedPath:  []string{"hop1", "hop2", "hop3"},
-		pathParsed:  true,
+		Transmission: transmissions.Transmission{Hash: "abcdef1234567890", RawHex: "deadbeef", DecodedJSON: `{"type":"GRP_TXT"}`},
+		PathJSON:     `["hop1","hop2","hop3"]`,
+		parsedPath:   []string{"hop1", "hop2", "hop3"},
+		pathParsed:   true,
 	}
 	got := estimateStoreTxBytes(tx)
 
@@ -31,14 +30,14 @@ func TestEstimateStoreTxBytes_ReasonableValues(t *testing.T) {
 // hops estimate significantly more due to O(path²) subpath index entries.
 func TestEstimateStoreTxBytes_ManyHopsSubpaths(t *testing.T) {
 	tx2 := &StoreTx{
-		Hash:       "aabb",
-		parsedPath: []string{"a", "b"},
-		pathParsed: true,
+		Transmission: transmissions.Transmission{Hash: "aabb"},
+		parsedPath:   []string{"a", "b"},
+		pathParsed:   true,
 	}
 	tx10 := &StoreTx{
-		Hash:       "aabb",
-		parsedPath: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"},
-		pathParsed: true,
+		Transmission: transmissions.Transmission{Hash: "aabb"},
+		parsedPath:   []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"},
+		pathParsed:   true,
 	}
 	est2 := estimateStoreTxBytes(tx2)
 	est10 := estimateStoreTxBytes(tx10)
@@ -124,7 +123,7 @@ func TestEvictionTriggersWithImprovedEstimates(t *testing.T) {
 	store.maxMemoryMB = 3            // 3MB limit
 
 	beforeCount := len(store.packets)
-	store.RunEviction()
+	runEviction(t, store)
 	afterCount := len(store.packets)
 
 	if afterCount >= beforeCount {
@@ -140,15 +139,13 @@ func TestEvictionTriggersWithImprovedEstimates(t *testing.T) {
 // BenchmarkEstimateStoreTxBytes verifies the estimate function is fast.
 func BenchmarkEstimateStoreTxBytes(b *testing.B) {
 	tx := &StoreTx{
-		Hash:        "abcdef1234567890",
-		RawHex:      "deadbeefdeadbeef",
-		DecodedJSON: `{"type":"GRP_TXT","payload":"hello"}`,
-		PathJSON:    `["hop1","hop2","hop3","hop4","hop5"]`,
-		parsedPath:  []string{"hop1", "hop2", "hop3", "hop4", "hop5"},
-		pathParsed:  true,
+		Transmission: transmissions.Transmission{Hash: "abcdef1234567890", RawHex: "deadbeefdeadbeef", DecodedJSON: `{"type":"GRP_TXT","payload":"hello"}`},
+		PathJSON:     `["hop1","hop2","hop3","hop4","hop5"]`,
+		parsedPath:   []string{"hop1", "hop2", "hop3", "hop4", "hop5"},
+		pathParsed:   true,
 	}
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+
+	for b.Loop() {
 		estimateStoreTxBytes(tx)
 	}
 }
@@ -159,8 +156,8 @@ func BenchmarkEstimateStoreObsBytes(b *testing.B) {
 		ObserverID: "observer1234",
 		PathJSON:   `["a","b","c"]`,
 	}
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+
+	for b.Loop() {
 		estimateStoreObsBytes(obs)
 	}
 }
@@ -173,8 +170,7 @@ func TestTrackedBytes_PathKnownAfterCreate(t *testing.T) {
 	store := makeTestStore(0, time.Now().UTC(), 0)
 	store.retentionHours = 1
 
-	tx := &StoreTx{ID: 1, Hash: "aabb", FirstSeen: time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339),
-		obsKeys: map[string]bool{}, observerSet: map[string]bool{}}
+	tx := &StoreTx{Transmission: transmissions.Transmission{ID: 1, Hash: "aabb", FirstSeen: time.Now().UTC().Add(-2 * time.Hour)}, obsKeys: map[string]bool{}, observerSet: map[string]bool{}}
 	store.trackedBytes += rechargeTx(tx)
 	bare := store.trackedBytes
 

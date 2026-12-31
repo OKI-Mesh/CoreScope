@@ -298,7 +298,7 @@
         const age = stats.lastHeard ? Date.now() - new Date(stats.lastHeard).getTime() : null;
         const status = age === null ? 'silent' : age < HEALTH_THRESHOLDS.nodeDegradedMs ? 'healthy' : age < HEALTH_THRESHOLDS.nodeSilentMs ? 'degraded' : 'silent';
         const statusCls = status === 'healthy' ? 'status-ok' : status === 'degraded' ? 'status-warn' : 'status-err';
-        const statusDot = '<span class="' + statusCls + '" aria-label="' + status + '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>';
+        const statusDot = lit.html`<span class="${statusCls}" aria-label="${status}"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>`;
         const statusText = status === 'healthy' ? 'Active' : status === 'degraded' ? 'Degraded' : 'Silent';
         const name = node.name || mn.name || truncate(mn.pubkey, 12);
 
@@ -310,12 +310,12 @@
         // Build sparkline from recent packets (packet timestamps → hourly buckets)
         const sparkHtml = buildSparkline(h.recentPackets || []);
 
-        return `<div class="my-node-card ${status}" data-key="${mn.pubkey}" tabindex="0" role="button">
+        return lit.html`<div class="my-node-card ${status}" data-key="${mn.pubkey}" tabindex="0" role="button">
           <div class="mnc-header">
             <div class="mnc-status">${statusDot}</div>
-            <div class="mnc-name">${escapeHtml(name)}</div>
+            <div class="mnc-name">${name}</div>
             <div class="mnc-role">${node.role || '?'}</div>
-            <button class="mnc-remove" data-key="${mn.pubkey}" title="Remove from My Mesh" aria-label="Remove ${escapeAttr(name)} from My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
+            <button class="mnc-remove" data-key="${mn.pubkey}" title="Remove from My Mesh" aria-label="Remove ${name} from My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
           </div>
           <div class="mnc-status-text">${statusText}${stats.lastHeard ? ' · ' + timeAgo(stats.lastHeard) : ''}</div>
           <div class="mnc-metrics">
@@ -336,8 +336,8 @@
               <div class="mnc-lbl">Avg hops</div>
             </div>
           </div>
-          ${obs.length ? `<div class="mnc-observers"><strong>Heard by:</strong> ${obs.map(o => escapeHtml(o.observer_name || o.observer_id)).join(', ')}</div>` : ''}
-          ${sparkHtml ? `<div class="mnc-spark">${sparkHtml}</div>` : ''}
+          ${obs.length ? lit.html`<div class="mnc-observers"><strong>Heard by:</strong> ${obs.map(o => o.observer_name || o.observer_id).join(', ')}</div>` : ''}
+          ${sparkHtml === lit.nothing ? lit.nothing : lit.html`<div class="mnc-spark">${sparkHtml}</div>`}
           <div class="mnc-actions">
             <button class="mnc-btn" data-action="node" data-key="${mn.pubkey}">Node page →</button>
             <button class="mnc-btn" data-action="health" data-key="${mn.pubkey}">Full health →</button>
@@ -346,15 +346,15 @@
         </div>`;
       } catch (err) {
         const is404 = err && err.message && err.message.includes('404');
-        const statusIcon = is404 ? '<span class="status-warn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg></span>' : '<span class="status-muted"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg></span>';
+        const statusIcon = is404 ? lit.html`<span class="status-warn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg></span>` : lit.html`<span class="status-muted"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg></span>`;
         const statusMsg = is404
           ? 'Waiting for first advert — this node has been seen in channel messages but hasn\u2019t advertised yet'
           : 'Could not load data';
-        return `<div class="my-node-card silent" data-key="${mn.pubkey}" tabindex="0" role="button">
+        return lit.html`<div class="my-node-card silent" data-key="${mn.pubkey}" tabindex="0" role="button">
           <div class="mnc-header">
             <div class="mnc-status">${statusIcon}</div>
-            <div class="mnc-name">${escapeHtml(mn.name || truncate(mn.pubkey, 12))}</div>
-            <button class="mnc-remove" data-key="${mn.pubkey}" title="Remove" aria-label="Remove ${escapeAttr(mn.name || truncate(mn.pubkey, 12))} from My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
+            <div class="mnc-name">${mn.name || truncate(mn.pubkey, 12)}</div>
+            <button class="mnc-remove" data-key="${mn.pubkey}" title="Remove" aria-label="Remove ${mn.name || truncate(mn.pubkey, 12)} from My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
           </div>
           <div class="mnc-status-text">${statusMsg}</div>
           <div class="mnc-actions">
@@ -364,7 +364,7 @@
       }
     }));
 
-    grid.innerHTML = cards.join('');
+    lit.mount(grid, lit.html`${cards}`);
 
     // Wire up remove buttons
     grid.querySelectorAll('.mnc-remove').forEach(btn => {
@@ -402,7 +402,7 @@
   }
 
   function buildSparkline(packets) {
-    if (!packets.length) return '';
+    if (!packets.length) return lit.nothing;
     // Group into hourly buckets over last 24h
     const now = Date.now();
     const buckets = new Array(24).fill(0);
@@ -415,9 +415,9 @@
     const bars = buckets.map(v => {
       const h = Math.max(2, Math.round((v / max) * 24));
       const opacity = v > 0 ? 0.4 + (v / max) * 0.6 : 0.1;
-      return `<div class="home-spark-bar" style="height:${h}px;opacity:${opacity}"></div>`;
-    }).join('');
-    return `<div class="home-spark-label">24h activity</div><div class="home-spark-bars">${bars}</div>`;
+      return lit.html`<div class="home-spark-bar" style="height:${h}px;opacity:${opacity}"></div>`;
+    });
+    return lit.html`<div class="home-spark-label">24h activity</div><div class="home-spark-bars">${bars}</div>`;
   }
 
   // ==================== STATS ====================
@@ -558,7 +558,7 @@
 
   // ==================== HELPERS ====================
   function escapeHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-  function escapeAttr(s) { return String(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+  function escapeAttr(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
   function timeSinceMs(d) { return Date.now() - d.getTime(); }
 
   function checklist(homeCfg) {

@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"math"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/OKI-Mesh/CoreScope/api"
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 	"github.com/OKI-Mesh/CoreScope/internal/packetpath"
 )
 
@@ -16,71 +20,16 @@ import (
 // POST /api/paths/inspect — beam-search scorer for prefix path candidates.
 // Spec: issue #944 §2.1–2.5.
 
-// pathInspectRequest is the JSON body for the inspect endpoint.
-type pathInspectRequest struct {
-	Prefixes []string            `json:"prefixes"`
-	Context  *pathInspectContext `json:"context,omitempty"`
-	Limit    int                 `json:"limit,omitempty"`
-}
-
-type pathInspectContext struct {
-	ObserverID string `json:"observerId,omitempty"`
-	Since      string `json:"since,omitempty"`
-	Until      string `json:"until,omitempty"`
-}
-
-// pathCandidate is one scored candidate path in the response.
-type pathCandidate struct {
-	Path  []string `json:"path"`
-	Names []string `json:"names"`
-	Score float64  `json:"score"`
-	// Speculative is true when the score is below speculativeThreshold or any
-	// hop is below the configured path-trust threshold. Consumers needing the
-	// reason should inspect evidence.perHop[].trusted.
-	Speculative bool         `json:"speculative"`
-	Evidence    pathEvidence `json:"evidence"`
-}
-
-type pathEvidence struct {
-	PerHop []hopEvidence `json:"perHop"`
-}
-
-type hopEvidence struct {
-	Prefix               string           `json:"prefix"`
-	CandidatesConsidered int              `json:"candidatesConsidered"`
-	Chosen               string           `json:"chosen"`
-	EdgeWeight           float64          `json:"edgeWeight"`
-	Trusted              bool             `json:"trusted"`
-	Alternatives         []hopAlternative `json:"alternatives,omitempty"`
-}
-
-// hopAlternative shows a candidate that was considered but not chosen for this hop.
-type hopAlternative struct {
-	PublicKey string  `json:"publicKey"`
-	Name      string  `json:"name"`
-	Score     float64 `json:"score"`
-}
-
-type pathInspectResponse struct {
-	Candidates []pathCandidate        `json:"candidates"`
-	Input      map[string]interface{} `json:"input"`
-	Stats      map[string]interface{} `json:"stats"`
-	// Stale is true when the response was served from a stale neighbor graph
-	// while a background rebuild is in progress (issue #1203).
-	Stale bool `json:"stale,omitempty"`
-}
-
 // beamEntry represents a partial path being extended during beam search.
 type beamEntry struct {
 	pubkeys  []string
 	names    []string
-	evidence []hopEvidence
+	evidence []api.PathHopEvidence
 	score    float64 // product of per-hop scores (pre-geometric-mean)
 }
 
 const (
 	beamWidth            = 20
-	maxInputHops         = 64
 	maxPrefixBytes       = 3
 	maxRequestItems      = 64
 	geoMaxKm             = 50.0
@@ -102,19 +51,19 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 	// Body limit per spec §2.1.
 	r.Body = http.MaxBytesReader(w, r.Body, inspectBodyLimit)
 
-	var req pathInspectRequest
+	var req api.PathInspectRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid JSON"}`, http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 
 	// Validate prefixes.
 	if len(req.Prefixes) == 0 {
-		http.Error(w, `{"error":"prefixes required"}`, http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, "prefixes required")
 		return
 	}
 	if len(req.Prefixes) > maxRequestItems {
-		http.Error(w, `{"error":"too many prefixes (max 64)"}`, http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, "too many prefixes (max 64)")
 		return
 	}
 
@@ -124,27 +73,30 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 		p = strings.ToLower(strings.TrimSpace(p))
 		req.Prefixes[i] = p
 		if len(p) == 0 || len(p)%2 != 0 {
-			http.Error(w, `{"error":"prefixes must be even-length hex"}`, http.StatusBadRequest)
+			writeError(w, http.StatusBadRequest, "prefixes must be even-length hex")
 			return
 		}
 		if _, err := hex.DecodeString(p); err != nil {
-			http.Error(w, `{"error":"prefixes must be valid hex"}`, http.StatusBadRequest)
+			writeError(w, http.StatusBadRequest, "prefixes must be valid hex")
 			return
 		}
 		byteLen := len(p) / 2
 		if byteLen > maxPrefixBytes {
-			http.Error(w, `{"error":"prefix exceeds 3 bytes"}`, http.StatusBadRequest)
+			writeError(w, http.StatusBadRequest, "prefix exceeds 3 bytes")
 			return
 		}
 		if prefixByteLen == -1 {
 			prefixByteLen = byteLen
 		} else if byteLen != prefixByteLen {
-			http.Error(w, `{"error":"mixed prefix lengths not allowed"}`, http.StatusBadRequest)
+			writeError(w, http.StatusBadRequest, "mixed prefix lengths not allowed")
 			return
 		}
 	}
 
-	limit := req.Limit
+	limit := 0
+	if req.Limit != nil {
+		limit = *req.Limit
+	}
 	if limit <= 0 {
 		limit = 10
 	}
@@ -157,8 +109,7 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 	s.store.inspectMu.RLock()
 	if cached, ok := s.store.inspectCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
 		s.store.inspectMu.RUnlock()
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(cached.data)
+		writeJSON(w, cached.data)
 		return
 	}
 	s.store.inspectMu.RUnlock()
@@ -188,10 +139,10 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		json.NewEncoder(w).Encode(map[string]interface{}{"retry": true})
+		json.NewEncoder(w).Encode(api.PathInspectColdStart{Retry: true})
 		return
 	}
-	if graph.IsStale() {
+	if neighborGraphIsStale(graph) {
 		stale = true
 		if !s.store.rebuildInFlight() {
 			go s.store.ensureNeighborGraph()
@@ -212,7 +163,7 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build response with per-hop alternatives (spec §2.7, M2 fix).
-	candidates := make([]pathCandidate, 0, len(beam))
+	candidates := make([]api.PathCandidate, 0, len(beam))
 	for _, entry := range beam {
 		nHops := len(entry.pubkeys)
 		var score float64
@@ -221,7 +172,7 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Populate per-hop alternatives: other candidates at each hop that weren't chosen.
-		evidence := make([]hopEvidence, len(entry.evidence))
+		evidence := make([]api.PathHopEvidence, len(entry.evidence))
 		copy(evidence, entry.evidence)
 		allHopsTrusted := true
 		for hi, ev := range evidence {
@@ -233,10 +184,10 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 			if !trusted {
 				allHopsTrusted = false
 			}
-			allCands := pm.m[prefix]
-			var alts []hopAlternative
+			allCands := pm.matching(prefix)
+			var alts []api.PathHopAlternative
 			for _, c := range allCands {
-				if !canAppearInPath(c.Role) || c.PublicKey == ev.Chosen {
+				if !c.Role.RelaysTraffic() || c.PublicKey == ev.Chosen {
 					continue
 				}
 				var partialEntry beamEntry
@@ -245,14 +196,14 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 				}
 				// Score this alternative in the context of the partial path.
 				altScore := s.store.scoreHop(partialEntry, c, ev.CandidatesConsidered, graph, nodeByPK, now, hi)
-				alts = append(alts, hopAlternative{PublicKey: c.PublicKey, Name: c.Name, Score: math.Round(altScore*1000) / 1000})
+				alts = append(alts, api.PathHopAlternative{PublicKey: c.PublicKey, Name: c.Name, Score: math.Round(altScore*1000) / 1000})
 			}
 			// Sort alternatives by score descending, cap at 5.
 			sort.Slice(alts, func(i, j int) bool { return alts[i].Score > alts[j].Score })
 			if len(alts) > 5 {
 				alts = alts[:5]
 			}
-			evidence[hi] = hopEvidence{
+			evidence[hi] = api.PathHopEvidence{
 				Prefix:               ev.Prefix,
 				CandidatesConsidered: ev.CandidatesConsidered,
 				Chosen:               ev.Chosen,
@@ -262,28 +213,28 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		candidates = append(candidates, pathCandidate{
+		candidates = append(candidates, api.PathCandidate{
 			Path:        entry.pubkeys,
 			Names:       entry.names,
 			Score:       math.Round(score*1000) / 1000,
 			Speculative: score < speculativeThreshold || !allHopsTrusted,
-			Evidence:    pathEvidence{PerHop: evidence},
+			Evidence:    api.PathEvidence{PerHop: evidence},
 		})
 	}
 
 	elapsed := time.Since(start).Milliseconds()
-	resp := pathInspectResponse{
+	resp := api.PathInspectResponse{
 		Candidates: candidates,
 		Stale:      stale,
-		Input: map[string]interface{}{
-			"prefixes": req.Prefixes,
-			"hops":     len(req.Prefixes),
+		Input: api.PathInspectInput{
+			Prefixes: req.Prefixes,
+			Hops:     len(req.Prefixes),
 		},
-		Stats: map[string]interface{}{
-			"beamWidth":              beamWidth,
-			"expansionsRun":          len(req.Prefixes) * beamWidth,
-			"elapsedMs":              elapsed,
-			"minHashBytesForMapping": pt.MinHashBytesOrDefault(),
+		Stats: api.PathInspectStats{
+			BeamWidth:              beamWidth,
+			ExpansionsRun:          len(req.Prefixes) * beamWidth,
+			ElapsedMs:              elapsed,
+			MinHashBytesForMapping: pt.MinHashBytesOrDefault(),
 		},
 	}
 
@@ -309,33 +260,32 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 		s.store.inspectMu.Unlock()
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(resp)
+	writeJSON(w, resp)
 }
 
 type inspectCachedResult struct {
-	data      pathInspectResponse
+	data      api.PathInspectResponse
 	expiresAt time.Time
 }
 
-func (s *PacketStore) inspectCacheKey(req pathInspectRequest) string {
+func (s *PacketStore) inspectCacheKey(req api.PathInspectRequest) string {
 	key := strings.Join(req.Prefixes, ",")
 	if req.Context != nil {
-		key += "|" + req.Context.ObserverID + "|" + req.Context.Since + "|" + req.Context.Until
+		key += "|" + deref(req.Context.ObserverId) + "|" + deref(req.Context.Since) + "|" + deref(req.Context.Until)
 	}
 	return key
 }
 
-func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *NeighborGraph, nodeByPK map[string]*nodeInfo, now time.Time) []beamEntry {
+func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *neighbors.Graph, nodeByPK map[string]*nodeInfo, now time.Time) []beamEntry {
 	// Start with empty beam.
 	beam := []beamEntry{{pubkeys: nil, names: nil, evidence: nil, score: 1.0}}
 
 	for hopIdx, prefix := range prefixes {
-		candidates := pm.m[prefix]
+		candidates := pm.matching(prefix)
 		// Filter by role at lookup time (spec §2.2 step 2).
 		var filtered []nodeInfo
 		for _, c := range candidates {
-			if canAppearInPath(c.Role) {
+			if c.Role.RelaysTraffic() {
 				filtered = append(filtered, c)
 			}
 		}
@@ -357,7 +307,7 @@ func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *Neighb
 				newEntry := beamEntry{
 					pubkeys: append(append([]string{}, entry.pubkeys...), cand.PublicKey),
 					names:   append(append([]string{}, entry.names...), cand.Name),
-					evidence: append(append([]hopEvidence{}, entry.evidence...), hopEvidence{
+					evidence: append(append([]api.PathHopEvidence{}, entry.evidence...), api.PathHopEvidence{
 						Prefix:               prefix,
 						CandidatesConsidered: candidateCount,
 						Chosen:               cand.PublicKey,
@@ -380,7 +330,7 @@ func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *Neighb
 	return beam
 }
 
-func (s *PacketStore) scoreHop(entry beamEntry, cand nodeInfo, candidateCount int, graph *NeighborGraph, nodeByPK map[string]*nodeInfo, now time.Time, hopIdx int) float64 {
+func (s *PacketStore) scoreHop(entry beamEntry, cand nodeInfo, candidateCount int, graph *neighbors.Graph, nodeByPK map[string]*nodeInfo, now time.Time, hopIdx int) float64 {
 	var edgeScore float64
 	var geoScore float64 = 1.0
 	var recencyScore float64 = 1.0
@@ -392,14 +342,10 @@ func (s *PacketStore) scoreHop(entry beamEntry, cand nodeInfo, candidateCount in
 		lastPK := entry.pubkeys[len(entry.pubkeys)-1]
 
 		// Single scan over neighbors for both edge weight and recency.
-		edges := graph.Neighbors(lastPK)
-		var foundEdge *NeighborEdge
-		for _, e := range edges {
-			peer := e.NodeA
-			if strings.EqualFold(peer, lastPK) {
-				peer = e.NodeB
-			}
-			if strings.EqualFold(peer, cand.PublicKey) {
+		lastKey, candKey := strings.ToLower(lastPK), strings.ToLower(cand.PublicKey)
+		var foundEdge *neighbors.Edge
+		for _, e := range graph.Neighbors(lastKey) {
+			if e.Other(lastKey) == candKey {
 				foundEdge = e
 				break
 			}
@@ -442,8 +388,18 @@ func sortBeam(beam []beamEntry) {
 
 // buildGraphFn is the function used by ensureNeighborGraph to rebuild the
 // neighbor graph. It's a package-level var so tests can swap it for a counter
-// wrapper. Default is BuildFromStore.
-var buildGraphFn = func(s *PacketStore) *NeighborGraph { return BuildFromStore(s) }
+// wrapper. Default is loading the stored links; a failed load returns no graph,
+// so the caller keeps the one it has.
+var buildGraphFn = func(s *PacketStore) *neighbors.Graph {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	g, err := s.loadNeighborGraph(ctx)
+	if err != nil {
+		log.Printf("[neighbor] graph load failed: %v", err)
+		return nil
+	}
+	return g
+}
 
 // Singleflight state for ensureNeighborGraph lives on *PacketStore
 // (see store.go: rebuildMu, rebuildInFlt). It moved off package globals in
@@ -452,14 +408,14 @@ var buildGraphFn = func(s *PacketStore) *NeighborGraph { return BuildFromStore(s
 
 // ensureNeighborGraph triggers a graph rebuild if nil or stale. Concurrent
 // callers share a single in-flight build (singleflight) so the store doesn't
-// churn N parallel BuildFromStore goroutines under load.
+// churn N parallel graph loads under load.
 func (s *PacketStore) ensureNeighborGraph() {
-	if g := s.graph.Load(); g != nil && !g.IsStale() {
+	if g := s.graph.Load(); !neighborGraphIsStale(g) {
 		return
 	}
 	s.rebuildMu.Lock()
 	// Re-check under lock to avoid racing two callers past the cheap check.
-	if g := s.graph.Load(); g != nil && !g.IsStale() {
+	if g := s.graph.Load(); !neighborGraphIsStale(g) {
 		s.rebuildMu.Unlock()
 		return
 	}
@@ -478,7 +434,7 @@ func (s *PacketStore) ensureNeighborGraph() {
 
 	// Defer cleanup so a panic in buildGraphFn doesn't leak the in-flight
 	// channel (which would deadlock every future waiter).
-	var g *NeighborGraph
+	var g *neighbors.Graph
 	defer func() {
 		if g != nil {
 			s.graph.Store(g)

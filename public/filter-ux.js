@@ -73,6 +73,9 @@
   function _isBareIdentifier(s) {
     return typeof s === 'string' && /^[A-Z_][A-Z0-9_]*$/.test(s);
   }
+  function quoteFilterString(v) {
+    return '"' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+  }
   function buildCellFilterClause(field, value, op) {
     op = op || '==';
     if (value == null) value = '';
@@ -80,13 +83,13 @@
     var rendered;
     if (op === 'contains' || op === 'starts_with' || op === 'ends_with') {
       // String-only ops: always quote
-      rendered = '"' + v.replace(/"/g, '\\"') + '"';
+      rendered = quoteFilterString(v);
     } else if (_isNumericString(v)) {
       rendered = v;
     } else if (_isBareIdentifier(v)) {
       rendered = v;
     } else {
-      rendered = '"' + v.replace(/"/g, '\\"') + '"';
+      rendered = quoteFilterString(v);
     }
     return field + ' ' + op + ' ' + rendered;
   }

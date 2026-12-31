@@ -3,11 +3,13 @@ package main
 import (
 	"math"
 	"testing"
+
+	"github.com/OKI-Mesh/CoreScope/internal/neighbors"
 )
 
 // TestRedundancyMinWeight_PinnedToAffinityConstants pins redundancyMinWeight
 // to its derivation from the affinity-tuning constants. A silent change to
-// affinitySaturationCount or affinityObserverSaturation would shift the
+// neighbors.SaturationCount or neighbors.TransmissionSaturation would shift the
 // edge-weight floor; this trips CI rather than relying on the doc comment.
 func TestRedundancyMinWeight_PinnedToAffinityConstants(t *testing.T) {
 	want := (1.0 / 100.0) / 3.0
@@ -15,7 +17,7 @@ func TestRedundancyMinWeight_PinnedToAffinityConstants(t *testing.T) {
 		t.Fatalf("redundancyMinWeight = %v, want (1.0/100)/3 = %v; affinity constants changed?", redundancyMinWeight, want)
 	}
 	// Cross-check it still equals the live constant-derived expression.
-	derived := (1.0 / float64(affinitySaturationCount)) / affinityObserverSaturation
+	derived := (1.0 / float64(neighbors.SaturationCount)) / neighbors.TransmissionSaturation
 	if math.Abs(redundancyMinWeight-derived) > 1e-12 {
 		t.Fatalf("redundancyMinWeight = %v, derived = %v", redundancyMinWeight, derived)
 	}

@@ -285,7 +285,7 @@ let badgeFails = 0;
 const badgeRows = [];
 for (const type of Object.keys(typeColors)) {
   const cls = TYPE_BADGE_MAP_LOCAL[type] || type.toLowerCase();
-  const ruleRe = new RegExp(`\\.badge-${cls.replace(/[-]/g,'\\-')}\\s*\\{([^}]+)\\}`, 'i');
+  const ruleRe = new RegExp(`\\.badge-${cls.replace(/[.*+?^${}()|[\]\\-]/g,'\\$&')}\\s*\\{([^}]+)\\}`, 'i');
   const m = emittedCss.match(ruleRe);
   if (!m) {
     badgeRows.push({ type, cls, ratio: NaN, ok: false, reason: 'rule not emitted' });

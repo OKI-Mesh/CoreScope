@@ -8,7 +8,7 @@ CoreScope is configured via `config.json` in the server's working directory. Cop
 |-------|---------|-------------|
 | `port` | `3000` | HTTP server port |
 | `apiKey` | — | Secret key for admin API endpoints (POST/PUT routes) |
-| `dbPath` | — | Path to SQLite database file (optional, defaults to `meshcore.db`) |
+| `db.connectionString` | — | Postgres connection string. When empty, `$DATABASE_URL` is used (see [Database](database.md)) |
 
 ## MQTT
 
@@ -91,28 +91,32 @@ How long (in hours) before a node is marked degraded or silent:
 | `healthThresholds.nodeDegradedHours` | `1` | Companions/others → degraded |
 | `healthThresholds.nodeSilentHours` | `24` | Companions/others → silent |
 
+## Nodes
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `nodes.activeWindowHours` | `141` | A node heard within this many hours counts as active in `/api/stats`, the role counts and the daily network snapshots. Set it to a few advert intervals of your mesh: with adverts every 47 hours, 141 is three missed adverts. `0` or unset means 141; the minimum is 1. |
+
+Changing it affects the snapshots for the last 7 days, which the rollup recomputes. Older days keep the value they were computed with.
+
 ## Retention
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `retention.nodeDays` | `7` | Nodes not seen in N days move to inactive |
 | `retention.packetDays` | `30` | Packets older than N days are deleted daily |
 
-> **Note:** Lowering retention does **not** immediately shrink the database file.
-> SQLite marks deleted pages as free but does not return them to the filesystem
-> unless [incremental auto-vacuum](database.md) is enabled. New databases created
-> after v0.x.x have auto-vacuum enabled automatically. Existing databases require
-> a one-time migration — see the [Database](database.md) guide.
+> **Note:** Lowering retention deletes rows but does not immediately shrink the tables on disk.
+> Postgres autovacuum makes the freed space reusable by new rows; see the
+> [Database](database.md) guide.
 
 ## Database
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `db.vacuumOnStartup` | `false` | Run a one-time full `VACUUM` on startup to enable incremental auto-vacuum (blocks for minutes on large DBs) |
-| `db.incrementalVacuumPages` | `1024` | Free pages returned to the OS after each retention reaper cycle |
+| `db.connectionString` | `$DATABASE_URL` | Postgres connection string, for example `postgres://user:pass@host:5432/corescope`. Used by the ingestor and the server; the environment variable is the fallback, and the server also accepts `-dsn` |
+| `db.load.chunkSize` | `10000` | Rows fetched per chunk while the server loads packets at startup |
 
-See [Database](database.md) for details on SQLite auto-vacuum, WAL, and manual maintenance.
-See [#919](https://github.com/Kpa-clawbot/CoreScope/issues/919) for background.
+See [Database](database.md) for migrations, backups and maintenance.
 
 ## Channel decryption
 

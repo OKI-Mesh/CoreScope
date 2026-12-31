@@ -33,3 +33,24 @@ func clampLimit(raw string, def, max int) int {
 func queryLimit(r *http.Request, def, max int) int {
 	return clampLimit(r.URL.Query().Get("limit"), def, max)
 }
+
+// parseOffset parses an `offset`-shaped string. Empty, non-numeric and
+// negative inputs return 0, so a caller can index with the result.
+//
+// A negative offset used to reach the packet store, which sliced with it and
+// panicked while holding the store read lock.
+func parseOffset(raw string) int {
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// queryOffset reads the `offset` query parameter from r through parseOffset.
+func queryOffset(r *http.Request) int {
+	return parseOffset(r.URL.Query().Get("offset"))
+}

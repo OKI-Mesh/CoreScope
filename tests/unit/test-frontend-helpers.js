@@ -4488,6 +4488,13 @@ console.log('\n=== app.js: formatTimestampCustom ===');
     const d = new Date('2024-03-15T08:05:03Z');
     assert.strictEqual(formatTimestampCustom(d, 'YYYY-MM-DD', 'utc'), '2024-03-15');
   });
+
+  test('a format that carries markup characters is not a date format', () => {
+    const d = new Date('2024-03-15T08:05:03Z');
+    for (const bad of ['<img src=x onerror=alert(1)>YYYY', 'YYYY"><script>', "HH'mm", 'YYYY&MM', 'YYYY`MM']) {
+      assert.strictEqual(formatTimestampCustom(d, bad, 'utc'), '', bad);
+    }
+  });
 }
 
 // ===== APP.JS: getTimestampMode / getTimestampTimezone / getTimestampFormatPreset / getTimestampCustomFormat =====
@@ -7441,7 +7448,7 @@ console.log('\n=== scope-audit.js: emptyStateHtml ===');
   });
 
   test('links to both so the reader can act on it', () => {
-    assert.ok(empty.includes('observer.gessaman.com'), 'observer firmware link');
+    assert.ok(linkHosts(empty).some(h => h === 'observer.gessaman.com'), 'observer firmware link');
     // Upstream links the repo; a fork may link its own hosted instance.
     assert.ok(/rx\.on8ar\.eu|coredrive-rx/.test(empty), 'companion app link');
   });
@@ -7471,6 +7478,16 @@ console.log('\n=== scope-audit.js: emptyStateHtml ===');
 // fuller explanation lives in the empty state, which never renders on an
 // instance that HAS data, so an operator with a full table would otherwise
 // never learn where the declared column came from. That was the actual bug.
+// Hostnames of every absolute link in an HTML string, so a test can check where
+// a link goes rather than whether the text appears somewhere in the markup.
+function linkHosts(html) {
+  const hosts = [];
+  const re = /href="(https?:\/\/[^"]+)"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) hosts.push(new URL(m[1]).hostname);
+  return hosts;
+}
+
 console.log('\n=== scope-audit.js: sourcesLineHtml ===');
 {
   const ctx = makeSandbox();
@@ -7481,7 +7498,7 @@ console.log('\n=== scope-audit.js: sourcesLineHtml ===');
 
   test('carries a link for each collector, not just their names', () => {
     assert.strictEqual((line.match(/<a /g) || []).length, 2, 'both collectors must be linked');
-    assert.ok(line.includes('observer.gessaman.com'), 'observer firmware link');
+    assert.ok(linkHosts(line).some(h => h === 'observer.gessaman.com'), 'observer firmware link');
     assert.ok(/rx\.on8ar\.eu|coredrive-rx/.test(line), 'companion app link');
   });
 

@@ -1,0 +1,11 @@
+{
+  "name": "corescope-vendor-lit-html",
+  "private": true,
+  "description": "Builds public/vendor/lit-html.js. Run build.sh after changing a version here.",
+  "dependencies": {
+    "lit-html": "3.3.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

@@ -181,6 +181,19 @@ test('buildCellFilterClause() emits field == "value" with quoting for strings', 
   assert(UX.buildCellFilterClause('type', 'ADVERT', '==') === 'type == ADVERT');
 });
 
+test('buildCellFilterClause() output compiles back to a filter that matches the same value', () => {
+  const values = ['plain node', 'say "hi"', 'C:\\mesh\\node', 'ends with a backslash\\', 'quote then slash \\"', '\\\\'];
+  for (const v of values) {
+    for (const op of ['==', 'contains', 'starts_with', 'ends_with']) {
+      const clause = UX.buildCellFilterClause('observer', v, op);
+      const compiled = PF.compile(clause);
+      assert(!compiled.error, op + ' ' + JSON.stringify(v) + ' did not compile: ' + compiled.error);
+      const packet = { route_type: 1, payload_type: 5, observer_name: v, observer_id: 'AA', decoded_json: '{}' };
+      assert(compiled.filter(packet), op + ' ' + JSON.stringify(v) + ' no longer matches itself via ' + clause);
+    }
+  }
+});
+
 test('appendClauseToExpr() appends with && when expr present', () => {
   assert(UX.appendClauseToExpr('', 'snr > 5') === 'snr > 5');
   assert(UX.appendClauseToExpr('type == ADVERT', 'snr > 5') === 'type == ADVERT && snr > 5');

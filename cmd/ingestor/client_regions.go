@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
 	"log"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/OKI-Mesh/CoreScope/internal/payload"
+	"github.com/OKI-Mesh/CoreScope/internal/pgtext"
+	"github.com/OKI-Mesh/CoreScope/internal/types"
 )
 
 // targetPubkeyRe validates the `target` field of a /regions payload: the
@@ -33,7 +38,7 @@ var targetPubkeyRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // GPS is optional here, unlike client coverage: a declared-regions answer is
 // meaningful without a position, so a missing/invalid fix stores NULL
 // lat/lon instead of dropping the row.
-func handleClientRegions(store *Store, cfg *Config, tag, rxPubkey string, msg map[string]interface{}) {
+func handleClientRegions(ctx context.Context, store *Store, tag, rxPubkey string, msg map[string]interface{}) {
 	rxPubkey = strings.ToLower(strings.TrimSpace(rxPubkey))
 	if !clientPubkeyRe.MatchString(rxPubkey) {
 		log.Printf("MQTT [%s] regions: invalid pubkey %.8q, dropping", tag, rxPubkey)
@@ -65,7 +70,7 @@ func handleClientRegions(store *Store, cfg *Config, tag, rxPubkey string, msg ma
 		// closes it once, for every client version: "belml\x00\x00" stored verbatim
 		// matches no observed scope and reads as a region the repeater declares but
 		// never forwards.
-		s = strings.TrimRight(s, "\x00")
+		s = pgtext.Clean(strings.TrimRight(s, "\x00"))
 		if s == "" {
 			continue // padding-only entry — not a declared region
 		}
@@ -74,33 +79,33 @@ func handleClientRegions(store *Store, cfg *Config, tag, rxPubkey string, msg ma
 	truncated, _ := msg["truncated"].(bool)
 
 	rxTime, _ := resolveRxTimeCore(msg, tag)
-	observedAt := rxTime.Format(rxTimeMillisLayout)
+	observedAt := rxTime
 
 	var latPtr, lonPtr, posAccPtr *float64
 	if gps, ok := msg["gps"].(map[string]interface{}); ok {
-		lat, latOK := toFloat64(gps["lat"])
-		lon, lonOK := toFloat64(gps["lon"])
+		lat, latOK := payload.Float(gps["lat"])
+		lon, lonOK := payload.Float(gps["lon"])
 		if latOK && lonOK && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 {
 			latPtr, lonPtr = &lat, &lon
-			if acc, ok := toFloat64(gps["acc_m"]); ok {
+			if acc, ok := payload.Float(gps["acc_m"]); ok {
 				posAccPtr = &acc
 			}
 		}
 	}
 
-	o := &ClientDeclaredRegions{
+	o := &types.ClientDeclaredRegions{
 		Target:        target,
 		RxPubkey:      rxPubkey,
 		ObservedAt:    observedAt,
-		IngestedAt:    time.Now().UTC().Format(time.RFC3339),
-		RegionsCSV:    strings.Join(regions, ","),
+		IngestedAt:    time.Now().UTC(),
+		Regions:       regions,
 		Truncated:     truncated,
 		Lat:           latPtr,
 		Lon:           lonPtr,
 		PosAccM:       posAccPtr,
 		RepeaterClock: optInt64(msg, "repeater_clock"),
 	}
-	if _, err := store.InsertClientDeclaredRegions(o); err != nil {
+	if _, err := store.InsertClientDeclaredRegions(ctx, o); err != nil {
 		log.Printf("MQTT [%s] node_declared_regions insert: %v", tag, err)
 	}
 }

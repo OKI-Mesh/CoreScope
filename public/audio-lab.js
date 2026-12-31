@@ -547,7 +547,7 @@
         }
       });
     } catch (err) {
-      document.getElementById('alabSidebar').innerHTML = `<div style="color:var(--text-muted);padding:8px">Error loading packets: ${err.message}</div>`;
+      lit.mount(document.getElementById('alabSidebar'), lit.html`<div style="color:var(--text-muted);padding:8px">Error loading packets: ${err.message}</div>`);
     }
   }
 

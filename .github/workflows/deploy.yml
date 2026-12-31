@@ -15,12 +15,10 @@ name: CI/CD Pipeline
 on:
   # #113 (single-check refactor): the pipeline always triggers; a `changes` job
   # detects docs-only changes and the heavy work short-circuits. This keeps ONE
-  # required "✅ Go Build & Test" check (always runs, always concludes) instead
+  # required "Go Build & Test" check (always runs, always concludes) instead
   # of the earlier paths-ignore + duplicate stub check.
   push:
-    branches: [master]
-  pull_request:
-    branches: [master]
+    branches: ['**']
   workflow_dispatch:
     inputs:
       images_published:
@@ -33,22 +31,22 @@ permissions:
   packages: write
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/master' }}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  STAGING_COMPOSE_FILE: docker-compose.staging.yml
-  STAGING_SERVICE: staging-go
-  STAGING_CONTAINER: corescope-staging-go
   GO_VERSION: '1.26'
 
-# Pipeline:
-#   go-test ─┬→ e2e-test  (advisory signal — does NOT gate build/deploy; see #66 / #65)
-#            └→ build-and-publish → deploy → publish-badges
+# Pipeline (runs on every push to a branch; pull-request-only checks are in pr-checks.yml):
+#   go-test ─┬→ e2e-test  (advisory signal — does NOT gate the image; see #66 / #65)
+#            └→ build-and-publish ─┬→ release  (master only: cut the next semantic version)
+#                                  └→ publish  (master only: coverage badges)
 #   build-and-publish depends on go-test (not e2e) so a flaky E2E can't block the image
-#   build or the dev deploy. PRs stop after build-and-publish (no GHCR push). Master
-#   continues to deploy + badges. TEMPORARY decouple — restore an E2E deploy gate once
+#   build. Every pushed branch gets ghcr.io/oki-mesh/corescope:sha-<12> (linux/amd64
+#   only) plus a moving branch tag; master also gets :edge on amd64 and arm64. Releases
+#   are a re-tag of the master image, done by release-fast-path.yml when the release
+#   job pushes the vX.Y.Z tag. TEMPORARY decouple from e2e — restore an E2E gate once
 #   the flakes are fixed (#65).
 
 jobs:
@@ -74,13 +72,8 @@ jobs:
         run: |
           set -u
           code=true   # fail-safe default: run the full pipeline
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            base="${{ github.event.pull_request.base.sha }}"
-            head="${{ github.event.pull_request.head.sha }}"
-          else
-            base="${{ github.event.before }}"
-            head="${{ github.sha }}"
-          fi
+          base="${{ github.event.before }}"
+          head="${{ github.sha }}"
           files=""
           if [ -n "${base:-}" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$base" 2>/dev/null; then
             files="$(git diff --name-only "$base" "$head" 2>/dev/null || true)"
@@ -99,7 +92,7 @@ jobs:
   # 1. Go Build & Test
   # ───────────────────────────────────────────────────────────────
   go-test:
-    name: "✅ Go Build & Test"
+    name: "Go Build & Test"
     # Always runs on every push/PR as the single required check (no duplicate
     # stub). It's cheap relative to build+deploy; the docs-skip below applies to
     # the image build and deploy, which is the dev/prod churn we want to avoid.
@@ -120,6 +113,19 @@ jobs:
         with:
           go-version: '${{ env.GO_VERSION }}'
           cache-dependency-path: go.sum
+
+      - name: Verify downloaded dependencies
+        # Each module is checked against go.sum: a cached or proxied module that
+        # was altered after it was hashed fails here, before any test runs it.
+        run: |
+          go mod verify
+          (cd cmd/etl && go mod verify)
+
+      - name: Check database access boundary
+        # Only internal/dbconn opens connections; cmd/ and the domain packages never
+        # import pgx or pgdb. Rules and the known-violation allowlist are in
+        # scripts/check-db-boundary.sh. Cheap, so it runs before the tests.
+        run: bash scripts/check-db-boundary.sh
 
       - name: Test internal packages
         run: |
@@ -149,6 +155,13 @@ jobs:
           echo "--- Go Ingestor Coverage ---"
           go tool cover -func=ingestor-coverage.out | tail -1
 
+      - name: Build and test Go analytics service
+        run: |
+          set -e -o pipefail
+          cd cmd/analytics
+          go build .
+          go test -timeout 20m -race ./... 2>&1 | tee analytics-test.log
+
       - name: Build and test channel library + decrypt CLI
         run: |
           set -e -o pipefail
@@ -160,12 +173,21 @@ jobs:
           go test ./...
           echo "--- Decrypt CLI tests passed ---"
 
+      - name: Build and test the ETL (its own Go module)
+        # cmd/etl has its own go.mod, so the steps above never build or test it,
+        # and it is the code that moves the production data. The tests that read a
+        # real SQLite snapshot skip themselves without ETL_SNAPSHOT; the loaders
+        # run against a Postgres from internal/database/pgtest, which needs the
+        # Docker daemon this runner provides.
+        run: |
+          set -e -o pipefail
+          cd cmd/etl
+          go vet ./...
+          go build -o /dev/null .
+          go test -timeout 20m ./... 2>&1 | tee etl-test.log
 
       - name: Staging disk-monitor unit tests (issue #1684)
         run: bash scripts/staging/test-disk-monitor.sh
-
-      - name: Deploy readiness-wait unit tests (#127)
-        run: bash scripts/deploy/test-wait-for-ready.sh
 
       - name: QA SQL parameter-binding unit tests (issue #1977)
         run: bash qa/scripts/test-blacklist-sql.sh
@@ -176,35 +198,28 @@ jobs:
           node scripts/check-css-vars.js
           node scripts/test-check-css-vars.js
 
+      - name: Set up Node for the JS unit tests
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install npm dependencies for the JS unit tests
+        # jsdom renders the lit-html templates in the unit tests. --ignore-scripts keeps
+        # playwright from fetching browsers; the unit tests do not use them.
+        run: npm ci --production=false --ignore-scripts
+
       - name: Run JS unit tests
         run: sh test-all.sh
 
-      - name: 🛡️ Preflight XSS gate — actual --diff check (PR only)
-        # The fixture self-test above (test-preflight-xss-gate.js) only
-        # asserts the script's behavior against fixtures. It does NOT scan
-        # the PR's own changes. This step closes that gap by running the
-        # gate against added lines in public/**/*.{js,html} on the PR.
-        # Gate is PR-scoped only (per djb finding: merge commits would
-        # slip an opt-out otherwise). Master pushes skip this step.
-        if: github.event_name == 'pull_request'
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-          PREFLIGHT_PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
-        run: |
-          set -e
-          # Must succeed: the XSS check below diffs against origin/master (#229).
-          git fetch origin master --depth=50
-          # Materialize PR body to a file for the opt-out parser.
-          printf '%s' "$PR_BODY" > /tmp/pr-body.md
-          PREFLIGHT_PR_BODY=/tmp/pr-body.md bash scripts/check-xss-sinks.sh --diff origin/master
-
-      - name: 🧹 Frontend lint (eslint no-undef) — issue #1342
+      - name: Frontend lint (eslint no-undef) and raw HTML ratchet — issue #1342
         run: |
           set -e
           # Use eslint@8 (legacy .eslintrc.json). Don't migrate to flat-config / eslint@9.
           # --no-save: avoid touching package.json / no committed node_modules.
-          npm install --no-save --no-audit --no-fund eslint@8
+          # eslint-plugin-no-unsanitized 4.1.x is the newest line that still supports eslint 8.
+          npm install --no-save --no-audit --no-fund eslint@8 eslint-plugin-no-unsanitized@4.1.4
           npx eslint public/*.js
+          node scripts/check-unsafe-html.js
 
       - name: Verify proto syntax
         run: |
@@ -260,13 +275,27 @@ jobs:
   # 2. Playwright E2E Tests (against Go server with fixture DB)
   # ───────────────────────────────────────────────────────────────
   e2e-test:
-    name: "🎭 Playwright E2E Tests"
+    name: "Playwright E2E Tests"
     needs: [changes, go-test]
     # Pinned, not ubuntu-latest (#229): when ubuntu-latest moved to 26.04 the
     # installed Playwright could not provide Chromium there and every E2E run
     # failed before a test ran. 24.04 is the image every green run used. Move
     # back to ubuntu-latest only alongside a Playwright that supports it.
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: imresamu/postgis:18-3.6
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      E2E_PG_URL: postgres://postgres:postgres@localhost:5432
     defaults:
       run:
         shell: bash
@@ -303,6 +332,12 @@ jobs:
           go build -o ../../corescope-migrate .
           echo "Go migrate tool built successfully"
 
+      - name: Build Go analytics tool
+        run: |
+          cd cmd/analytics
+          go build -o ../../corescope-analytics .
+          echo "Go analytics tool built successfully"
+
       - name: Install npm dependencies
         run: npm ci --production=false
 
@@ -316,91 +351,6 @@ jobs:
 
       - name: Instrument frontend JS for coverage
         run: sh scripts/instrument-frontend.sh
-
-      - name: Freshen fixture timestamps
-        run: bash tools/freshen-fixture.sh test-fixtures/e2e-fixture.db
-
-      - name: Migrate fixture DB to current schema (#1287)
-        # Server now ASSERTs schema is migrated and refuses to start
-        # otherwise (cmd/server/main.go: dbschema.AssertReady). In prod
-        # the ingestor owns dbschema.Apply, but CI starts only the
-        # server against the committed e2e fixture — so we run the
-        # standalone migrate tool here to bring the fixture up to the
-        # required shape before the server boots.
-        run: ./corescope-migrate -db test-fixtures/e2e-fixture.db -baseline-stamp-migrate
-
-      - name: Seed observer IATA codes (post-migration-reconstruction fixture repair)
-        run: |
-          sqlite3 test-fixtures/e2e-fixture.db "UPDATE observers SET iata = CASE (rowid % 5) WHEN 0 THEN 'IND' WHEN 1 THEN 'FWA' WHEN 2 THEN 'EVV' WHEN 3 THEN 'CVG' WHEN 4 THEN 'DAY' END WHERE iata IS NULL OR iata = '';"         
-
-      - name: Seed grouped-packet row for #1486 collapse test
-        # The committed fixture has 499 packets, each with exactly ONE
-        # observation, so the packets-page renders only flat
-        # (select-hash) rows. The #1486 repro needs at least one grouped
-        # (toggle-select) row. Insert a NEW transmission with 3
-        # observations.
-        #
-        # The server's async hash-migrate (cmd/server/hash_migrate.go)
-        # recomputes `transmissions.hash` from `raw_hex` via
-        # ComputeContentHash(), so the inserted hash MUST equal that
-        # function's output for the chosen raw_hex — otherwise the row
-        # gets relabelled and the E2E can't find it.
-        #
-        # raw_hex 15000102030405060708090a0b0c0d0e0f
-        #   → header=0x15 (route_type=1, payload_type=5)
-        #   → ComputeContentHash(...) = fae0c9e6d357a814
-        #
-        # The first_seen / observation timestamps are pinned to a date
-        # within retentionHours but outside the default 15-min UI
-        # window so the row is hidden in the default view (keeping
-        # test-e2e-playwright's first-10-rows hex-pane test
-        # unaffected) and reachable via the explicit ?timeWindow=0
-        # deep-link the #1486 test uses.
-        run: |
-          sqlite3 test-fixtures/e2e-fixture.db <<'SQL'
-          -- Sort the seeded row LAST in BOTH default packets views:
-          --   • flat view sorts by transmissions.id DESC → id=0 puts it last
-          --   • grouped view (#default for the packets page) sorts by
-          --     MAX(observations.timestamp) DESC → we must keep our obs
-          --     timestamps OLDER than every other fixture observation.
-          -- Fixture (after freshen) has obs timestamps spanning
-          --   2026-05-17 16:01:39Z .. 2026-05-28 00:00:00Z (max).
-          --   Note: freshen only shifts transmissions.first_seen forward
-          --   to ~now; observation.timestamp is left alone except for
-          --   the timestamp=0 case.
-          -- Use 2026-05-15 (~2 days older than the oldest fixture obs)
-          -- so our row sorts LAST in the grouped view too, keeping
-          -- test-e2e-playwright's first-10-rows hex-pane test
-          -- unaffected. The #1486 test still reaches the row via the
-          -- explicit hash + ?timeWindow=0 deep-link.
-          INSERT INTO transmissions(id,raw_hex,hash,first_seen,route_type,payload_type,payload_version,decoded_json,channel_hash,from_pubkey)
-            VALUES (0,'15000102030405060708090a0b0c0d0e0f','fae0c9e6d357a814','2026-05-15T00:00:00Z',1,5,0,'{"type":"CHAN","channel":"#test","text":"#1486 fixture"}',NULL,NULL);
-          INSERT INTO observations(transmission_id,observer_idx,direction,snr,rssi,score,path_json,timestamp,resolved_path) VALUES
-            (0,1,'rx',5.0,-95,0,'["AA"]',CAST(strftime('%s','2026-05-15T00:00:00Z') AS INTEGER),'["aa00000000000000000000000000000000000000000000000000000000000000"]'),
-            (0,2,'rx',5.5,-92,0,'["BB"]',CAST(strftime('%s','2026-05-15T00:00:00Z') AS INTEGER),'["bb00000000000000000000000000000000000000000000000000000000000000"]'),
-            (0,3,'rx',6.0,-90,0,'["CC"]',CAST(strftime('%s','2026-05-15T00:00:00Z') AS INTEGER),'["cc00000000000000000000000000000000000000000000000000000000000000"]');
-          -- #1791 fixture: a single GRP_DATA (payload_type=6) packet so the
-          -- E2E "Group Data filter" test has at least one row to filter on.
-          -- Use an obs timestamp within the default UI window so the row
-          -- appears with no time-window override.
-          --
-          -- raw_hex header byte 0x19 = bits 5-2 (payload)=0110=6 (GRP_DATA),
-          --                            bits 1-0 (route)=01=1 (FLOOD).
-          -- path_len byte 0x00 = hash_size=1, hash_count=0 (zero-hop on-wire,
-          -- typical GRP_DATA going FLOOD). path_json/resolved_path are kept
-          -- EMPTY so the rendered hop-row count matches the hex-path byte
-          -- count (a prior fixture used path_json=["AA"] but raw_hex
-          -- path_len=0, which broke the "hex strip Path range matches hop
-          -- row count" E2E).
-          --
-          -- Note: id=-1000000 is a deliberately out-of-band sentinel id so
-          -- this synthetic fixture row cannot collide with real ingested
-          -- transmissions (real ids are positive autoincrement values).
-          INSERT INTO transmissions(id,raw_hex,hash,first_seen,route_type,payload_type,payload_version,decoded_json,channel_hash,from_pubkey)
-            VALUES (-1000000,'19000102030405060708090a0b0c0d0e0f','17910000deadbeef',strftime('%Y-%m-%dT%H:%M:%SZ','now'),1,6,0,'{"type":"GRP_DATA","channel":"#test","raw":"deadbeef"}',NULL,NULL);
-          INSERT INTO observations(transmission_id,observer_idx,direction,snr,rssi,score,path_json,timestamp,resolved_path) VALUES
-            (-1000000,1,'rx',7.0,-88,0,'[]',CAST(strftime('%s','now') AS INTEGER),'[]');
-          SQL
 
       - name: Start Go server with fixture DB
         run: bash scripts/e2e-fresh-server.sh
@@ -689,7 +639,7 @@ jobs:
           echo "3 passed"
 
       - name: Collect frontend coverage (parallel)
-        if: success() && github.event_name == 'push'
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: |
           BASE_URL=http://localhost:13581 node scripts/collect-frontend-coverage.js 2>&1 | tee fe-coverage-output.txt || true
 
@@ -746,7 +696,7 @@ jobs:
   # 3. Build & Publish Docker Image
   # ───────────────────────────────────────────────────────────────
   build-and-publish:
-    name: "🏗️ Build & Publish Docker Image"
+    name: "Build & Publish Docker Image"
     # Decoupled from e2e-test (#66, per diagnostic #65): build off go-test so a flaky
     # E2E can't block the image build or the dev deploy. e2e-test still runs (needs:
     # go-test) as an advisory signal. TEMPORARY — restore an E2E deploy gate once the
@@ -765,28 +715,46 @@ jobs:
         run: |
           BUILD_TIME=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
           GIT_COMMIT="${GITHUB_SHA::7}"
+          SHA12="${GITHUB_SHA::12}"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             APP_VERSION="${GITHUB_REF#refs/tags/}"
+          elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" != "refs/heads/master" ]]; then
+            APP_VERSION="${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}-${SHA12}"
           else
             APP_VERSION="edge"
           fi
           echo "build_time=$BUILD_TIME" >> "$GITHUB_OUTPUT"
           echo "git_commit=$GIT_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "sha12=$SHA12" >> "$GITHUB_OUTPUT"
           echo "app_version=$APP_VERSION" >> "$GITHUB_OUTPUT"
           echo "Build: version=$APP_VERSION commit=$GIT_COMMIT time=$BUILD_TIME"
 
-      - name: Build Go Docker image (local staging)
+      - name: Build Go Docker image
         run: |
-          GIT_COMMIT="${{ steps.meta.outputs.git_commit }}" \
-          APP_VERSION="${{ steps.meta.outputs.app_version }}" \
-          BUILD_TIME="${{ steps.meta.outputs.build_time }}" \
-          docker compose -f "$STAGING_COMPOSE_FILE" -p corescope-staging build "$STAGING_SERVICE"
-          echo "Built Go staging image ✅"
+          docker build \
+            --build-arg GIT_COMMIT="${{ steps.meta.outputs.git_commit }}" \
+            --build-arg APP_VERSION="${{ steps.meta.outputs.app_version }}" \
+            --build-arg BUILD_TIME="${{ steps.meta.outputs.build_time }}" \
+            -t corescope:ci .
+          echo "Built Go image ✅"
+
+      - name: Scan the image for vulnerabilities (report only)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.72.0 image \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
+            corescope:ci | tee trivy-report.txt
+          {
+            echo "## Image vulnerability scan (HIGH and CRITICAL, fixable only)"
+            echo '```'
+            cat trivy-report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # #107: publish on a normal master push AND on a tag-ref workflow_dispatch
       # (the release-fast-path fallback), so the fallback actually pushes
-      # :vX.Y.Z for deploy-prod to pull. Without the dispatch case these steps
-      # skipped on the fallback and the prod pull 404'd.
+      # :vX.Y.Z for a deployer to pull. Without the dispatch case these steps
+      # skipped on the fallback and the pull 404'd.
       - name: Set up Docker Buildx
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
         uses: docker/setup-buildx-action@v3
@@ -819,6 +787,8 @@ jobs:
             type=raw,value=${{ github.ref_name }},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=edge,branch=master
+            type=raw,value=sha-${{ steps.meta.outputs.sha12 }},enable=${{ github.ref_type == 'branch' }}
+            type=ref,event=branch,enable=${{ github.ref_type == 'branch' && github.ref != 'refs/heads/master' }}
 
       - name: Build and push to GHCR
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
@@ -837,10 +807,89 @@ jobs:
           cache-to: type=gha,mode=max
 
   # ───────────────────────────────────────────────────────────────
+  # 4b. Cut a semantic version on every master merge that calls for one
+  # ───────────────────────────────────────────────────────────────
+  # Runs only after the master image is built and pushed, so release-fast-path
+  # finds :edge at this commit and re-tags it as :vX.Y.Z instead of rebuilding.
+  # The tag has to be pushed with a token other than GITHUB_TOKEN: tag pushes made
+  # with GITHUB_TOKEN do not trigger other workflows, and release-fast-path runs on
+  # push.tags.
+  release:
+    name: "Cut release version"
+    needs: [build-and-publish]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.build-and-publish.result == 'success'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-version
+      cancel-in-progress: false
+    steps:
+      - name: Checkout with full history and tags
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the release push token exists
+        id: token
+        env:
+          RELEASE_PUSH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_PUSH_TOKEN" ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::RELEASE_PUSH_TOKEN is not set, so no version was cut. Add it under Settings, Secrets and variables, Actions."
+            echo "## No release cut" >> "$GITHUB_STEP_SUMMARY"
+            echo "The RELEASE_PUSH_TOKEN secret is not set." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Work out the next version
+        id: version
+        if: steps.token.outputs.present == 'true'
+        env:
+          GITVERSION_IMAGE: gittools/gitversion:6.7.0-alpine.3.23-10.0
+        run: |
+          set -euo pipefail
+          semver="$(docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e GITHUB_ACTIONS=true \
+            -e GITHUB_REF="$GITHUB_REF" \
+            -v "$GITHUB_WORKSPACE:/repo" \
+            "$GITVERSION_IMAGE" /repo /nocache /verbosity quiet /showvariable SemVer)"
+          if ! printf '%s' "$semver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::GitVersion returned '$semver', which is not a plain major.minor.patch version"
+            exit 1
+          fi
+          version="v${semver}"
+          echo "GitVersion calculated $version"
+          if git rev-parse -q --verify "refs/tags/$version" > /dev/null; then
+            echo "Tag $version already exists, so this merge does not release (no feat, fix, perf or breaking commit since it)."
+            echo "version=" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Tag and push
+        if: steps.token.outputs.present == 'true' && steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_PUSH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$RELEASE_PUSH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$VERSION" -m "Release $VERSION" "$GITHUB_SHA"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin "$VERSION"
+          echo "## Released $VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+  # ───────────────────────────────────────────────────────────────
   # 4. Release Artifacts (tags only)
   # ───────────────────────────────────────────────────────────────
   release-artifacts:
-    name: "📦 Release Artifacts"
+    name: "Release Artifacts"
     needs: [go-test, changes]
     runs-on: ubuntu-latest
     permissions:
@@ -912,122 +961,11 @@ jobs:
             corescope-decrypt-linux-arm64
 
   # ───────────────────────────────────────────────────────────────
-  # 4b. Deploy Staging (master only)
-  # ───────────────────────────────────────────────────────────────
-  deploy:
-    name: "🚀 Deploy Staging"
-    # DISABLED. Re-enable by setting the repository variable
-    # ENABLE_STAGING_DEPLOY to 'true' (Settings > Secrets and variables >
-    # Actions > Variables). No code change needed.
-    #
-    # Why: this job runs on [self-hosted, meshcore-runner-2] and that runner
-    # has not picked up a job since at least 2026-08-31. It has no
-    # timeout-minutes, so it sat queued for 22+ hours, held its run open, and
-    # through the concurrency group ci-refs/heads/master caused GitHub to
-    # cancel every subsequent master push. The result was that master produced
-    # no completed pipeline result at all: 30+ runs cancelled or stuck while
-    # go-test, e2e-test and build-and-publish were passing inside them.
-    #
-    # timeout-minutes alone would unblock the queue but leave master
-    # permanently red on a job that cannot succeed while the runner is absent,
-    # so the deploy is gated instead. It is added here as well, so that if the
-    # variable is set while the runner is still missing the job fails in ten
-    # minutes rather than blocking the branch again.
-    if: |
-      vars.ENABLE_STAGING_DEPLOY == 'true'
-      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-      && github.ref == 'refs/heads/master'
-    needs: [build-and-publish]
-    # #125: staging moved off pi5 (that box is the reliable call-button/assistive
-    # link and can't host CoreScope) to offband. Deploys offband's existing
-    # corescope-dev (tailnet netns, 2g mem_limit, /opt/corescope-dev/data) by
-    # pointing its corescope:dev tag at the CI-built :edge image.
-    runs-on: [self-hosted, corescope-dev-offband]
-    steps:
-      - name: Check out the readiness wait script
-        uses: actions/checkout@v5
-        with:
-          sparse-checkout: scripts/deploy
-
-      - name: Pull edge image from GHCR
-        run: docker pull ghcr.io/oki-mesh/corescope:edge
-
-      - name: Baseline database before recreate
-        run: |
-          # Since the goose cutover (#131) the ingestor and server both refuse
-          # to start against a database with no goose_db_version, and neither
-          # migrates any more — corescope-migrate does. Nothing else in the
-          # deploy path invokes it, so without this step a deploy onto an
-          # unstamped database fails the healthcheck below (#135).
-          #
-          # --entrypoint is required: entrypoint-go.sh ends in `exec
-          # supervisord` and never `exec "$@"`, so a trailing command is
-          # silently ignored and you get a full stack instead of a migration.
-          docker run --rm \
-            -v /opt/corescope-dev/data:/data \
-            --entrypoint /app/corescope-migrate \
-            ghcr.io/oki-mesh/corescope:edge \
-            -db /data/meshcore.db -baseline-stamp-migrate
-
-      - name: Deploy to offband corescope-dev
-        working-directory: /opt/corescope-dev
-        run: |
-          docker tag ghcr.io/oki-mesh/corescope:edge corescope:dev
-          docker compose -f docker-compose.yml -p corescope-dev up -d --force-recreate corescope
-          echo "Recreated corescope-dev on the CI :edge image ✅"
-
-      - name: Wait for corescope-dev to be ready
-        env:
-          # Hang guard only, not a startup deadline (#127, #261): see
-          # scripts/deploy/wait-for-ready.sh. The fixed 300 s window failed a
-          # healthy start once the dev DB reached 5.2 GB.
-          MAX_WAIT: ${{ vars.READY_MAX_WAIT || '3600' }}
-        run: |
-          bash "$GITHUB_WORKSPACE/scripts/deploy/wait-for-ready.sh" corescope-dev \
-            "docker exec corescope-dev wget -qO- http://localhost:3000/api/healthz | grep -q '\"ready\":true'"
-
-      - name: Smoke test API
-        run: |
-          # corescope shares the tailscale sidecar's netns, so :3000 lives inside
-          # the container — reach it via docker exec, not host localhost.
-          if docker exec corescope-dev wget -qO- http://localhost:3000/api/stats | grep -q engine; then
-            echo "Staging verified — engine field present ✅"
-          else
-            echo "Staging /api/stats did not return engine field"
-            docker logs corescope-dev --tail 30
-            exit 1
-          fi
-
-      - name: Clean up old Docker images
-        if: always()
-        run: |
-          docker image prune -af --filter "until=24h" 2>/dev/null || true
-
-  # ───────────────────────────────────────────────────────────────
-  # 4c. Deploy Prod (deadbeef) — TAG-triggered, bulletproof (#90)
-  #   push master → staging (above); tag vX.Y.Z → prod (here).
-  #   Runs on the deadbeef self-hosted runner (label corescope-prod).
-  #   PREREQ (one-time): /opt/corescope/docker-compose.yml image must be the
-  #   local tag `corescope:prod` (NOT :edge), seeded to the current image.
-  # ───────────────────────────────────────────────────────────────
-  # Fallback-dispatch path only: release-fast-path.yml dispatches deploy.yml
-  # (with the tag ref) when :edge doesn't match the tagged commit; that run
-  # builds :vX.Y.Z above, then this deploys it. The fast path calls the same
-  # reusable workflow directly from release-fast-path.yml. Single source of
-  # truth for the rollback logic: .github/workflows/deploy-prod.yml (#103).
-  deploy-prod:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-and-publish]
-    uses: ./.github/workflows/deploy-prod.yml
-    with:
-      version: ${{ github.ref_name }}
-
-  # ───────────────────────────────────────────────────────────────
   # 5. Publish Badges & Summary (master only)
   # ───────────────────────────────────────────────────────────────
   publish:
-    name: "📝 Publish Badges & Summary"
-    if: github.event_name == 'push'
+    name: "Publish Badges & Summary"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     # Was needs: [deploy]. The badges are built from the go-test and e2e-test
     # artifacts and never needed the deploy step; depending on it meant the
     # coverage badges stopped updating whenever the self-hosted runner was
@@ -1084,8 +1022,8 @@ jobs:
           done
           echo "Badge publish complete"
 
-      - name: Post deployment summary
+      - name: Post build summary
         run: |
-          echo "## Staging Deployed ✓" >> $GITHUB_STEP_SUMMARY
+          echo "## Image published" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Commit:** \`$(git rev-parse --short HEAD)\` — $(git log -1 --format=%s)" >> $GITHUB_STEP_SUMMARY

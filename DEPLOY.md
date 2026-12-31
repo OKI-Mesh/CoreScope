@@ -4,25 +4,30 @@ Pre-built images are published to GHCR for `linux/amd64` and `linux/arm64` (Rasp
 
 ## Quick Start
 
-### Docker run
-
 ```bash
-docker run -d --name corescope \
-  -p 80:80 \
-  -v corescope-data:/app/data \
-  -e DISABLE_CADDY=true \
-  ghcr.io/kpa-clawbot/corescope:latest
+git clone https://github.com/OKI-Mesh/CoreScope.git
+cd CoreScope
+cp .env.example .env     # set POSTGRES_PASSWORD, INTERNAL_API_TOKEN and TELEMETRY_TOKEN
+docker compose up -d --build
 ```
 
-Open `http://localhost` — done.
+The three required values are generated with `openssl rand -hex 24` (the password, letters and digits only) and `openssl rand -hex 32` (the two tokens). Compose refuses to start without them.
 
-### Docker Compose
+Open `http://localhost:3000`. There is no MQTT broker by default: either point `mqttSources` in `config.json` at your own broker, or add the bundled Mosquitto (see below).
 
-```bash
-curl -sL https://raw.githubusercontent.com/Kpa-clawbot/CoreScope/master/docker-compose.example.yml \
-  -o docker-compose.yml
-docker compose up -d
-```
+## Services
+
+Compose starts five containers. All but `postgres` and `proxy` run the one `corescope` image, each with its own entrypoint.
+
+| Service | Role |
+|---------|------|
+| `postgres` | PostgreSQL 18 with PostGIS; data in the `pgdata` named volume |
+| `ingestor` | Reads MQTT, writes packets to the database, applies schema migrations when it starts |
+| `analytics` | The only other writer: hourly rollups, neighbor links, retention and the other scheduled jobs |
+| `prod` | The web server and API. It only reads the database |
+| `proxy` | Caddy in front of `prod`: JSON access log on stdout and Prometheus metrics. This is what `PROD_APP_BIND:PROD_APP_PORT` publishes |
+
+The services talk over the compose network. The analytics API (port 8081, which can delete nodes) and the ingestor's stats API (port 8082) are not published and must not be reachable from a public network. Metrics ports (9101 to 9103 and 9180) are published on `METRICS_BIND`, 127.0.0.1 by default, and every one requires `TELEMETRY_TOKEN`. See [docs/monitoring.md](docs/monitoring.md).
 
 ## Image Tags
 
@@ -34,160 +39,102 @@ docker compose up -d
 | `latest` | Latest release tag |
 | `edge` | Built from master — unstable, for testing |
 
+`docker compose up -d --build` builds the image from your checkout and tags it `corescope:latest`, which the `ingestor`, `analytics` and `prod` services use. To run a published image instead, pull it, tag it as `corescope:latest` and start without `--build`:
+
+```bash
+docker pull ghcr.io/oki-mesh/corescope:v3.4.1
+docker tag ghcr.io/oki-mesh/corescope:v3.4.1 corescope:latest
+docker compose up -d
+```
+
 ## Configuration
 
-Settings can be overridden via environment variables:
+Compose reads `.env`. The settings that matter:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DISABLE_CADDY` | `false` | Skip internal Caddy (set `true` behind a reverse proxy) |
-| `DISABLE_MOSQUITTO` | `true` in `docker-compose.staging.yml`; `false` elsewhere | Skip internal MQTT broker. Default flipped to `true` for the staging deploy in v3.7+ because a standalone `mqtt-broker` container owns MQTT on that host — see "Standalone MQTT broker (staging)" below. |
-| `HTTP_PORT` | `80` | Host port mapping |
-| `DATA_DIR` | `./data` | Host path for persistent data |
+| `POSTGRES_PASSWORD` | none, required | Password of the `corescope` database user. Letters and digits only |
+| `INTERNAL_API_TOKEN` | none, required | Shared secret of the analytics and ingestor internal APIs |
+| `TELEMETRY_TOKEN` | none, required | Bearer token for every `/metrics` endpoint |
+| `PROD_APP_BIND` / `PROD_APP_PORT` | `127.0.0.1` / `3000` | Where the proxy listens on the host |
+| `PROD_DATA_DIR` | `~/meshcore-data` | Host directory mounted at `/app/data` in every container |
+| `METRICS_BIND` | `127.0.0.1` | Where the metrics ports are published |
+| `COMPOSE_FILE` | `docker-compose.yml` | Add the Caddy and Mosquitto override files here |
 
-For advanced configuration, mount a `config.json` into `/app/data/config.json`. See `config.example.json` in the repo.
+For anything else, put a `config.json` in `PROD_DATA_DIR`. See `config.example.json` in the repo and the [configuration guide](docs/user-guide/configuration.md). With no `config.json` everything starts on defaults. If `config.json` sets `db.connectionString` it overrides the `DATABASE_URL` that compose provides, so leave that key out.
 
 ## Updating
 
 ```bash
-docker compose pull
-docker compose up -d
+git pull
+docker compose up -d --build        # or: docker tag <new image> corescope:latest && docker compose up -d
 ```
+
+Compose recreates the three corescope services together. The ingestor applies pending schema migrations when it starts and the server refuses to start until they are applied, so a release with a slow migration shows as `prod` restarting for a while. See [MIGRATIONS.md](MIGRATIONS.md) before updating across a release that carries one. Take a dump first (see Data).
 
 ## Data
 
-All persistent data lives in `/app/data`:
-- `meshcore.db` — SQLite database (packets, nodes)
+App files live in `PROD_DATA_DIR` (`/app/data` in the containers):
 - `config.json` — custom config (optional)
 - `theme.json` — custom theme (optional)
 
-**Backup:** `cp data/meshcore.db ~/backup/`
+**Database:** packets, nodes and the rollups live in Postgres (the `pgdata` volume), not in `/app/data`. Do not back it up by copying the volume's files while it runs.
+
+**Backup:**
+
+```bash
+docker compose exec -T postgres pg_dump -U corescope --format=custom corescope > backup.dump
+```
+
+**Restore** into an empty database:
+
+```bash
+docker compose exec -T postgres createdb -U corescope corescope_restore
+docker compose exec -T postgres pg_restore -U corescope -d corescope_restore < backup.dump
+```
+
+Rollup tables hold history for packets that retention has already deleted, so a dump is the only copy of it. Test a restore before you rely on it.
 
 ## TLS
 
-Option A — **External reverse proxy** (recommended): Run with `DISABLE_CADDY=true`, put nginx/traefik/Cloudflare in front.
+Option A — **External reverse proxy or tunnel** (recommended): leave the default `PROD_APP_BIND=127.0.0.1` and point nginx, traefik, Cloudflare or cloudflared at `127.0.0.1:${PROD_APP_PORT}`. That port is the `proxy` container.
 
-Option B — **Built-in Caddy**: Mount a custom Caddyfile at `/etc/caddy/Caddyfile` and expose ports 80+443.
+Option B — **Caddy serving TLS itself**: add `docker-compose.caddy.yml` to `COMPOSE_FILE`, write `caddy-config/Caddyfile` (it must `reverse_proxy prod:3000`; start from `docker/Caddyfile.compose` to keep the log and metrics blocks), and the proxy then publishes 80 and 443. The comments in that file list what else to change.
 
----
+## MQTT
 
-## Standalone MQTT broker (staging)
+CoreScope subscribes to the brokers listed under `mqttSources` in `config.json`. To run a broker with it, add `docker-compose.mosquitto.yml` to `COMPOSE_FILE` and point the source at `mqtt://mosquitto:1883`. The comments in that file show the setting. Observers connect to `PROD_MQTT_PORT` (1883) on the host.
 
-Starting in v3.7, `docker-compose.staging.yml` assumes a **standalone
-`mqtt-broker` container** (image: `eclipse-mosquitto:2`) already runs
-on the staging VM, out-of-band from this repo. That container:
+## Deploying a release
 
-- Owns port `8883` externally (TLS-terminated MQTT for real observers).
-- Is attached to a shared docker network named `meshcore-net`.
-- Is operator-managed state — it is **not** defined in any compose
-  file in this repository. Its config, TLS certs, and ACLs live on the
-  host, outside git.
-
-`corescope-staging-go` reaches it in-network at `mqtt-broker:1883` via
-docker DNS (no host port hop). To make that work, `docker-compose.staging.yml`
-joins the external `meshcore-net` network and defaults `DISABLE_MOSQUITTO=true`
-so the built-in mosquitto stays off.
-
-### Prereq — one-time provisioning on the staging host
+This repository builds and publishes the image and ships the reference `docker-compose.yml`. It does not deploy. The Ansible playbook `playbooks/deploy.yml` (role `corescope`) in the infrastructure repository owns every deployment, staging and production alike, and no one should run `docker compose` by hand on those hosts. What it relies on is listed in [Contract for deployers](docs/deployment.md#contract-for-deployers).
 
 ```bash
-docker network create meshcore-net
-# ...then bring up the operator-managed mqtt-broker container on that
-# network (not covered here; that's operator state). THEN:
-docker compose -f docker-compose.staging.yml up -d
+ansible-playbook playbooks/deploy.yml -e target=stage -e corescope_version=sha-<12 hex digits>
+ansible-playbook playbooks/deploy.yml -e target=prod  -e corescope_version=v<major>.<minor>.<patch>
 ```
 
-If `meshcore-net` doesn't exist when compose starts, docker will refuse
-to bring `staging-go` up (`external: true` — compose won't create it).
+`corescope_version` is a published image tag: a release tag (`vX.Y.Z`, cut by CI on a master merge) or a `sha-` tag of a commit whose CI run is green. Every run of the playbook does this, in order:
 
-### Reverting to the old single-container behaviour
+1. Tags the running image as the rollback point, and keeps the newest few.
+2. Takes a `pg_dump --format=custom` into `backups/` under the deploy directory before it changes anything, and stops if the dump fails. The newest few dumps are kept.
+3. Pulls the image, applies the schema migration, recreates the services together and waits for their health checks.
+4. If the new release does not come up healthy, points the tag back at the rollback image. It rolls back the images, not the schema: when the schema is the cause, restore the dump it names.
 
-Third-party operators cloning this repo who want the legacy shape
-(in-container mosquitto + `1883:1883` on the host, no external broker)
-should override both the env default and re-add the port mapping.
+The things a deployer owns and this repository does not decide:
 
-In `.env` (or the shell):
+- **Volume names.** The Postgres data lives in the volume named `corescope_pgdata`. The name is fixed in the compose file so that a different deploy directory or compose project name cannot start an empty database next to the real one.
+- **Postgres tuning.** `corescope_postgres_settings` in the playbook variables holds the server settings (`shared_buffers`, `work_mem`, `max_wal_size` and the rest), sized per host. `corescope_postgres_shm_size` sets the container's shared memory and must be larger than `shared_buffers`. The memory limits of the services are set the same way, per host.
+- **Staging runs on Postgres too.** The stage host runs the same compose stack and the same playbook with `-e target=stage`, loaded from a copy of production through `cmd/etl`. Do not test a release against SQLite.
+- **Secrets.** The database password, the tokens, the API key and the channel keys live in the playbook's `ansible-vault` files. They are never in this repository.
 
-```
-DISABLE_MOSQUITTO=false
-```
+The one-time move from SQLite is the cutover in [docs/database.md](docs/database.md#moving-from-sqlite), rehearsed with [docs/postgres-cutover-rehearsal.md](docs/postgres-cutover-rehearsal.md). No deploy should run on production before it is done.
 
-And in `docker-compose.staging.yml`, restore the `1883:1883` mapping
-under `services.staging-go.ports`:
+Write migrations so the previous release still runs against them (add, do not drop or rename) for one release. That is what makes an image rollback safe.
 
-```yaml
-    ports:
-      - "${STAGING_GO_HTTP_PORT:-80}:80"
-      - "${STAGING_GO_MQTT_PORT:-1883}:1883"   # ← re-added
-      - "6060:6060"
-      - "6061:6061"
-```
+## Coming from `manage.sh` or the single container
 
-That gives you back the pre-v3.7 self-contained staging shape. In that
-mode you do **not** need `meshcore-net`, but note the compose file still
-declares it as `external: true`, so either remove that declaration in
-your fork or ensure the network exists.
-
----
-
-## Migrating from manage.sh (existing admins)
-
-If you're currently deploying with `manage.sh` (git clone + local build), you have two options going forward:
-
-### Option A: Keep using manage.sh (no changes needed)
-
-`manage.sh update` continues to work exactly as before — it fetches the latest tag, builds locally, and restarts. Nothing breaks.
-
-```bash
-./manage.sh update          # latest release
-./manage.sh update v3.5.0   # specific version
-```
-
-### Option B: Switch to pre-built images (recommended)
-
-Pre-built images skip the build step entirely — faster updates, no Go toolchain needed.
-
-**One-time migration:**
-
-1. Stop the current deployment:
-   ```bash
-   ./manage.sh stop
-   ```
-
-2. Your data is in `~/meshcore-data/` (or whatever `PROD_DATA_DIR` is set to). It's untouched — the database, config, and theme files persist.
-
-3. Copy `docker-compose.example.yml` to where you want to run from:
-   ```bash
-   cp docker-compose.example.yml ~/docker-compose.yml
-   ```
-
-4. Start with the pre-built image:
-   ```bash
-   cd ~ && docker compose up -d
-   ```
-
-5. Verify it picked up your existing data:
-   ```bash
-   curl http://localhost/api/stats
-   ```
-
-**Updates after migration:**
-```bash
-docker compose pull && docker compose up -d
-```
-
-### What about manage.sh features?
-
-| manage.sh command | Pre-built equivalent |
-|---|---|
-| `./manage.sh update` | `docker compose pull && docker compose up -d` |
-| `./manage.sh stop` | `docker compose down` |
-| `./manage.sh start` | `docker compose up -d` |
-| `./manage.sh logs` | `docker compose logs -f` |
-| `./manage.sh status` | `docker compose ps` |
-| `./manage.sh setup` | Copy `docker-compose.example.yml`, edit env vars |
-
-`manage.sh` remains available for advanced use cases (building from source, custom patches, development). Pre-built images are recommended for most production deployments.
+`manage.sh` and `docker-compose.example.yml` are gone, and the compose file no longer runs everything in one container. (The image still has the old supervisord entrypoint, which starts Caddy, Mosquitto and every process in one container, but it needs a Postgres to talk to and the compose file above is the documented setup.) Your `config.json` and `theme.json` in `PROD_DATA_DIR` still work. Your packets do not move by themselves: the SQLite database is converted into Postgres once, with `cmd/etl`, as described in [docs/database.md](docs/database.md#moving-from-sqlite).
 
 ## Staging VM — disk-usage monitor & cleanup (#1684)
 

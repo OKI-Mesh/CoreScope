@@ -232,7 +232,7 @@ Detailed performance metrics per endpoint.
     "inserts":           number,
     "queries":           number,
     "inMemory":          number,
-    "sqliteOnly":        boolean,
+    "sqliteOnly":        boolean,   // always false; kept for older consumers
     "maxPackets":        number,
     "estimatedMB":       number,
     "maxMB":             number,
@@ -243,11 +243,11 @@ Detailed performance metrics per endpoint.
       "advertByObserver":  number
     }
   },
-  "sqlite": {
+  "dbStats": {
     "dbSizeMB":    number,
-    "walSizeMB":   number,
-    "freelistMB":  number,
-    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null,
+    "walSizeMB":   number,          // 0 when the role cannot read the WAL directory
+    "deadTuples":  number,          // dead rows waiting for autovacuum
+    "checkpoints": { "timed": number, "requested": number, "buffersWritten": number },
     "rows": {
       "transmissions": number,
       "observations":  number,
@@ -339,7 +339,7 @@ Paginated node list with filtering.
 - `hash_sizes_seen` is only present when more than one hash size has been observed.
 - `last_heard` is only present when in-memory data provides a more recent timestamp than `last_seen`.
 - `declared_regions` is what the map's region-scope filter reads (#1862), together with `transported_scopes`. It is the same list the Scope Audit shows as `declaredRegions`, split and normalised by the same function, so the audit's region search and the map list a repeater under the same names. Its presence follows `scope_config_state`: set whenever that field is one of the four declared states. An absent field or a region missing from the list is not evidence that the repeater lacks that region.
-- `declared_regions_truncated` is set only when the newest declared answer was flagged as cut off (`node_declared_regions.truncated`), and the map popup then marks the declared list as truncated, as the Scope Audit does. It is never `false`: the `nodes.configured_scope` source does not record whether its size cap fired, so an absent field does not mean the list is complete.
+- `declared_regions_truncated` is set only when the newest declared answer was flagged as cut off (`node_declared_regions.truncated`), and the map popup then marks the declared list as truncated, as the Scope Audit does. It is never `false`: the observer `/neighbors` source does not record whether its size cap fired, so an absent field does not mean the list is complete.
 - `scope_config_state` carries the same four declared states as [GET /api/scope-audit](#get-apiscope-audit) and is computed the same way, from the newest declared-regions answer merged across collectors. The audit lists only repeaters that have answered; this field also classifies the ones that have not, which is what the map colours by. `"none"` means the answer is missing, not that the node is misconfigured: firmware drops scoped floods for regions it holds no key for, so a repeater with no region config and one nobody sends scoped traffic past are indistinguishable here. The four declared states are computed from stored data and do not depend on a window; `"observed"` and `"none"` are separated by `transported_scopes`, which the in-memory packet store accumulates over its retention window, so a node can move between them after a restart. The field is absent entirely when this database carries no declared-regions source at all, since "nobody has answered" is then a claim the schema cannot support.
 
 ---
@@ -713,7 +713,7 @@ the observer.
   across its observations, and either no other relay-capable node shares that
   prefix, or the hop resolves to the node under the ingestor's strict rule
   (every earlier hop identified without a tiebreak, and exactly one candidate
-  is a `neighbor_edges` neighbor of the previous hop, or of the originator for
+  is a stored-link neighbor of the previous hop, or of the originator for
   an advert) in at least one observation and to another node in none. The
   server's resolved-path pick (affinity, GPS distance, advert count) is not
   used, so the result is the same before and after a restart. Everything else
@@ -783,7 +783,7 @@ to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
   "window": { "days": number, "since": string (ISO) },
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
-    "neighbor_degree":    number,        // all-time, from neighbor_edges
+    "neighbor_degree":    number,        // distinct linked nodes over every stored day, from neighbor_links_daily
     "degree_rank":        number,        // 1-based rank among nodes with edges
     "nodes_with_edges":   number,
     "relay_observations": number,        // windowed obs with this node anywhere in path
@@ -1778,6 +1778,9 @@ not being the same as "declared nothing"), which apply here identically.
 {
   "window": string,                    // echoed window ("1h", "24h", or "7d")
   "since":  string (ISO),              // start of the observed-forwarding window
+  "computedAt": string (ISO) | null,   // when the analytics service computed this audit; null until it has computed one for the window
+  "verificationTruncated":  boolean,   // more unnameable packets existed than verification looked at
+  "verificationUnavailable": boolean,  // verification could not run for this computation
   "repeaters": [
     {
       "publicKey":        string,
@@ -1811,6 +1814,7 @@ not being the same as "declared nothing"), which apply here identically.
 ```
 
 **Notes:**
+- The audit is **computed by the analytics service and stored**: the one hour and 24 hour windows every 5 minutes (`jobs.scopeAuditInterval`), the seven day window every hour (`jobs.scopeAuditWeekInterval`). The endpoint reads the stored result, so `computedAt` is how old it is, and `since` is the start of the window as of that computation. Blacklist and hidden-name rules, node names and roles are applied when the response is served. Until the service has stored an audit for a window, the response has no repeaters and a null `computedAt`.
 - Only repeaters with **at least one** declared-regions answer appear in `repeaters`. A
   repeater that was never successfully asked is absent, not shown as a row that declares
   nothing — those are different facts (see `GET /api/nodes/:pubkey/scopes`'s "never asked"

@@ -7,12 +7,39 @@
   let originalValues = {};
   let activeTab = 'branding';
 
+  // A logo URL is user supplied, so it never goes into markup or a src
+  // attribute as given: only http(s) URLs and relative paths are accepted.
+  // Returns '' when there is nothing safe to show.
+  function _v1SafeLogoUrl(raw) {
+    if (!raw) return '';
+    try {
+      var parsed = new URL(raw, window.location.href);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+    } catch (_) {}
+    return '';
+  }
+
+  function _v1SetBrandIcon(iconEl, raw) {
+    if (!iconEl) return;
+    var safe = _v1SafeLogoUrl(raw);
+    if (!safe) {
+      iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>';
+      return;
+    }
+    var img = document.createElement('img');
+    img.style.height = '24px';
+    img.addEventListener('error', function () { img.style.display = 'none'; });
+    img.src = safe;
+    iconEl.replaceChildren(img);
+  }
+
   // ── Brand logo swap helpers (PR #1137) ──
   // Default brand logo is an inline <svg.brand-logo>; an operator override
   // (branding.logoUrl) swaps it for an <img.brand-logo>. Going back to empty
   // restores the inline default on next reload (intermediate state shows the
   // bundled SVG via <img>). Kept in customize.js for v1 parity.
-  function _v1SetBrandLogoUrl(url) {
+  function _v1SetBrandLogoUrl(raw) {
+    var url = _v1SafeLogoUrl(raw);
     var node = document.querySelector('.nav-brand .brand-logo');
     if (!node) return;
     if (url) {
@@ -507,7 +534,7 @@
     var s = String(value);
     var m = s.match(/^ph:([a-z][a-z0-9-]+)$/);
     if (m) {
-      return '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-' + m[1] + '"/></svg>';
+      return '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-' + allowedChars(m[1], ICON_NAME_CHARS) + '"/></svg>';
     }
     return esc(s); // EMOJI-OK-LEGACY-RENDER — operator-stored emoji/text path
   }
@@ -650,8 +677,46 @@
     }
   }
 
-  function esc(s) { var d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
-  function escAttr(s) { return (s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+  function esc(s) { return escAttr(s || ''); }
+  function escAttr(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // Colours and font stacks come from localStorage and the server config. Both are
+  // rebuilt one character at a time from a fixed set of allowed characters, so only
+  // those characters can reach the markup. A colour that is not a hex colour is
+  // replaced by the fallback; a colour is returned as #rrggbb, the only form a colour
+  // input accepts.
+  var HEX_DIGITS = '0123456789abcdef';
+  var ICON_NAME_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789-';
+  var FONT_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ,-_.\'"';
+
+  function allowedChars(value, allowed) {
+    var out = '';
+    for (var i = 0; i < value.length; i++) {
+      var at = allowed.indexOf(value.charAt(i));
+      if (at !== -1) out += allowed.charAt(at);
+    }
+    return out;
+  }
+
+  function hexColor(value, fallback) {
+    if (typeof value !== 'string' || !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(value)) return fallback;
+    var digits = value.slice(1).toLowerCase();
+    if (digits.length === 3) {
+      digits = digits.charAt(0) + digits.charAt(0) + digits.charAt(1) + digits.charAt(1) + digits.charAt(2) + digits.charAt(2);
+    }
+    return '#' + allowedChars(digits.slice(0, 6), HEX_DIGITS);
+  }
+
+  function fontStack(value, fallback) {
+    return typeof value === 'string' ? allowedChars(value, FONT_CHARS) : fallback;
+  }
 
   function injectStyles() {
     if (styleEl) return;
@@ -816,6 +881,7 @@
 
   function renderColorRow(key, val, def, dataAttr) {
     var isFont = key === 'font' || key === 'mono';
+    val = isFont ? fontStack(val, '') : hexColor(val, hexColor(def, '#000000'));
     var inputHtml = isFont
       ? '<input type="text" id="cust-' + dataAttr + '-' + key + '" data-' + dataAttr + '="' + key + '" value="' + escAttr(val) + '" style="width:160px;font-size:11px;font-family:var(--mono);padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--input-bg);color:var(--text)">'
       : '<input type="color" id="cust-' + dataAttr + '-' + key + '" data-' + dataAttr + '="' + key + '" value="' + val + '">' +
@@ -870,8 +936,8 @@
   function renderNodes() {
     var rows = '';
     for (var key in NODE_LABELS) {
-      var val = state.nodeColors[key];
       var def = DEFAULTS.nodeColors[key];
+      var val = hexColor(state.nodeColors[key], def);
       rows += '<div class="cust-color-row">' +
         '<div><label for="cust-node-' + key + '">' + renderConfigGlyph(NODE_EMOJI[key]) + ' ' + NODE_LABELS[key] + '</label>' +
         '<div class="cust-hint">' + (NODE_HINTS[key] || '') + '</div></div>' +
@@ -883,8 +949,8 @@
     }
     var typeRows = '';
     for (var tkey in TYPE_LABELS) {
-      var tval = state.typeColors[tkey];
       var tdef = DEFAULTS.typeColors[tkey];
+      var tval = hexColor(state.typeColors[tkey], tdef);
       typeRows += '<div class="cust-color-row">' +
         '<div><label for="cust-type-' + tkey + '">' + renderConfigGlyph(TYPE_EMOJI[tkey] || '') + ' ' + TYPE_LABELS[tkey] + '</label>' +
         '<div class="cust-hint">' + (TYPE_HINTS[tkey] || '') + '</div></div>' +
@@ -1111,15 +1177,12 @@
         if (inp.dataset.key === 'branding.logoUrl') {
           // Swap the navbar logo: empty → restore inline default; URL → <img>.
           _v1SetBrandLogoUrl(inp.value || '');
-          var iconEl = document.querySelector('.brand-icon');
-          if (iconEl) {
-            if (inp.value) { iconEl.innerHTML = '<img src="' + inp.value + '" style="height:24px" onerror="this.style.display=\'none\'">'; }
-            else { iconEl.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>'; }
-          }
+          _v1SetBrandIcon(document.querySelector('.brand-icon'), inp.value);
         }
         if (inp.dataset.key === 'branding.faviconUrl') {
           var link = document.querySelector('link[rel="icon"]');
-          if (link && inp.value) link.href = inp.value;
+          var favUrl = _v1SafeLogoUrl(inp.value);
+          if (link && favUrl) link.href = favUrl;
         }
       });
     });
@@ -1559,12 +1622,12 @@
           }
           if (userTheme.branding.logoUrl) {
             _v1SetBrandLogoUrl(userTheme.branding.logoUrl);
-            const iconEl = document.querySelector('.brand-icon');
-            if (iconEl) iconEl.innerHTML = '<img src="' + userTheme.branding.logoUrl + '" style="height:24px" onerror="this.style.display=\'none\'">';
+            _v1SetBrandIcon(document.querySelector('.brand-icon'), userTheme.branding.logoUrl);
           }
           if (userTheme.branding.faviconUrl) {
             const link = document.querySelector('link[rel="icon"]');
-            if (link) link.href = userTheme.branding.faviconUrl;
+            var favSaved = _v1SafeLogoUrl(userTheme.branding.faviconUrl);
+            if (link && favSaved) link.href = favSaved;
           }
         }
       }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/OKI-Mesh/CoreScope/internal/transmissions"
 	"testing"
 	"time"
 )
@@ -23,18 +24,18 @@ import (
 
 // mergeChunkIntoPackets is what keeps that invariant true, so pin it directly.
 func TestMergeChunkIntoPackets_KeepsFirstSeenOrder(t *testing.T) {
-	at := func(h int) string { return time.Now().UTC().Add(-time.Duration(h) * time.Hour).Format(time.RFC3339) }
+	at := func(h int) time.Time { return time.Now().UTC().Add(-time.Duration(h) * time.Hour) }
 
 	existing := []*StoreTx{
-		{ID: 2, Hash: "b", FirstSeen: at(30)},
-		{ID: 4, Hash: "d", FirstSeen: at(10)},
+		{Transmission: transmissions.Transmission{ID: 2, Hash: "b", FirstSeen: at(30)}},
+		{Transmission: transmissions.Transmission{ID: 4, Hash: "d", FirstSeen: at(10)}},
 	}
 	// Interleaves with what is already loaded, and is deliberately not in
 	// order: the chunk query sorts, but the merge must not depend on it.
 	chunk := []*StoreTx{
-		{ID: 3, Hash: "c", FirstSeen: at(20)},
-		{ID: 1, Hash: "a", FirstSeen: at(40)},
-		{ID: 5, Hash: "e", FirstSeen: at(5)},
+		{Transmission: transmissions.Transmission{ID: 3, Hash: "c", FirstSeen: at(20)}},
+		{Transmission: transmissions.Transmission{ID: 1, Hash: "a", FirstSeen: at(40)}},
+		{Transmission: transmissions.Transmission{ID: 5, Hash: "e", FirstSeen: at(5)}},
 	}
 
 	merged := mergeChunkIntoPackets(chunk, existing)
@@ -50,7 +51,7 @@ func TestMergeChunkIntoPackets_KeepsFirstSeenOrder(t *testing.T) {
 		t.Fatalf("merge order = %q, want %q", got, "abcde")
 	}
 	for i := 1; i < len(merged); i++ {
-		if merged[i-1].FirstSeen > merged[i].FirstSeen {
+		if merged[i-1].FirstSeen.After(merged[i].FirstSeen) {
 			t.Fatalf("merge left the slice out of order at index %d", i)
 		}
 	}
@@ -66,17 +67,15 @@ func BenchmarkMergeChunkIntoPackets(b *testing.B) {
 		out := make([]*StoreTx, n)
 		for i := 0; i < n; i++ {
 			out[i] = &StoreTx{
-				ID:        i,
-				Hash:      fmt.Sprintf("h%06d", i),
-				FirstSeen: base.Add(time.Duration(i*stride+off) * time.Second).Format(time.RFC3339),
+				Transmission: transmissions.Transmission{ID: int64(i), Hash: fmt.Sprintf("h%06d", i), FirstSeen: base.Add(time.Duration(i*stride+off) * time.Second)},
 			}
 		}
 		return out
 	}
 	existing := mk(200000, 6, 0)
 	chunk := mk(20000, 60, 3)
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+
+	for b.Loop() {
 		mergeChunkIntoPackets(chunk, existing)
 	}
 }
