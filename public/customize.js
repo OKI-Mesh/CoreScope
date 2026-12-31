@@ -534,7 +534,7 @@
     var s = String(value);
     var m = s.match(/^ph:([a-z][a-z0-9-]+)$/);
     if (m) {
-      return '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-' + m[1] + '"/></svg>';
+      return '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-' + allowedChars(m[1], ICON_NAME_CHARS) + '"/></svg>';
     }
     return esc(s); // EMOJI-OK-LEGACY-RENDER — operator-stored emoji/text path
   }
@@ -693,6 +693,7 @@
   // replaced by the fallback; a colour is returned as #rrggbb, the only form a colour
   // input accepts.
   var HEX_DIGITS = '0123456789abcdef';
+  var ICON_NAME_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789-';
   var FONT_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ,-_.\'"';
 
   function allowedChars(value, allowed) {

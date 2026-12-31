@@ -20,11 +20,14 @@ function test(name, fn) {
 
 const match = src.match(/function hexColor\(value, fallback\) \{[\s\S]*?\n  \}/);
 const allowed = src.match(/function allowedChars\(value, allowed\) \{[\s\S]*?\n  \}/);
-const consts = src.match(/var HEX_DIGITS = .*;\n  var FONT_CHARS = .*;/);
+const consts = src.match(/var HEX_DIGITS = .*;\n  var ICON_NAME_CHARS = .*;\n  var FONT_CHARS = .*;/);
+const escapers = src.match(/function escAttr\(s\) \{[\s\S]*?\n  \}/)[0] + src.match(/function esc\(s\) .*\n/)[0];
+const glyph = src.match(/function renderConfigGlyph\(value\) \{[\s\S]*?\n  \}/)[0];
 const fontMatch = src.match(/function fontStack\(value, fallback\) \{[\s\S]*?\n  \}/);
-const lib = vm.runInNewContext('(function () {' + consts[0] + allowed[0] + match[0] + fontMatch[0] + ' return { hexColor: hexColor, fontStack: fontStack }; })()');
+const lib = vm.runInNewContext('(function () {' + consts[0] + allowed[0] + match[0] + fontMatch[0] + escapers + glyph + ' return { hexColor: hexColor, fontStack: fontStack, renderConfigGlyph: renderConfigGlyph }; })()');
 const hexColor = lib.hexColor;
 const fontStack = lib.fontStack;
+const renderConfigGlyph = lib.renderConfigGlyph;
 
 console.log('=== customize.js hexColor ===');
 
@@ -57,6 +60,14 @@ test('a font stack keeps its letters and quotes and loses markup characters', ()
   assert.strictEqual(fontStack('"SF Mono", monospace', ''), '"SF Mono", monospace');
   assert.strictEqual(fontStack('a"><img src=x onerror=alert(1)>', ''), 'a"img srcx onerroralert1');
   assert.strictEqual(fontStack(null, 'x'), 'x');
+});
+
+test('a glyph is a sprite for ph:name and escaped text for anything else', () => {
+  assert.strictEqual(renderConfigGlyph('ph:broadcast'),
+    '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg>');
+  assert.strictEqual(renderConfigGlyph('<b>x</b>'), '&lt;b&gt;x&lt;/b&gt;');
+  assert.strictEqual(renderConfigGlyph('ph:a"><img>'), 'ph:a&quot;&gt;&lt;img&gt;');
+  assert.strictEqual(renderConfigGlyph(null), '');
 });
 
 test('every colour sink in the panels goes through hexColor', () => {
