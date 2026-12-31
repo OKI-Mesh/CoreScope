@@ -9,7 +9,7 @@
 const vm = require('vm');
 const fs = require('fs');
 const assert = require('assert');
-const { litDom } = require('./lit-dom');
+const { litDom, markup } = require('./lit-dom');
 
 let passed = 0, failed = 0;
 function test(name, fn) {
@@ -28,7 +28,7 @@ function makeSandbox(opts = {}) {
     replaceChildren(fragment) {
       const holder = dom.element();
       holder.replaceChildren(fragment);
-      capturedHtml = holder.innerHTML.replace(/<!--[^>]*-->/g, '');
+      capturedHtml = markup(holder);
     },
   });
   const pages = {};

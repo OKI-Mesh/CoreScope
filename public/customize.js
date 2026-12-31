@@ -680,6 +680,12 @@
   function esc(s) { var d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
   function escAttr(s) { return (s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 
+  // Colours come from localStorage and the server config. Anything that is not a
+  // plain hex colour is replaced by the default, so it cannot reach the markup.
+  function hexColor(value, fallback) {
+    return (typeof value === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(value)) ? value : fallback;
+  }
+
   function injectStyles() {
     if (styleEl) return;
     styleEl = document.createElement('style');
@@ -843,6 +849,7 @@
 
   function renderColorRow(key, val, def, dataAttr) {
     var isFont = key === 'font' || key === 'mono';
+    if (!isFont) val = hexColor(val, hexColor(def, '#000000'));
     var inputHtml = isFont
       ? '<input type="text" id="cust-' + dataAttr + '-' + key + '" data-' + dataAttr + '="' + key + '" value="' + escAttr(val) + '" style="width:160px;font-size:11px;font-family:var(--mono);padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--input-bg);color:var(--text)">'
       : '<input type="color" id="cust-' + dataAttr + '-' + key + '" data-' + dataAttr + '="' + key + '" value="' + val + '">' +
@@ -897,8 +904,8 @@
   function renderNodes() {
     var rows = '';
     for (var key in NODE_LABELS) {
-      var val = state.nodeColors[key];
       var def = DEFAULTS.nodeColors[key];
+      var val = hexColor(state.nodeColors[key], def);
       rows += '<div class="cust-color-row">' +
         '<div><label for="cust-node-' + key + '">' + renderConfigGlyph(NODE_EMOJI[key]) + ' ' + NODE_LABELS[key] + '</label>' +
         '<div class="cust-hint">' + (NODE_HINTS[key] || '') + '</div></div>' +
@@ -910,8 +917,8 @@
     }
     var typeRows = '';
     for (var tkey in TYPE_LABELS) {
-      var tval = state.typeColors[tkey];
       var tdef = DEFAULTS.typeColors[tkey];
+      var tval = hexColor(state.typeColors[tkey], tdef);
       typeRows += '<div class="cust-color-row">' +
         '<div><label for="cust-type-' + tkey + '">' + renderConfigGlyph(TYPE_EMOJI[tkey] || '') + ' ' + TYPE_LABELS[tkey] + '</label>' +
         '<div class="cust-hint">' + (TYPE_HINTS[tkey] || '') + '</div></div>' +

@@ -26,4 +26,16 @@ function litDom() {
   };
 }
 
-module.exports = { litDom };
+// innerHTML without the empty comment markers lit leaves where it will update. The
+// comments are removed as nodes, not with a regular expression.
+function markup(el) {
+  const copy = el.cloneNode(true);
+  const doc = el.ownerDocument;
+  const walker = doc.createTreeWalker(copy, 128);
+  const comments = [];
+  while (walker.nextNode()) comments.push(walker.currentNode);
+  comments.forEach((c) => c.remove());
+  return copy.innerHTML;
+}
+
+module.exports = { litDom, markup };

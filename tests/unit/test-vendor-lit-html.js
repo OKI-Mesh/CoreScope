@@ -8,12 +8,9 @@ const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { litDom } = require('./lit-dom');
+const { litDom, markup } = require('./lit-dom');
 
 const ROOT = path.join(__dirname, '..', '..');
-
-// lit marks the places it will update with empty comments; they are not content.
-const markup = (el) => el.innerHTML.replace(/<!--[^>]*-->/g, '');
 
 let passed = 0;
 let failed = 0;
